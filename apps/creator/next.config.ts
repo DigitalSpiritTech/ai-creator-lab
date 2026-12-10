@@ -15,7 +15,7 @@ const repoRoot = join(__dirname, "..", "..");
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   // The workspace packages ship TypeScript source (no build step); Next.js compiles them with the app.
-  transpilePackages: ["@creator-lab/core", "@creator-lab/recipes", "@creator-lab/executors", "@creator-lab/ui", "@creator-lab/content-ugc-ad", "@creator-lab/content-social-post"],
+  transpilePackages: ["@creator-lab/core", "@creator-lab/recipes", "@creator-lab/executors", "@creator-lab/ui", "@creator-lab/content-ugc-ad", "@creator-lab/content-social-post", "@creator-lab/content-video"],
   // The bundled ffmpeg and ffprobe resolve their binaries beside their own package files, so they
   // load with Node's require at run time instead of being bundled.
   serverExternalPackages: ["ffmpeg-static", "@derhuerst/ffprobe-static"],
