@@ -58,7 +58,9 @@ const TITLES: Record<string, (input: Dict, output: Dict) => string> = {
   generate_product_images: () => "Proposed product photos",
   save_script: (input, output) => {
     const version = num(dict(output.script).version);
-    const beats = Array.isArray(input.beats) ? input.beats.length : undefined;
+    // The saved script's beats, not the input's: an append or replace_from sends only part of them.
+    const saved = dict(output.script).beats;
+    const beats = Array.isArray(saved) ? saved.length : Array.isArray(input.beats) ? input.beats.length : undefined;
     return `Saved the script${version ? ` (version ${version})` : ""}${beats ? `, ${beats} beats` : ""}`;
   },
   plan_shots: (input, output) => `Planned ${Array.isArray(output.shots) ? `${output.shots.length} shots` : "the shots"}`,
