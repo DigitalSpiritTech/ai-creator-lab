@@ -228,7 +228,7 @@ describe("derive_short", () => {
     const derived = await ok<Derived>(tools, "derive_short", { projectId: harness.project.id, sourceContentId: video.id, title: "Hook", picks: [{ beatIndex: 1, path: "upscale" }] });
     assert.deepEqual(derived.upscaleProposals, []);
     assert.equal(derived.upscale.available, false);
-    assert.match(derived.upscale.note!, /No video upscaler is verified yet/);
+    assert.match(derived.upscale.note!, /No video upscaler can run here/);
     const crop = derived.picks[0].cropAssetId!;
     assert.equal(derived.picks[0].focusSource, "attention");
     const approved = await ok<{ content: ContentPiece }>(tools, "approve", { kind: "clip", contentId: derived.content.id, beatIndex: 1, assetId: crop });

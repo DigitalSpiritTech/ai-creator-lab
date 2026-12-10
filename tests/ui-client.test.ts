@@ -533,7 +533,7 @@ describe("Video and Shorts in the client", () => {
     assert.equal(recipeOptionsParams({ capability: "image_to_video", references: 1, aspectRatio: "16:9" }), "capability=image_to_video&references=1&aspectRatio=16%3A9");
     assert.equal(recipeOptionsParams({ capability: "image_to_video", references: 1 }), "capability=image_to_video&references=1");
     assert.equal(upscaleStatus(null), null);
-    assert.match(upscaleStatus([]) ?? "", /No upscaler is verified yet.*use it as is/);
+    assert.match(upscaleStatus([]) ?? "", /No upscaler can run here.*use it as is/);
     assert.match(upscaleStatus([{ verified: false, fits: true }]) ?? "", /not verified yet/);
     assert.equal(upscaleStatus([{ verified: true, fits: true }]), null);
   });

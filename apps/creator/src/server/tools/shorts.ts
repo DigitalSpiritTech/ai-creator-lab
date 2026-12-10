@@ -49,7 +49,7 @@ function noUpscaler(error: unknown): string | null {
 }
 
 const NO_UPSCALER_NOTE =
-  "No video upscaler is verified yet, so nothing was proposed. Each upscale beat's 9:16 crop is waiting in its clip slot: approve it to use the crop as is (like a reframe), or wait for an upscaler.";
+  "No video upscaler can run here (Pruna P-Video Upscale needs a Comfy API key in Settings), so nothing was proposed. Each upscale beat's 9:16 crop is waiting in its clip slot: approve it to use the crop as is (like a reframe), or wait for an upscaler.";
 
 /**
  * Builds the upscale proposal for one cropped beat through the normal proposal path, or reports

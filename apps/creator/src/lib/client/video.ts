@@ -197,7 +197,7 @@ export function upscaleStatus(options: readonly { verified: boolean; fits: boole
   if (options === null) return null;
   const runnable = options.filter((option) => option.fits);
   if (runnable.some((option) => option.verified)) return null;
-  if (runnable.length === 0) return "No upscaler is verified yet. The 9:16 crop is still made, and you can use it as is.";
+  if (runnable.length === 0) return "No upscaler can run here (Pruna needs a Comfy API key in Settings). The 9:16 crop is still made, and you can use it as is.";
   return "The upscalers here are not verified yet. The 9:16 crop is still made, and you can use it as is.";
 }
 
