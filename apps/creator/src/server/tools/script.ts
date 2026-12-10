@@ -9,6 +9,7 @@ import {
   ContentPieceSchema,
   type ContentPieceType,
   MAX_BEATS,
+  SHORT_BEATS_FIXED,
   type Slot,
   checkScriptFits,
   checkShortBeatCount,
@@ -27,9 +28,12 @@ import {
   type Script,
   type ScriptChange,
   ScriptChangeSchema,
+  ScriptSaveModeSchema,
   ScriptSchema,
+  checkScriptSaveMode,
   createScript,
   diffScripts,
+  mergeScriptBeats,
   reviseScript,
 } from "@creator-lab/core/domain/script";
 import { serverPlugins } from "@/plugins/server";
@@ -37,17 +41,26 @@ import type { Store } from "@/server/store";
 import { type ToolContext, defineTool } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
 
+const NO_BEATS = "A script needs at least one beat.";
+
 export const saveScript = defineTool({
   name: "save_script",
   description:
-    "Save a script as ordered beats (talking, broll, textcard), or a new version of an existing script (pass scriptId and baseVersion). Beats are numbered from 1 in the order given. The project's content type sets the limits: an Ad (UGC Creator) 15 to 30 s in at most 8 beats; a Video (Video Studio) at most 64 beats and 600 s, with a section (chapter title) on each beat that starts a chapter; a Short's script at most 12 beats and 60 s, and a new version keeps its number of beats (each is one of its Video's). Editing a beat's visual withdraws that beat's approved still and clip; editing only its spoken line or length withdraws only its clip; other edits (sections included) keep approvals.",
+    "Save a script as ordered beats (talking, broll, textcard), or a new version of an existing script (pass scriptId and baseVersion). Beats are numbered from 1 in the order given. To save part of a long script, pass mode \"append\" (beats added after the current ones) or \"replace_from\" with fromBeat (the beats from that number on replaced; an empty list drops them), each with scriptId and baseVersion; the whole result is checked and saved as the new version. The project's content type sets the limits: an Ad (UGC Creator) 15 to 30 s in at most 8 beats; a Video (Video Studio) at most 64 beats and 600 s, with a section (chapter title) on each beat that starts a chapter; a Short's script at most 12 beats and 60 s, and a new version keeps its number of beats (each is one of its Video's). Editing a beat's visual withdraws that beat's approved still and clip; editing only its spoken line or length withdraws only its clip; other edits (sections included) keep approvals.",
   input: z
     .object({
       projectId: IdSchema,
       scriptId: IdSchema.optional(),
-      baseVersion: z.number().int().positive().optional().describe("The script version you edited; omit to overwrite."),
+      baseVersion: z.number().int().positive().optional().describe("The script version you edited; omit to overwrite. Required with mode append or replace_from."),
       title: text(120),
-      beats: z.array(BeatInputSchema).min(1).max(MAX_SCRIPT_BEATS),
+      mode: ScriptSaveModeSchema.default("replace").describe(
+        'How beats are read: "replace" (the default) is the whole script; "append" adds them after the current beats; "replace_from" replaces the beats from fromBeat onward. The last two need scriptId and baseVersion.',
+      ),
+      fromBeat: z.number().int().positive().optional().describe('With mode "replace_from" only: the first beat replaced, 1 to the current beat count plus 1.'),
+      beats: z
+        .array(BeatInputSchema)
+        .max(MAX_SCRIPT_BEATS)
+        .describe('The whole script for mode "replace"; the beats to add for "append"; the new tail for "replace_from" (may be empty to drop it).'),
     })
     .strict(),
   output: z.object({
@@ -59,7 +72,12 @@ export const saveScript = defineTool({
     store.transaction(() => {
       const time = now();
       store.projects.getRequired(input.projectId);
+      checkScriptSaveMode(input.mode, input.fromBeat);
+      if (input.mode !== "replace" && (!input.scriptId || input.baseVersion === undefined)) {
+        fail("invalid", `Mode "${input.mode}" changes a saved script: pass its scriptId and baseVersion (the version you read).`);
+      }
       if (!input.scriptId) {
+        if (input.beats.length === 0) fail("invalid", NO_BEATS);
         checkScriptFits(scriptPieceType(store, input.projectId), input.beats.map((beat) => BeatInputSchema.parse(beat)));
         const script = store.scripts.create(createScript(newId(), input.projectId, input.title, input.beats, time));
         return { script, change: null, updatedContentIds: [] };
@@ -67,7 +85,11 @@ export const saveScript = defineTool({
       const current = store.scripts.getRequired(input.scriptId);
       if (current.projectId !== input.projectId) fail("invalid", "This script belongs to another project.");
       checkRevision(current.version, input.baseVersion, "script");
-      return saveScriptRevision({ store, now: () => time, newId }, current, input.title, input.beats);
+      // A Short's script keeps one beat per source beat, so it takes only whole-script saves.
+      if (input.mode !== "replace") for (const content of store.content.listByScript(current.id)) if (content.derivedFrom) fail("invalid", SHORT_BEATS_FIXED);
+      const beats = mergeScriptBeats(current, input.mode, input.beats, input.fromBeat);
+      if (beats.length === 0) fail("invalid", NO_BEATS);
+      return saveScriptRevision({ store, now: () => time, newId }, current, input.title, beats);
     }),
 });
 
