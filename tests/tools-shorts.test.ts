@@ -9,9 +9,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, test } from "node:test";
 import type { Recipe } from "@creator-lab/core/catalog";
-import type { ContentPiece } from "@creator-lab/core/domain/content";
+import { nextRevision } from "@creator-lab/core/domain/common";
+import { type ContentPiece, ContentPieceSchema } from "@creator-lab/core/domain/content";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import { createProject } from "@creator-lab/core/domain/project";
+import { type BeatInput, reviseScript } from "@creator-lab/core/domain/script";
 import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
 import type { ExecutorSet } from "@creator-lab/executors";
 import { probeVideo } from "@creator-lab/executors/media";
@@ -247,6 +249,86 @@ describe("derive_short", () => {
     assert.equal(store.assets.list({ projectId: project.id }).length, before, "nothing was cropped");
     const derived = await ok<Derived>(tools, "derive_short", { projectId: project.id, sourceContentId: video.id, title: "S", picks: [{ beatIndex: 1, path: "regenerate" }] });
     assert.match(await refused(tools, "derive_short", { projectId: project.id, sourceContentId: derived.content.id, title: "S2", picks: [{ beatIndex: 1, path: "regenerate" }] }), /A Short is cut from a Video/);
+  });
+});
+
+describe("a derived Short's script and reframe", () => {
+  const SHORT_BEATS_FIXED = "A Short's beats come from its Video; derive a new Short to change which beats it has.";
+  type SavedScript = { script: { id: string; version: number; beats: (BeatInput & { index: number })[] }; updatedContentIds: string[] };
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const inputs = (beats: (BeatInput & { index: number })[]) => beats.map(({ index, ...beat }) => beat);
+
+  async function shortOf(harness: Harness, picks: { beatIndex: number; path: "reframe" | "upscale" | "regenerate"; focusX?: number }[]) {
+    const video = await approvedVideo(harness);
+    const derived = await ok<Derived>(harness.tools, "derive_short", { projectId: harness.project.id, sourceContentId: video.id, title: "Zip test", picks });
+    return { video, derived, script: harness.store.scripts.getRequired(derived.content.scriptId) };
+  }
+
+  test("save_script refuses to add or drop a Short's beat before writing anything; a same-count edit syncs the shots", async () => {
+    const harness = studio();
+    const { tools, project, store } = harness;
+    const { derived, script } = await shortOf(harness, [{ beatIndex: 2, path: "reframe" }, { beatIndex: 3, path: "regenerate" }]);
+    const beats = inputs(script.beats);
+    const save = (next: BeatInput[]) => ({ projectId: project.id, scriptId: script.id, baseVersion: script.version, title: script.title, beats: next });
+    assert.equal(await refused(tools, "save_script", save([...beats, beats[0]])), SHORT_BEATS_FIXED, "adding a beat");
+    assert.equal(await refused(tools, "save_script", save(beats.slice(0, 1))), SHORT_BEATS_FIXED, "dropping a beat");
+    assert.equal(store.scripts.getRequired(script.id).version, script.version, "no version was written");
+    assert.equal(store.content.getRequired(derived.content.id).revision, derived.content.revision, "the Short is unchanged");
+
+    // Edits that keep the count (the on-screen text, a line, a length): the Short moves to the new
+    // version, and the timed beat's clip is withdrawn while its still stays approved.
+    const edited = await ok<SavedScript>(tools, "save_script", save(beats.map((beat, index) => (index === 1 ? { ...beat, onScreenText: "Zip it" } : index === 0 ? { ...beat, spokenLine: "It all fits.", durationSeconds: 4 } : beat))));
+    assert.equal(edited.script.version, script.version + 1);
+    assert.deepEqual(edited.updatedContentIds, [derived.content.id]);
+    const short = store.content.getRequired(derived.content.id);
+    assert.equal(short.scriptVersion, edited.script.version);
+    assert.deepEqual([short.shots[0].still.state, short.shots[0].clip.state], ["approved", "open"]);
+  });
+
+  test("plan_shots with a Short's contentId refuses a script version with another number of beats", async () => {
+    const harness = studio();
+    const { tools, project, store } = harness;
+    const { derived, script } = await shortOf(harness, [{ beatIndex: 1, path: "regenerate" }]);
+    // A version written around save_script (as an older build could): two beats for a one-beat Short.
+    const beats = inputs(script.beats);
+    store.scripts.saveVersion(reviseScript(script, script.title, [...beats, beats[0]], harness.now()).script);
+    assert.equal(await refused(tools, "plan_shots", { projectId: project.id, scriptId: script.id, contentId: derived.content.id }), SHORT_BEATS_FIXED);
+    assert.equal(store.content.getRequired(derived.content.id).scriptVersion, script.version);
+  });
+
+  test("a visual edit withdraws a reframed beat; approving the Video's still and clip again puts the reframe back", async () => {
+    const harness = studio();
+    const { tools, project, store } = harness;
+    const { derived, script } = await shortOf(harness, [{ beatIndex: 3, path: "reframe" }]);
+    const found = derived.picks[0].focusX!;
+    const reframed = derived.content.shots[0];
+    assert.deepEqual(reframed.reframe, { focusX: found, source: "attention" });
+    const [stillId, clipId] = [reframed.still, reframed.clip].map((slot) => (slot.state === "approved" ? slot.assetId : ""));
+    // A person moved the crop before editing.
+    await ok(tools, "set_reframe", { contentId: derived.content.id, beatIndex: 1, focusX: 0.2 });
+
+    const beats = inputs(script.beats).map((beat) => ({ ...beat, visual: `${beat.visual} From a lower angle.` }));
+    await ok(tools, "save_script", { projectId: project.id, scriptId: script.id, baseVersion: script.version, title: script.title, beats });
+    const edited = store.content.getRequired(derived.content.id).shots[0];
+    assert.deepEqual([edited.still.state, edited.clip.state, edited.reframe], ["open", "open", null]);
+
+    const afterStill = await ok<{ content: ContentPiece }>(tools, "approve", { kind: "still", contentId: derived.content.id, beatIndex: 1, assetId: stillId });
+    assert.equal(afterStill.content.shots[0].reframe, null);
+    const afterClip = await ok<{ content: ContentPiece }>(tools, "approve", { kind: "clip", contentId: derived.content.id, beatIndex: 1, assetId: clipId });
+    assert.deepEqual(afterClip.content.shots[0].reframe, { focusX: found, source: "attention" }, "back at the subject in the still");
+    const moved = await ok<ContentPiece>(tools, "set_reframe", { contentId: derived.content.id, beatIndex: 1, focusX: 0.2 });
+    assert.deepEqual(moved.shots[0].reframe, { focusX: 0.2, source: "person" }, "and the person's focus can be set again");
+  });
+
+  test("set_reframe sets a focus on a Short beat whose approved clip is horizontal and has none", async () => {
+    const harness = studio();
+    const { tools, store } = harness;
+    const { derived } = await shortOf(harness, [{ beatIndex: 1, path: "reframe" }]);
+    // As if an older build had cleared the reframe while the Video's horizontal clip stayed approved.
+    const current = store.content.getRequired(derived.content.id);
+    store.content.update(ContentPieceSchema.parse({ ...nextRevision(current, harness.now()), shots: current.shots.map((shot) => ({ ...shot, reframe: null })) }));
+    const set = await ok<ContentPiece>(tools, "set_reframe", { contentId: derived.content.id, beatIndex: 1, focusX: 0.45 });
+    assert.deepEqual(set.shots[0].reframe, { focusX: 0.45, source: "person" });
   });
 });
 

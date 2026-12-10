@@ -314,4 +314,61 @@ describe("the reframe focus", () => {
     assert.deepEqual(record.sources.map((entry) => entry.reframe ?? null), [{ focusX: 0.7 }, null]);
     assert.deepEqual(record.chapters, []);
   });
+
+  test("after a visual edit, re-approving the Video's still and clip puts the reframe back at the given focus", () => {
+    const source = approvedVideo(longBeats(4, 5));
+    const { script, content } = derive(source, [{ beatIndex: 2, path: "reframe", focusX: 0.3 }]);
+    const [stillId, clipId] = [content.shots[0].still, content.shots[0].clip].map((slot) => (slot.state === "approved" ? slot.assetId : ""));
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const beats = script.beats.map(({ index, ...beat }) => ({ ...beat, visual: `${beat.visual} From a lower angle.` }));
+    const revised = reviseScript(script, script.title, beats, NOW + 1);
+    assert.deepEqual([revised.change.stillInvalidated, revised.change.clipInvalidated], [[1], [1]]);
+    const edited = syncShotsToScript(content, revised.script, revised.change, NOW + 1, randomUUID, script);
+    assert.deepEqual([edited.shots[0].still.state, edited.shots[0].clip.state, edited.shots[0].reframe], ["open", "open", null]);
+
+    const short = { video: source.video, focus: { focusX: 0.62, source: "attention" as const } };
+    const still = approveCandidate(edited, 1, "still", stillId, NOW + 2, short).content;
+    assert.equal(still.shots[0].reframe, null, "no reframe while the clip waits");
+    const back = approveCandidate(still, 1, "clip", clipId, NOW + 3, short).content;
+    assert.deepEqual(back.shots[0].reframe, { focusX: 0.62, source: "attention" });
+    assert.deepEqual(approveCandidate(still, 1, "clip", clipId, NOW + 3, { video: source.video }).content.shots[0].reframe, { focusX: 0.5, source: "attention" }, "the center when no focus was found");
+    assert.equal(approveCandidate(still, 1, "clip", clipId, NOW + 3).content.shots[0].reframe, null, "without the source nothing is restored");
+
+    // Approving another clip on the restored beat still clears it; a source that is not this Short's Video restores nothing.
+    const other = randomUUID();
+    assert.equal(approveCandidate(addCandidates(back, 1, "clip", [other], NOW), 1, "clip", other, NOW + 4, short).content.shots[0].reframe, null);
+    const elsewhere = approvedVideo(longBeats(2, 5)).video;
+    assert.equal(approveCandidate(still, 1, "clip", clipId, NOW + 3, { video: elsewhere }).content.shots[0].reframe, null);
+  });
+
+  test("set_reframe sets a focus on a Short's beat whose approved clip is horizontal and has none, never on a vertical clip", () => {
+    const { source, short } = shortWithReframe();
+    const findAsset = (id: string) => source.assets.get(id);
+    // As if the reframe had been cleared while the horizontal source clip stayed approved.
+    const cleared = ContentPieceSchema.parse({ ...short, shots: short.shots.map((shot) => (shot.beatIndex === 1 ? { ...shot, reframe: null } : shot)) });
+    assert.match(message(() => setReframe(cleared, 1, 0.4, NOW + 5)), /^Beat 1 is not reframed/, "the clip's shape is needed");
+    const set = setReframe(cleared, 1, 0.4, NOW + 5, findAsset);
+    assert.deepEqual(set.shots[0].reframe, { focusX: 0.4, source: "person" });
+    assert.equal(set.revision, cleared.revision + 1);
+
+    const vertical = asset({ kind: "video", mime: "video/mp4", width: 1080, height: 1920, video: { durationSeconds: 5, frameRate: 24, frameCount: 120, hasAudio: true } });
+    const still = asset({ width: 1080, height: 1920 });
+    source.assets.set(vertical.id, vertical).set(still.id, still);
+    let regenerated = approveCandidate(addCandidates(short, 2, "still", [still.id], NOW), 2, "still", still.id, NOW).content;
+    regenerated = approveCandidate(addCandidates(regenerated, 2, "clip", [vertical.id], NOW), 2, "clip", vertical.id, NOW).content;
+    assert.match(message(() => setReframe(regenerated, 2, 0.4, NOW + 5, findAsset)), /^Beat 2 is not reframed/);
+    assert.match(message(() => setReframe(source.video, 1, 0.4, NOW + 5, findAsset)), /^Beat 1 is not reframed/, "a Video's beat is never reframed");
+  });
+
+  test("a Short's script cannot gain or lose a beat: syncing such a version is refused with a clear message", () => {
+    const source = approvedVideo(longBeats(4, 5));
+    const { script, content } = derive(source, [{ beatIndex: 2, path: "reframe" }, { beatIndex: 3, path: "regenerate" }]);
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const beats = script.beats.map(({ index, ...beat }) => beat);
+    for (const next of [[...beats, beats[0]], beats.slice(0, 1)]) {
+      const revised = reviseScript(script, script.title, next, NOW + 1);
+      const error = message(() => syncShotsToScript(content, revised.script, revised.change, NOW + 1, randomUUID, script));
+      assert.equal(error, "A Short's beats come from its Video; derive a new Short to change which beats it has.");
+    }
+  });
 });

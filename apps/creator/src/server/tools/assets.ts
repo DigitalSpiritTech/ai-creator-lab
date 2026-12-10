@@ -5,14 +5,16 @@
 import { z } from "zod";
 import { AssetKindSchema, AssetSchema } from "@creator-lab/core/domain/asset";
 import { IdSchema, RecipeIdSchema, text } from "@creator-lab/core/domain/common";
-import { ContentPieceSchema, approveCandidate, approveTake } from "@creator-lab/core/domain/content";
+import { ContentPieceSchema, type Shot, type ShortSource, approveCandidate, approveTake } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
 import { CharacterLinkSchema, approveReferenceSheet } from "@creator-lab/core/domain/library";
 import { PluginPieceSchema, SlotKeySchema, approvePieceCandidate } from "@creator-lab/core/domain/piece";
 import { productContent } from "@creator-lab/core/domain/document";
 import type { ProductItem } from "@creator-lab/core/domain/library";
 import { AssetUsageSchema } from "@creator-lab/core/domain/usage";
+import { attentionFocus } from "@/server/media/crop";
 import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@/server/media/lifecycle";
+import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
 import { defineTool } from "@/server/tools/registry";
 import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
@@ -57,8 +59,9 @@ export const approve = defineTool({
     piece: PluginPieceSchema.nullable().default(null),
     archivedAssetIds: z.array(IdSchema),
   }),
-  run: ({ store, now }, input) =>
-    store.transaction(() => {
+  run: async ({ store, now }, input) => {
+    const short = await shortSourceFor(store, input, now());
+    return store.transaction(() => {
       const time = now();
       if (input.kind === "sheet") {
         const asset = requireActiveAsset(store, input.assetId, ["sheet"]);
@@ -88,12 +91,38 @@ export const approve = defineTool({
       const kinds = input.kind === "still" ? (["image"] as const) : input.kind === "voice" ? (["audio"] as const) : (["video", "storyboard"] as const);
       const asset = requireActiveAsset(store, input.assetId, [...kinds]);
       const content = store.content.getRequired(input.contentId!);
-      const result = approveCandidate(content, input.beatIndex!, input.kind, asset.id, time);
+      const result = approveCandidate(content, input.beatIndex!, input.kind, asset.id, time, short);
       const saved = result.content === content ? content : store.content.update(result.content);
       const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
       return { content: saved, link: null, archivedAssetIds };
-    }),
+    });
+  },
 });
+
+/**
+ * For a still or clip approval on a Short: its source Video, so a beat that is given the Video's
+ * clip back is reframed again, and then the focus found on the subject in its approved still (the
+ * same attention crop derive_short uses). Undefined for anything else; a refused approval is left
+ * to the transaction to report.
+ */
+async function shortSourceFor(store: Store, input: z.infer<typeof ApproveInputSchema>, time: number): Promise<ShortSource | undefined> {
+  if ((input.kind !== "still" && input.kind !== "clip") || !input.contentId || input.beatIndex === undefined) return undefined;
+  const content = store.content.get(input.contentId);
+  const video = content?.derivedFrom ? store.content.get(content.derivedFrom.contentId) : undefined;
+  if (!content || !video) return undefined;
+  const short: ShortSource = { video };
+  let after: Shot | undefined;
+  try {
+    after = approveCandidate(content, input.beatIndex, input.kind, input.assetId, time, short).content.shots.find((shot) => shot.beatIndex === input.beatIndex);
+  } catch {
+    return short;
+  }
+  const before = content.shots.find((shot) => shot.beatIndex === input.beatIndex);
+  if (before?.reframe || !after?.reframe || after.still.state !== "approved") return short;
+  const still = store.assets.get(after.still.assetId);
+  const focusX = still ? await attentionFocus(store, still) : null;
+  return focusX === null ? short : { video, focus: { focusX, source: "attention" } };
+}
 
 export const archiveAssetTool = defineTool({
   name: "archive_asset",

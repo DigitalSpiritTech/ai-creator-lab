@@ -11,6 +11,7 @@ import {
   MAX_BEATS,
   type Slot,
   checkScriptFits,
+  checkShortBeatCount,
   planShots as planContentShots,
   settleReframe,
   syncShotsToScript,
@@ -39,7 +40,7 @@ import { checkRevision } from "@/server/tools/shared";
 export const saveScript = defineTool({
   name: "save_script",
   description:
-    "Save a script as ordered beats (talking, broll, textcard), or a new version of an existing script (pass scriptId and baseVersion). Beats are numbered from 1 in the order given. The project's content type sets the limits: an Ad (UGC Creator) 15 to 30 s in at most 8 beats; a Video (Video Studio) at most 64 beats and 600 s, with a section (chapter title) on each beat that starts a chapter; a Short's script at most 12 beats and 60 s. Editing a beat's visual withdraws that beat's approved still and clip; editing only its spoken line or length withdraws only its clip; other edits (sections included) keep approvals.",
+    "Save a script as ordered beats (talking, broll, textcard), or a new version of an existing script (pass scriptId and baseVersion). Beats are numbered from 1 in the order given. The project's content type sets the limits: an Ad (UGC Creator) 15 to 30 s in at most 8 beats; a Video (Video Studio) at most 64 beats and 600 s, with a section (chapter title) on each beat that starts a chapter; a Short's script at most 12 beats and 60 s, and a new version keeps its number of beats (each is one of its Video's). Editing a beat's visual withdraws that beat's approved still and clip; editing only its spoken line or length withdraws only its clip; other edits (sections included) keep approvals.",
   input: z
     .object({
       projectId: IdSchema,
@@ -97,6 +98,8 @@ export function saveScriptRevision(
   beats: BeatInput[],
 ): { script: Script; change: ScriptChange; updatedContentIds: string[] } {
   const time = now();
+  // A Short's script keeps one beat per source beat: refused before anything is written.
+  for (const content of store.content.listByScript(current.id)) checkShortBeatCount(content, beats.length);
   checkScriptFits(scriptPieceType(store, current.projectId, current.id), beats.map((beat) => BeatInputSchema.parse(beat)));
   const revised = reviseScript(current, title, beats, time);
   const script = store.scripts.saveVersion(revised.script);
@@ -139,6 +142,7 @@ export const planShots = defineTool({
         fail("invalid", "This content piece uses a different script.");
       }
       if (content.scriptVersion === script.version) return content;
+      checkShortBeatCount(content, script.beats.length);
       const before = store.scripts.get(script.id, content.scriptVersion);
       if (!before) fail("storage", "The script version this content piece used is missing.");
       return store.content.update(syncShotsToScript(content, script, diffScripts(before, script), time, newId, before));

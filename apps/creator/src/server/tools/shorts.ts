@@ -175,13 +175,13 @@ export const deriveShortTool = defineTool({
 export const setReframeTool = defineTool({
   name: "set_reframe",
   description:
-    "Move a Short's reframed beat's crop: focusX 0 (the clip's left edge) to 1 (its right edge) is where the 9:16 crop is centered at export. Only a beat that plays the Video's clip as is (path reframe) has a focus; nothing is generated, export again to see it.",
+    "Move a Short's reframed beat's crop: focusX 0 (the clip's left edge) to 1 (its right edge) is where the 9:16 crop is centered at export. Only a beat that plays the Video's clip as is (path reframe) has a focus; a Short's beat whose approved clip is horizontal but has no focus gets one here. Nothing is generated; export again to see it.",
   input: z.object({ contentId: IdSchema, beatIndex: z.number().int().positive(), focusX: z.number().min(0).max(1) }).strict(),
   output: ContentPieceSchema,
   run: ({ store, now }, input) =>
     store.transaction(() => {
       const content = store.content.getRequired(input.contentId);
-      const next = setReframe(content, input.beatIndex, input.focusX, now());
+      const next = setReframe(content, input.beatIndex, input.focusX, now(), (assetId) => store.assets.get(assetId));
       return next === content ? content : store.content.update(next);
     }),
 });
