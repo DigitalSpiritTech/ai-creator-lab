@@ -37,7 +37,7 @@ The repository is an npm workspace: `packages/core` (domain contracts, spend pol
 
 ### Social Post, owner context, inbound context (#9, F8 phase B, F13)
 
-Social Post is the second App and the first content type added purely as a plugin: stills in 1:1, 4:5, 9:16, and 16:9 plus the caption, hashtags, and call to action, with its own tools, assistant, and panels. Every record carries an owner (one default owner until Teams), projects can have a parent, and a project can be seeded from an inbound context (a brief and Library items), which the Gallery's "Start from this example" uses.
+Social Post is the second App and the first content type added purely as a plugin: stills in 1:1, 4:5, 9:16, and 16:9 plus the caption, hashtags, and call to action, with its own tools, assistant, and panels. Every record carries an owner (one default owner for now), projects can have a parent, and a project can be seeded from an inbound context (a brief and Library items), which the Gallery's "Start from this example" uses.
 
 ### Install, Quick Ad, Gallery, MCP examples (item 10, F9 to F12)
 
