@@ -15,7 +15,7 @@ import {
   ProductFieldsSchema,
 } from "./library";
 import { type Brief, BriefSchema } from "./project";
-import { BeatSchema, type Script } from "./script";
+import { BeatSchema, MAX_SCRIPT_BEATS, type Script } from "./script";
 import { ownerField } from "./owner";
 import { PieceBodySchema } from "./piece";
 import { EdlSchema, edlSummary } from "./edl";
@@ -32,7 +32,7 @@ export const DocumentAuthorSchema = z.enum(["assistant", "user"]);
 export type DocumentAuthor = z.infer<typeof DocumentAuthorSchema>;
 
 export const ScriptContentSchema = z
-  .object({ title: text(120), beats: z.array(BeatSchema).min(1).max(8) })
+  .object({ title: text(120), beats: z.array(BeatSchema).min(1).max(MAX_SCRIPT_BEATS) })
   .strict();
 
 const versionBase = {

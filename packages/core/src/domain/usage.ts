@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { type Asset, markAssetDeleted } from "./asset";
 import { IdSchema, nextRevision } from "./common";
-import { type ContentPiece, type ExportRecord, type Slot, SlotKindSchema } from "./content";
+import { type ContentPiece, type ExportRecord, type Slot, SlotKindSchema, settleReframe } from "./content";
 import { fail } from "./failure";
 import type { LibraryItem, ProjectLink } from "./library";
 import type { PluginPiece } from "./piece";
@@ -215,12 +215,13 @@ export function planDeleteEverywhere(
       edl,
       shots: content.shots.map((shot) => {
         const wasApproved = [shot.still, shot.clip].some((slot) => slot.state === "approved" && slot.assetId === id);
-        return {
+        // A Short's reframed beat without its source still or clip has nothing left to crop.
+        return settleReframe({
           ...shot,
           still: dropFromSlot(shot.still, id),
           clip: dropFromSlot(shot.clip, id),
           brokenAssetIds: wasApproved ? addBroken(shot.brokenAssetIds, id) : shot.brokenAssetIds,
-        };
+        });
       }),
     });
   }

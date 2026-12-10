@@ -8,8 +8,15 @@ import { IdSchema, TimestampSchema, optionalText, text, wordCount } from "./comm
 export const BeatTypeSchema = z.enum(["talking", "broll", "textcard"]);
 export type BeatType = z.infer<typeof BeatTypeSchema>;
 
-export const BeatPurposeSchema = z.enum(["hook", "problem", "reveal", "proof", "cta"]);
+/** The Ad's purposes, then the long-form ones a Video adds (`intro`, `point`, `outro`). */
+export const BeatPurposeSchema = z.enum(["hook", "problem", "reveal", "proof", "cta", "intro", "point", "outro"]);
 export type BeatPurpose = z.infer<typeof BeatPurposeSchema>;
+
+/**
+ * The most beats any script holds (a Video's). Each content type has its own, lower limit
+ * (`MAX_BEATS` in `./content`), which `save_script` applies from the project's content type.
+ */
+export const MAX_SCRIPT_BEATS = 64;
 
 /** Speech at a natural pace; a line fits its beat when `words / WORDS_PER_SECOND` is within the beat's seconds. */
 export const WORDS_PER_SECOND = 2.5;
@@ -35,6 +42,11 @@ const beatFields = {
   /** Seconds, 1 to 15; each video recipe states what it accepts (LTX any length, Kling whole seconds 3 to 15, Wan 5). */
   durationSeconds: z.number().positive().max(15).default(5),
   notes: optionalText(500),
+  /**
+   * A chapter title that starts a new chapter at this beat (a Video's YouTube chapters). Empty
+   * continues the chapter before. Editing it keeps every approval.
+   */
+  section: optionalText(80),
 };
 
 type BeatShape = { type: BeatType; spokenLine: string; onScreenText: string; durationSeconds: number };
@@ -78,7 +90,7 @@ export const ScriptSchema = z
     projectId: IdSchema,
     title: text(120),
     version: z.number().int().positive(),
-    beats: z.array(BeatSchema).min(1).max(8),
+    beats: z.array(BeatSchema).min(1).max(MAX_SCRIPT_BEATS),
     createdAt: TimestampSchema,
     updatedAt: TimestampSchema,
   })
