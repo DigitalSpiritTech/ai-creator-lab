@@ -42,10 +42,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "qwen-image-edit-2511-2ref": {
     title: "Qwen Image Edit 2511, two references, on Comfy Cloud",
     verified: "2026-10-26",
-    // VERIFICATION: 9:16 from the October 26 spike composite (768x1344); 16:9 from the 17:32
-    // e2e-real reference sheet (1344x768). That row says only "Qwen Edit"; the sheet takes two
-    // references (face and body), and the one- and three-reference graphs did not exist until
-    // October 27, so it ran on this graph (inferred).
+    // VERIFICATION: 9:16 from the October 26 spike composite (768x1344); 16:9 from the December 10
+    // F14 still (1344x768, the sheet and the product).
     verifiedAspectRatios: ["9:16", "16:9"],
     costHint: "About 7 credits at 768x1344.",
     ceilingUsd: 0.05,
@@ -54,7 +52,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "qwen-image-edit-2511-3ref": {
     title: "Qwen Image Edit 2511, three references, on Comfy Cloud",
     verified: "2026-10-27",
-    // VERIFICATION: the October 27 11:32 spike composite, 768x1344.
+    // VERIFICATION: the October 27 11:32 spike composite and the December 10 F14 recompose, 768x1344.
+    // 16:9 has not been run on this graph.
     verifiedAspectRatios: ["9:16"],
     costHint: "About 6 credits at 768x1344.",
     ceilingUsd: 0.05,
@@ -229,8 +228,9 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "ltx-2.5-i2v": {
     title: "LTX 2.5 image to video on Comfy Cloud",
     verified: "2026-10-26",
-    // VERIFICATION: the October 26 spike and every later LTX row, 576x1024.
-    verifiedAspectRatios: ["9:16"],
+    // VERIFICATION: 9:16 from the October 26 spike and every later LTX row (576x1024); 16:9 from the
+    // December 10 F14 clip (1024x576).
+    verifiedAspectRatios: ["9:16", "16:9"],
     costHint: "About 10 credits for 121 frames at 576x1024 with audio.",
     ceilingUsd: 0.08,
     fitImages: true,
@@ -485,21 +485,24 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
   // Queued-only: https://docs.comfy.org/development/comfy-router/models/pruna/p-video-upscale/code.
   // Price: 6.03 credits per second of returned video at 1080p up to 30 fps, rounded up to a whole
   // second, and no pre-flight estimate (https://docs.comfy.org/tutorials/partner-nodes/pricing, Pruna,
-  // "Video: P-Video Upscale", read December 10, 2026). A 15 s beat is 90.45 credits (0.43 USD); the
-  // ceiling is 1.5 times that, scaled by the clip's length in whole seconds.
+  // "Video: P-Video Upscale", read December 10, 2026). Measured on the December 10 run: 25.32 credits
+  // for a 5.04 s clip, about 5.0 a second. The ceiling is 1.5 times that for 15 s (0.54 USD), scaled by
+  // the clip's length in whole seconds, and it covers the documented price too.
   RouterRecipeSchema.parse({
     id: "router-pruna-p-video-upscale",
     kind: "router",
     title: "Pruna P-Video Upscale on Comfy Router",
     capability: "video_upscale",
     openWeights: false,
-    verified: null,
-    costHint: "About 6 credits a second at 1080p (about 30 for 5 s, 90 for 15 s). No price before the run, so the ceiling for the clip's length is reserved. Not yet measured.",
-    ceilingUsd: 0.65,
+    verified: "2026-12-10",
+    // VERIFICATION: the December 10 upscale, 324x576 to 1080x1920.
+    verifiedAspectRatios: ["9:16"],
+    costHint: "About 5 credits a second at 1080p (25 measured for a 5 s clip); the price list says about 6. No price before the run, so the ceiling for the clip's length is reserved.",
+    ceilingUsd: 0.54,
     limits: { aspectRatios: ["9:16"], sizes: [[1080, 1920]] },
     defaults: { aspectRatio: "9:16", durationSeconds: 15 },
     notes:
-      "Takes a Short's 9:16 crop of a horizontal clip and returns about 1080x1920 at the crop's own length and frame rate, with its sound. Pruna states no smallest input (its examples upscale 320x240 to 1080p), so the 324x576 LTX crop is within what it documents; unverified until a logged run. At most 1,200 frames at 1080p (50 s at 24 fps).",
+      "Takes a Short's 9:16 crop of a horizontal clip and returns about 1080x1920 at the crop's own length and frame rate, with its sound. Verified on the 324x576 crop of an LTX clip. At most 1,200 frames at 1080p (50 s at 24 fps).",
     provider: "pruna",
     model: "pruna/p-video-upscale",
     delivery: "queued",

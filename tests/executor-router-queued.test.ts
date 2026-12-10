@@ -249,7 +249,7 @@ test("submit queues once with the job id as key, polls at Router's pace, collect
 
     const estimate = await executor.estimate({ requestId: job.requestId, projectId: job.projectId, recipe: pruna, input: job.request.input });
     assert.deepEqual(estimate, { kind: "unquoted", ceilingUsd: ceilingFor(pruna, job.request.input), note: pruna.costHint });
-    assert.equal(ceilingFor(pruna, job.request.input), 0.09, "2 s of the 15 s ceiling");
+    assert.equal(ceilingFor(pruna, job.request.input), 0.07, "2 s of the 15 s ceiling");
     assert.equal(r.upload.uploads.length, 0, "pricing uploads nothing");
 
     const submitted = await executor.submit(job);
@@ -614,13 +614,13 @@ test("through the run path, an unquoted upscale reserves its ceiling, completes,
     const started = await startGeneration(deps, request, { confirmUnquoted: true });
     assert.equal(started.kind, "started");
     if (started.kind !== "started") return;
-    assert.equal(started.job.reservedUsd, 0.09);
+    assert.equal(started.job.reservedUsd, 0.07);
     const done = await runToCompletion(deps, started.job.id);
     assert.equal(done.kind, "completed");
     if (done.kind !== "completed") return;
     assert.deepEqual([done.assets[0].width, done.assets[0].height, done.assets[0].kind], [1080, 1920, "video"]);
     assert.equal(done.job.creditsUsed, null);
-    assert.deepEqual(chargedUsd(done.job, now()), { spentUsd: 0.09, reservedUsd: 0 }, "settled at the ceiling for 2 s, as B14 does for Kling");
+    assert.deepEqual(chargedUsd(done.job, now()), { spentUsd: 0.07, reservedUsd: 0 }, "settled at the ceiling for 2 s, as B14 does for Kling");
     assert.equal(calls.submit.length, 1);
     assert.equal(upload.uploads[0].path, join(context.store.dataDir, "media", "crop.mp4"));
   } finally {

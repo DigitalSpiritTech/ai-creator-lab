@@ -10,7 +10,7 @@ export type StepId = (typeof STEP_IDS)[number];
 
 /** The session cap on ceilings, in credits, for these steps and the Pruna upscale together. */
 export const SESSION_CAP_CREDITS = 150;
-/** Kept free for `npm run spike:upscale`: a 5.04 s crop reserves 0.26 USD. */
+/** Kept free for `npm run spike:upscale`: a 5.04 s crop reserved 0.26 USD at the ceiling before the run. */
 export const UPSCALE_RESERVE_CREDITS = 55;
 export const STEPS_CAP_CREDITS = SESSION_CAP_CREDITS - UPSCALE_RESERVE_CREDITS;
 

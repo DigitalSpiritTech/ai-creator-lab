@@ -2,9 +2,8 @@
  * Video upscaling (`video_upscale`, PRD F14 addendum): a Short's "upscale" path crops the source
  * beat's horizontal clip to 9:16 with ffmpeg, then sends the crop through an upscaler to 1080x1920.
  *
- * Pruna P-Video Upscale (`router-pruna-p-video-upscale`) is runnable and unverified: it is a Router
- * recipe in `./defaults` (TASKS B30), proposed the way other unverified recipes are, and B29 logs its
- * first real run. Every option below is planned: listed with its ceiling and what is pending, never
+ * Pruna P-Video Upscale (`router-pruna-p-video-upscale`) is runnable and verified: it is a Router
+ * recipe in `./defaults` (TASKS B30), and B29 logged its first real run on December 10, 2026. Every option below is planned: listed with its ceiling and what is pending, never
  * proposed or submitted, until its request (or graph) is written and one real run passes
  * (docs/VERIFICATION.md). Nothing is guessed: each candidate is a Router model with a published
  * schema, or a node Comfy documents, and the source is cited beside it.

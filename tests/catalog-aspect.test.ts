@@ -97,11 +97,12 @@ const VERIFIED: Record<string, string[]> = {
   "wan-2.2-i2v": ["9:16"],
   "wan-2.2-flf2v": ["9:16"],
   "wan-2.2-s2v": ["9:16"],
-  "ltx-2.5-i2v": ["9:16"],
+  "ltx-2.5-i2v": ["9:16", "16:9"],
   "ltx-2.5-flf2v": ["9:16"],
   "router-nano-banana-2.1-edit": ["9:16"],
   "router-nano-banana-pro-edit": ["9:16"],
   "router-kling-3-omni-i2v": ["9:16"],
+  "router-pruna-p-video-upscale": ["9:16"],
 };
 
 async function starterCatalog(): Promise<Recipe[]> {
@@ -293,10 +294,10 @@ test("verified ratios are the ones docs/VERIFICATION.md records, and only on ver
   }
   const byId = (id: string) => recipes.find((recipe) => recipe.id === id)!;
   assert.equal(isAspectRatioVerified(byId("ltx-2.5-i2v"), "9:16"), true);
-  assert.equal(isAspectRatioVerified(byId("ltx-2.5-i2v"), "16:9"), false, "supported, not verified yet");
-  assert.equal(supportsAspectRatio(byId("ltx-2.5-i2v"), "16:9"), true);
-  assert.equal(isAspectRatioVerified(byId("qwen-image-edit-2511-2ref"), "16:9"), true, "the reference sheet");
-  assert.equal(isAspectRatioVerified(byId("qwen-image-edit-2511-3ref"), "16:9"), false);
+  assert.equal(isAspectRatioVerified(byId("ltx-2.5-i2v"), "16:9"), true, "the F14 clip");
+  assert.equal(isAspectRatioVerified(byId("qwen-image-edit-2511-2ref"), "16:9"), true, "the F14 still");
+  assert.equal(isAspectRatioVerified(byId("qwen-image-edit-2511-3ref"), "16:9"), false, "supported, not verified yet");
+  assert.equal(supportsAspectRatio(byId("qwen-image-edit-2511-3ref"), "16:9"), true);
   assert.equal(isAspectRatioVerified(byId("z-image-turbo-t2i"), "1:1"), true, "the face lock");
   assert.equal(isAspectRatioVerified(byId("flux-2-dev-edit-2ref"), "9:16"), false, "never run");
   assert.ok(Object.keys(VERIFIED).every((id) => id in WORKFLOW_META || ROUTER_RECIPES.some((recipe) => recipe.id === id)));

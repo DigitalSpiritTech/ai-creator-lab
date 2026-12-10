@@ -152,7 +152,7 @@ test("starter recipes match the spike: verified defaults per MVP capability, unv
     "router-ltx-2.5-fast": ["router", "text_to_video", null],
     "router-wan-3-i2v": ["router", "image_to_video", null],
     "router-wan-3-flf2v": ["router", "first_last_to_video", null],
-    "router-pruna-p-video-upscale": ["router", "video_upscale", null],
+    "router-pruna-p-video-upscale": ["router", "video_upscale", "2026-12-10"],
   });
   for (const capability of MVP_CAPABILITIES) {
     const ranked = recipesFor(recipes, capability);

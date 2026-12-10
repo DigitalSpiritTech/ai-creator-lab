@@ -1,6 +1,6 @@
 /**
  * Video upscaling (PRD F14 addendum): `video_upscale` is a capability whose output is video. Pruna
- * P-Video Upscale on Router is runnable and unverified (TASKS B30); every other upscaler Comfy
+ * P-Video Upscale on Router is runnable and verified (TASKS B29); every other upscaler Comfy
  * documents today is listed as planned, never in the runnable catalog.
  */
 import assert from "node:assert/strict";
@@ -46,7 +46,7 @@ test("the documented upscalers are planned, unverified, with a ceiling and what 
   );
 });
 
-test("Pruna P-Video Upscale is the one runnable upscaler: queued on Router, unverified, a 9:16 clip by URL, a ceiling by whole seconds", async () => {
+test("Pruna P-Video Upscale is the one runnable upscaler: queued on Router, verified, a 9:16 clip by URL, a ceiling by whole seconds", async () => {
   const catalog = await defaultRecipes(workflowsDir, { mocks: true });
   const upscalers = recipesFor(catalog, "video_upscale");
   assert.deepEqual(upscalers.map((recipe) => recipe.id), ["router-pruna-p-video-upscale", "mock-video-upscale"]);
@@ -54,22 +54,22 @@ test("Pruna P-Video Upscale is the one runnable upscaler: queued on Router, unve
   assert.ok(pruna.kind === "router");
   assert.equal(pruna.model, "pruna/p-video-upscale");
   assert.equal(pruna.delivery, "queued");
-  assert.equal(pruna.verified, null, "unverified until B29 logs a real run");
-  assert.equal(pruna.verifiedAspectRatios, undefined);
+  assert.equal(pruna.verified, "2026-12-10", "the B29 run in docs/VERIFICATION.md");
+  assert.deepEqual(pruna.verifiedAspectRatios, ["9:16"]);
   assert.deepEqual(pruna.fieldMap.video, { path: "input.video", encoding: "url" });
   assert.equal(pruna.fieldMap.prompt, undefined, "an upscaler takes no prompt");
   assert.equal(pruna.fieldMap.images, undefined);
   assert.deepEqual(pruna.fieldMap.template, { input: { target: "1080p" } });
   assert.deepEqual(recipeAspectRatios(pruna), ["9:16"]);
   assert.deepEqual(pruna.limits.sizes, [[1080, 1920]]);
-  // 6.03 credits a second at 1080p (the pricing page), 15 s, 210 credits per USD, then 1.5 times.
-  const documented = (6.03 * 15) / 210;
-  assert.ok(Math.abs(pruna.ceilingUsd! / documented - 1.5) < 0.02, `ceiling ${pruna.ceilingUsd} is about 1.5 times ${documented.toFixed(3)}`);
-  assert.equal(ceilingFor(pruna, { prompt: "p", images: [] }), 0.65, "no length: the 15 s ceiling");
-  assert.equal(ceilingFor(pruna, { prompt: "p", images: [], durationSeconds: 15 }), 0.65);
-  // Billed in whole seconds of output: a 5.04 s crop reserves for 6 s, which covers 6 x 6.03 credits.
+  // 25.32 credits measured for 5.04 s, over 15 s at 210 credits per USD, then 1.5 times.
+  const measured = ((25.32 / 5.04) * 15) / 210;
+  assert.ok(Math.abs(pruna.ceilingUsd! / measured - 1.5) < 0.02, `ceiling ${pruna.ceilingUsd} is about 1.5 times ${measured.toFixed(3)}`);
+  assert.equal(ceilingFor(pruna, { prompt: "p", images: [] }), 0.54, "no length: the 15 s ceiling");
+  assert.equal(ceilingFor(pruna, { prompt: "p", images: [], durationSeconds: 15 }), 0.54);
+  // Billed in whole seconds of output: a 5.04 s crop reserves for 6 s, which covers the documented 6 x 6.03 credits.
   const short = ceilingFor(pruna, { prompt: "p", images: [], durationSeconds: 5.04 })!;
-  assert.equal(short, 0.26);
+  assert.equal(short, 0.22);
   assert.ok(short * 210 >= 6 * 6.03);
 });
 
