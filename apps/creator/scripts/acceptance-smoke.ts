@@ -413,6 +413,8 @@ async function runVideoStudio(client: Client) {
   step(client, `video studio: exported 1920 x 1080 (${videoBytes.length} bytes) with three chapters`);
 
   type Derived = { content: { id: string; type: string; format: string; shots: { reframe: unknown; clip: { state: string } }[] }; picks: { path: string; cropAssetId: string | null }[]; upscaleProposals: GenerationProposal[]; upscale: { available: boolean } };
+  // derive_short takes no recipe; with a Comfy key the Router upscaler (Pruna) is the default, so pin the mock.
+  await client.tool("set_recipe_preference", { projectId, capability: "video_upscale", recipeId: "mock-video-upscale" }, projectId);
   const derived = await client.tool<Derived>("derive_short", {
     projectId,
     sourceContentId: video.id,
