@@ -7,7 +7,10 @@ import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ProposalCard, describeReferences } from "@/components/cards/proposal-card";
+import { ProposalCard, describeReferences, imageReferences } from "@/components/cards/proposal-card";
+import { chatHint } from "@/lib/client/chat-hints";
+import "@/plugins/panels";
+import { UPSCALE_PROMPT as SERVER_UPSCALE_PROMPT } from "@/server/tools/shorts";
 import { ToolCard } from "@/components/cards/tool-card";
 import { ToolSteps } from "@/components/cards/tool-steps";
 import { groupSteps } from "@/components/project/chat-panel";
@@ -35,6 +38,9 @@ import {
   shortTotals,
   stretchFactor,
   totalsProblem,
+  UPSCALE_PROMPT,
+  cropToUpscale,
+  upscaleRequest,
   upscaleStatus,
 } from "@/lib/client/video";
 import { type ContentPiece, planShots } from "@creator-lab/core/domain/content";
@@ -574,5 +580,50 @@ describe("Video and Shorts in the client", () => {
     assert.match(html, /576 s of 600 s · 64 of 64 beats/);
     assert.match(html, /aspect-video/);
     assert.match(html, /Beats 9 to 16 · 72 s · 0 of 8 clips approved/);
+  });
+});
+
+describe("Video Studio follow-ups", () => {
+  test("the empty chat's example follows the content type; the Ad keeps its line exactly", () => {
+    const ad = "Tell the assistant what you are selling, who buys it, where the ad runs, and the tone. For example: “A 32 oz insulated bottle for commuters, for TikTok, warm and direct like Avery Lane.”";
+    assert.equal(chatHint("ad"), ad);
+    assert.equal(chatHint(undefined), ad);
+    assert.match(chatHint("video"), /YouTube/);
+    assert.match(chatHint("video"), /Avery Lane.*Ridgeline 32 oz/);
+    assert.doesNotMatch(chatHint("video"), /TikTok/);
+    assert.match(chatHint("social-post"), /Instagram post of Avery Lane with the Ridgeline 32 oz/);
+  });
+
+  test("an upscale's reference reads as a clip whatever its role, and is not counted as an image", () => {
+    assert.equal(describeReferences([{ role: "image1" }], "video_upscale"), "1 clip");
+    assert.equal(describeReferences([{ role: "video" }], "video_upscale"), "1 clip");
+    assert.equal(describeReferences([{ role: "image1" }, { role: "image2" }], "image_edit"), "2 images");
+    assert.equal(imageReferences({ capability: "video_upscale", references: [{ role: "image1", assetId: randomUUID() }] }), 0);
+    assert.equal(imageReferences({ capability: "image_edit", references: [{ role: "image1", assetId: randomUUID() }, { role: "voice", assetId: randomUUID() }] }), 1);
+  });
+
+  test("Upscale this crop shows only while the clip slot holds just the crop, and rebuilds the derive_short proposal", () => {
+    const crop = { id: randomUUID(), provenance: { source: "derived", method: "crop_9x16" }, video: { durationSeconds: 5.004 } };
+    const upscaled = { id: randomUUID(), provenance: { source: "generated" } };
+    const assets = new Map<string, typeof crop | typeof upscaled>([[crop.id, crop], [upscaled.id, upscaled]]);
+    const find = (id: string) => assets.get(id);
+    const open = (ids: string[]) => ({ state: "open" as const, candidateIds: ids, selectedId: null });
+    assert.equal(cropToUpscale(open([crop.id]), find, false), crop);
+    assert.equal(cropToUpscale(open([crop.id]), find, true), null, "an upscale is already running");
+    assert.equal(cropToUpscale(open([crop.id, upscaled.id]), find, false), null, "an upscaled candidate is there");
+    assert.equal(cropToUpscale({ state: "approved", candidateIds: [crop.id], assetId: crop.id, approvedAt: 1 }, find, false), null);
+    assert.equal(cropToUpscale({ state: "empty" }, find, false), null);
+    const contentId = randomUUID();
+    assert.deepEqual(upscaleRequest("project-1", contentId, 3, crop), {
+      projectId: "project-1",
+      capability: "video_upscale",
+      prompt: "Upscale to 1080 x 1920; keep every frame as it is.",
+      referenceAssetIds: [crop.id],
+      count: 1,
+      target: { kind: "shot", contentId, beatIndex: 3, slot: "clip" },
+      aspectRatio: "9:16",
+      durationSeconds: 5,
+    });
+    assert.equal(UPSCALE_PROMPT, SERVER_UPSCALE_PROMPT, "the same fixed prompt as derive_short");
   });
 });

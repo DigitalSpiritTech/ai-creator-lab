@@ -201,6 +201,41 @@ export function upscaleStatus(options: readonly { verified: boolean; fits: boole
   return "The upscalers here are not verified yet. The 9:16 crop is still made, and you can use it as is.";
 }
 
+/** The fixed upscale prompt, the same text `derive_short` sends (`UPSCALE_PROMPT` in the server's Shorts tools). */
+export const UPSCALE_PROMPT = "Upscale to 1080 x 1920; keep every frame as it is.";
+
+type CropLike = { id: string; provenance: { source: string; method?: string }; video?: { durationSeconds: number } };
+
+function isCrop(asset: CropLike | undefined): boolean {
+  return asset?.provenance.source === "derived" && asset.provenance.method === "crop_9x16";
+}
+
+/**
+ * The crop an upscale beat can still send to an upscaler: its clip slot is not approved and holds
+ * only the 9:16 crop (no upscaled candidate yet), and no job is running for it. Otherwise null.
+ */
+export function cropToUpscale(slot: Shot["clip"], findAsset: (id: string) => CropLike | undefined, running: boolean): CropLike | null {
+  if (running || slot.state !== "open") return null;
+  const candidates = slot.candidateIds.map(findAsset);
+  if (candidates.length === 0 || !candidates.every(isCrop)) return null;
+  return candidates[0] ?? null;
+}
+
+/** `propose_candidates` input that rebuilds an upscale proposal for a Short beat's crop. */
+export function upscaleRequest(projectId: string, contentId: string, beatIndex: number, crop: CropLike) {
+  const seconds = crop.video ? Math.min(60, Math.round(crop.video.durationSeconds * 100) / 100) : undefined;
+  return {
+    projectId,
+    capability: "video_upscale",
+    prompt: UPSCALE_PROMPT,
+    referenceAssetIds: [crop.id],
+    count: 1,
+    target: { kind: "shot", contentId, beatIndex, slot: "clip" },
+    aspectRatio: "9:16",
+    ...(seconds ? { durationSeconds: seconds } : {}),
+  };
+}
+
 /** The note beside a recipe that makes a ratio no logged run has checked: "16:9 not verified yet". */
 export function ratioNote(option: { supportsRatio: boolean | null; ratioVerified: boolean | null }, ratio: string | null | undefined): string | null {
   if (!ratio || option.supportsRatio === false || option.ratioVerified !== false) return null;
