@@ -1,6 +1,6 @@
 # AI Creator Lab 0.3 (draft release notes)
 
-Draft for the maintainer. Not tagged: `v0.3.0` is tagged on `main` by the maintainer after the release merge (CONTRIBUTING.md, Releases). Tagging, the merge to `main`, and the announcement are the maintainer's steps. This page covers items 11, 12, and 13. The 0.2 draft ([RELEASE-0.2.md](RELEASE-0.2.md)) listed items 11 and 12 as pending, and both have since merged; the maintainer decides whether they ship under 0.2 or 0.3, and the matching paragraphs move with them. The UI for item 13 (task D12) was still being built when this was drafted: every sentence about the Shorts tab and the chapters list is marked and must be checked against the merged code. <!-- check after D12 -->
+Draft for the maintainer. Not tagged: `v0.3.0` is tagged on `main` by the maintainer after the release merge (CONTRIBUTING.md, Releases). Tagging, the merge to `main`, and the announcement are the maintainer's steps. This page covers items 11, 12, and 13. The 0.2 draft ([RELEASE-0.2.md](RELEASE-0.2.md)) listed items 11 and 12 as pending, and both have since merged; the maintainer decides whether they ship under 0.2 or 0.3, and the matching paragraphs move with them.
 
 ## Highlights
 
@@ -29,7 +29,7 @@ A second assembly strategy on the Export tab, beside the per-beat export. The Ad
   - Upscale: the clip is cropped locally, then enlarged to 1080 x 1920 by a `video_upscale` recipe (a new capability; one video input). Credits. No upscaler is runnable yet, so the crop waits in the clip slot and can be approved as it is.
   - Regenerate: a new vertical still is composed from the Video's approved still (a 16:9 to 9:16 recompose), then a new clip. Credits.
 - Aspect ratio is a recipe capability. Each recipe declares the ratios it can make (`limits.aspectRatios`, or the sizes in its sidecar) and `verifiedAspectRatios`, the ratios a real run in docs/VERIFICATION.md passed at. A default skips a recipe that cannot make the ratio, an explicit choice of one is refused by name, and the proposal card and `recipe_options` mark a supported ratio that is not verified ("not verified yet") and never hide it. Prompts are format-aware: a 16:9 still or clip is asked for in horizontal framing, with the same candid creator look.
-- The Shorts tab picks the Video, the beats, and a path for each beat, with a focus slider for a reframe, and the Export tab shows the format, plays 16:9 in a 16:9 frame, and lists the chapters with a copy button. <!-- check after D12 -->
+- The Shorts tab picks the Video, the beats, and a path for each beat, with a focus slider on each reframed beat after creation; the Shots tab groups a long piece by chapter; the Script tab shows the total against 600 s and 64 beats; and the Export tab shows the format, plays 16:9 in a 16:9 frame, and has a Copy chapters button.
 - No migration: pieces saved before this release parse unchanged as vertical Ads.
 - Offline acceptance in `tests/domain-video.test.ts`, `tests/tools-shorts.test.ts`, `tests/assembly-format.test.ts`, `tests/catalog-aspect.test.ts`, `tests/catalog-upscale.test.ts`, `tests/prompts-format.test.ts`, and the Video Studio evals; the acceptance smoke makes a Video and a Short with the mock executor and checks both files with ffprobe.
 
@@ -39,7 +39,8 @@ A second assembly strategy on the Export tab, beside the per-beat export. The Ad
 - B29, the 16:9 and upscale verification runs, are pending (they spend credits and are the maintainer's). The Video's 16:9 stills and clips are supported by the starter recipes' declared sizes and tested offline on the mock, but not verified on a real run, with one exception: the October 26, 2026 reference sheet was made at 16:9 with Qwen Image Edit 2511 (two references). Still to run and log: one 16:9 still on the default still recipe, one 16:9 LTX clip from it, and one 9:16 recompose of that still. Until then `verifiedAspectRatios` does not list 16:9 for them. One upscale run follows once an upscaler can run.
 - The upscaler executor gap. All seven `video_upscale` recipes (four on Comfy Router, three on Comfy Cloud, two of those open weights) are planned and never proposed. The Router executor sends images only and uses the synchronous route; the Router's video upscalers need a video input and the queued route. The Cloud workflows need a video slot kind on a LoadVideo node in the sidecar format, and a graph built and confirmed on Comfy Cloud. Each recipe says what it is waiting for (`list_recipes`).
 - Chained recordings on real models, transcription on a real model, and chained recordings priced at the catalog's ceilings are all assumed until their real runs are logged.
-- Reframe on a small source looks soft; the Shorts tab warns above a 1.5 times stretch. <!-- check after D12 -->
+- Reframe on a small source looks soft; the Shorts tab warns above a 1.5 times stretch.
+- An upscale proposal card appears only on the Shorts tab and is lost when you leave it (a known gap); the crop stays in the clip slot.
 - `npm run build` may stop on its first run with a security advisory from Next.js 16.4.2 and pass when run again. The upgrade is the maintainer's decision.
 
 ## Upgrading from 0.2
