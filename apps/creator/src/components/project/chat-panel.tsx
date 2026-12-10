@@ -18,6 +18,8 @@ import { Textarea } from "@creator-lab/ui/textarea";
 import { errorMessage } from "@/lib/client/api";
 import { applyAgentEvent, parseAgentEvent } from "@/lib/client/chat";
 import { readSse } from "@/lib/client/sse";
+import { chatHint } from "@/lib/client/chat-hints";
+import { appPlugins } from "@/plugins/registry";
 
 type RenderItem = Exclude<ChatItem, { kind: "tool" }> | { kind: "steps"; id: string; activities: ToolActivity[] };
 
@@ -104,9 +106,8 @@ export function ChatPanel({ items, setItems }: { items: ChatItem[]; setItems: Re
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4" aria-live="polite">
         {items.length === 0 ? (
-          <div className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
-            Tell the assistant what you are selling, who buys it, where the ad runs, and the tone. For example: “A 32 oz insulated bottle for
-            commuters, for TikTok, warm and direct like Avery Lane.”
+          <div className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground" data-testid="chat-hint">
+            {chatHint(appPlugins.contentTypeForApp(view.project.appId)?.id)}
           </div>
         ) : null}
         {groupSteps(items).map((item) => {

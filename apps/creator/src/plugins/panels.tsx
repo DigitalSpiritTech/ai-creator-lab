@@ -9,9 +9,10 @@
  */
 "use client";
 
-import { SOCIAL_POST_PANEL_COMPONENTS } from "@creator-lab/content-social-post/panels";
+import { SOCIAL_POST_CHAT_HINTS, SOCIAL_POST_PANEL_COMPONENTS } from "@creator-lab/content-social-post/panels";
 import { UGC_AD_PANELS } from "@creator-lab/content-ugc-ad";
-import { VIDEO_PANELS } from "@creator-lab/content-video";
+import { VIDEO_CONTENT_TYPE, VIDEO_PANELS } from "@creator-lab/content-video";
+import { registerChatHints } from "@/lib/client/chat-hints";
 import type { PanelProps } from "@creator-lab/core/registry";
 import { AssetsTab } from "@/components/project/assets-tab";
 import { DocumentsTab } from "@/components/project/documents-tab";
@@ -55,5 +56,12 @@ const VIDEO_PANEL_COMPONENTS: Record<string, PanelComponent> = {
 appPlugins.registerPanelComponents(UGC_AD_PANEL_COMPONENTS);
 appPlugins.registerPanelComponents(VIDEO_PANEL_COMPONENTS);
 appPlugins.registerPanelComponents(SOCIAL_POST_PANEL_COMPONENTS);
+
+// The empty chat's example per content type; the Ad's line is the shell's default.
+registerChatHints({
+  [VIDEO_CONTENT_TYPE]:
+    "Tell the assistant what the video covers, who watches it, and the tone; it outlines the chapters first, then writes the beats. For example: “A ten-minute YouTube video where Avery Lane shows how the Ridgeline 32 oz stays cold through a week of commutes, calm and practical, in four chapters.”",
+});
+registerChatHints(SOCIAL_POST_CHAT_HINTS);
 
 export { appPlugins };

@@ -21,7 +21,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@crea
 import { Input } from "@creator-lab/ui/input";
 import { Textarea } from "@creator-lab/ui/textarea";
 import { RATIO_LABELS, SOCIAL_POST_RATIOS, type SocialPostCopy, type SocialPostRatio, SocialPostCopySchema } from "./copy";
-import { SOCIAL_POST_PANELS, SOCIAL_POST_PIECE_TYPE, SOCIAL_POST_TOOLS } from "./index";
+import { SOCIAL_POST_CONTENT_TYPE, SOCIAL_POST_PANELS, SOCIAL_POST_PIECE_TYPE, SOCIAL_POST_TOOLS } from "./index";
 
 /** What the panels read from `get_project_state`. */
 interface PostState {
@@ -436,6 +436,12 @@ export const SOCIAL_POST_PANEL_COMPONENTS = {
   [SOCIAL_POST_PANELS.post]: PostPanel,
   [SOCIAL_POST_PANELS.stills]: StillsPanel,
   [SOCIAL_POST_PANELS.export]: ExportPanel,
+};
+
+/** The empty chat's example line in a Social Post project, keyed by content type for the app to register. */
+export const SOCIAL_POST_CHAT_HINTS: Record<string, string> = {
+  [SOCIAL_POST_CONTENT_TYPE]:
+    "Tell the assistant what the post is about, where it runs, and the tone. For example: “An Instagram post of Avery Lane with the Ridgeline 32 oz in her car's cup holder, still cold at five, warm and direct.”",
 };
 
 export type { SocialPostCopy };
