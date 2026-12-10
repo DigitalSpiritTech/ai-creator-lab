@@ -51,6 +51,11 @@ export const GenerationInputSchema = z
     height: z.number().int().min(64).max(4096).optional(),
     /** A voice sample for text to speech recipes with an audio slot, as a path like `images`. */
     audio: z.string().min(1).max(4096).optional(),
+    /**
+     * The one clip a `video_upscale` recipe enlarges, as a path like `images`. Its pin in the job's
+     * `inputs` has the role `video`.
+     */
+    video: z.string().min(1).max(4096).optional(),
     /** Frame count for workflow video recipes; derived from durationSeconds when absent. */
     length: z.number().int().positive().max(2000).optional(),
     durationSeconds: z.number().positive().max(60).optional(),

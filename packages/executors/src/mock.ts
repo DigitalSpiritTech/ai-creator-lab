@@ -8,10 +8,11 @@
  * when there is none, with a steady 220 Hz tone, or the input voice recording for speech to video.
  * Chained recordings need these, since a storyboard has no frames to hand over or stitch.
  *
- * Two outputs are always real files, because the next step reads them: an Ad's take (target `take`, slot
+ * Three outputs are always real files, because the next step reads them: an Ad's take (target `take`, slot
  * `clip`) is an H.264 MP4 with a speech-like tone track, made by ffmpeg's lavfi sources, so it can
  * be transcribed and cut; a transcription (`speech_to_text`) is a transcript JSON whose words are
- * the prompt's (the script's lines) spread over the recording's length, or a test's fixture.
+ * the prompt's (the script's lines) spread over the recording's length, or a test's fixture; and an
+ * upscale (`video_upscale`) is the input clip (`input.video`) scaled to 1080 x 1920 at its own length.
  * @packageDocumentation
  */
 import { execFile } from "node:child_process";
@@ -175,6 +176,8 @@ export function renderMockWav(text: string): { bytes: Buffer; durationSeconds: n
 
 /** The mock's frame rate for real clips. */
 export const MOCK_FPS = 24;
+/** What the mock upscaler returns: a vertical 1080 x 1920 clip, a Short's export size. */
+export const MOCK_UPSCALE_SIZE = { width: 1080, height: 1920 } as const;
 
 /** How long a mock clip runs: the requested seconds, else the frame count at 24 fps, else five seconds. */
 export function mockSeconds(input: GenerationInput): number {
@@ -397,6 +400,7 @@ export class MockExecutor implements Executor {
       }
       return commitOutput(temporary, absolute, relative, { media: "video" });
     }
+    if (job.capability === "video_upscale") return this.upscale(job, destination);
     if (job.capability !== "speech_to_text") return undefined;
     const recording = job.request.input.audio ?? job.request.input.images[0];
     if (!recording) throw new ExecutorFailure(jobError("invalid", "A transcription needs the recording to transcribe."));
@@ -433,6 +437,36 @@ export class MockExecutor implements Executor {
       sha256: sha256(bytes),
       transcription: { durationSeconds: transcript.durationSeconds, wordCount: transcript.words.length, language: transcript.language },
     };
+  }
+
+  /**
+   * The mock upscale: the input clip (`input.video`) scaled to 1080 x 1920 at its own length, 24 fps,
+   * with its sound (or a silent track) as AAC. Always a real MP4, since the export reads it.
+   */
+  private async upscale(job: Job, destination: RetrieveDestination): Promise<RetrievedFile> {
+    const source = inputPath(destination.root, job.request.input.video);
+    if (!source) throw new ExecutorFailure(jobError("invalid", "An upscale needs the clip to upscale."));
+    const info = await probeVideo(source).catch(() => {
+      throw new ExecutorFailure(jobError("invalid", "The clip to upscale could not be read. Check that ffmpeg and ffprobe are installed."));
+    });
+    const { absolute, relative } = outputLocation(destination, `${job.id}-0.mp4`);
+    const temporary = `${await tempBeside(absolute)}.mp4`;
+    const seconds = info.durationSeconds.toFixed(3);
+    const sound = info.hasAudio ? ["-map", "0:a:0"] : ["-f", "lavfi", "-t", seconds, "-i", "anullsrc=r=48000:cl=stereo", "-map", "1:a:0"];
+    const args = [
+      ...["-nostdin", "-v", "error", "-y", "-i", source],
+      ...sound,
+      ...["-map", "0:v:0", "-vf", `scale=${MOCK_UPSCALE_SIZE.width}:${MOCK_UPSCALE_SIZE.height}:flags=lanczos,setsar=1,fps=${MOCK_FPS},format=yuv420p`],
+      ...["-t", seconds, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ar", "48000"],
+      ...["-movflags", "+faststart", "-f", "mp4", temporary],
+    ];
+    try {
+      await execute(ffmpegPath(), args, { env: childEnv(), timeout: 120_000, maxBuffer: 4_000_000 });
+    } catch {
+      await rm(temporary, { force: true });
+      throw new ExecutorFailure(jobError("invalid", "The mock upscale needs FFmpeg. Install it or set FFMPEG_PATH, then try again."));
+    }
+    return commitOutput(temporary, absolute, relative, { media: "video" });
   }
 
   async cancel(jobId: string): Promise<CancelOutcome> {

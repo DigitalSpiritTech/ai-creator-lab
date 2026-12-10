@@ -7,6 +7,7 @@
 import { z } from "zod";
 import { AspectRatioSchema, CapabilitySchema, MAX_TAKE_SECONDS, PlannedRecipeSchema, type Recipe, placeRecipe, placementNote } from "@creator-lab/core/catalog";
 import { PLANNED_TRANSCRIPTION_RECIPES } from "@creator-lab/recipes/transcription";
+import { PLANNED_UPSCALE_RECIPES } from "@creator-lab/recipes/upscale";
 import { IdSchema, RecipeIdSchema, text } from "@creator-lab/core/domain/common";
 import { type Asset, AssetSchema } from "@creator-lab/core/domain/asset";
 import { AssemblyStrategySchema, type ContentPiece, ExportRecordSchema } from "@creator-lab/core/domain/content";
@@ -20,6 +21,7 @@ import {
 } from "@creator-lab/core/domain/library";
 import { type GenerationProposal, GenerationProposalSchema, GenerationTargetSchema, type Job, JobSchema } from "@creator-lab/core/domain/job";
 import { QUICK_AD } from "@creator-lab/core/domain/quick-ad";
+import { sourceBeatOf } from "@creator-lab/core/domain/short";
 import { EditedPromptSchema, type ShotSpecInput } from "@creator-lab/core/domain/shot-spec";
 import { assembleAd as assembleExport } from "@/server/assembly";
 import { defaultRecipes, recipesFor } from "@creator-lab/recipes/defaults";
@@ -259,7 +261,7 @@ export const generateReferenceSheet = defineTool({
 export const composeStill = defineTool({
   name: "compose_still",
   description:
-    "Propose start-frame candidates for one beat: the approved reference sheet (or face plus body) as the character reference, the product photo, and the beat's visual and setting as the prompt. B-roll beats use the product only.",
+    "Propose start-frame candidates for one beat in the content piece's format (9:16 for an Ad or a Short, 16:9 for a Video): the approved reference sheet (or face plus body) as the character reference, the product photo, and the beat's visual and setting as the prompt. B-roll beats use the product only. On a Short's beat, the source Video's approved still comes first and the frame is recomposed from it as a vertical photo of the same moment.",
   input: z
     .object({
       contentId: IdSchema,
@@ -280,7 +282,14 @@ export const composeStill = defineTool({
       references.push({ role: `image${references.length + 1}`, assetId });
       return references.length;
     };
-    const parts: Extract<ShotSpecInput, { kind: "still" }> = { kind: "still", beat };
+    const parts: Extract<ShotSpecInput, { kind: "still" }> = { kind: "still", beat, format: content.format };
+    // A Short's beat from a horizontal Video is recomposed from the Video's approved still: it goes
+    // first, so the renderer keeps the same person, product, set, and moment in a vertical frame.
+    const recomposeFrom = recomposeSource(store, content, beat.index);
+    if (recomposeFrom) {
+      add(recomposeFrom);
+      parts.recompose = "16:9->9:16";
+    }
     if (character && beat.type === "talking") {
       const { link, item } = character;
       parts.visualCore = item.bible.visualCore;
@@ -311,10 +320,24 @@ export const composeStill = defineTool({
       references,
       count: input.count ?? (content.mode === "quick" ? QUICK_AD.frameCount : 4),
       target: { kind: "shot", contentId: content.id, beatIndex: beat.index, slot: "still" },
-      aspectRatio: "9:16",
+      aspectRatio: content.format,
     });
   },
 });
+
+/**
+ * The still a Short's beat is recomposed from: the source Video's approved, active still for that
+ * beat, when the Video is horizontal. Undefined on any other piece, or when that still is gone.
+ */
+export function recomposeSource(store: Store, content: ContentPiece, beatIndex: number): string | undefined {
+  const sourceBeat = sourceBeatOf(content, beatIndex);
+  if (sourceBeat === undefined || !content.derivedFrom) return undefined;
+  const source = store.content.get(content.derivedFrom.contentId);
+  if (!source || source.format !== "16:9") return undefined;
+  const slot = source.shots.find((shot) => shot.beatIndex === sourceBeat)?.still;
+  if (!slot || slot.state !== "approved") return undefined;
+  return store.assets.get(slot.assetId)?.state.state === "active" ? slot.assetId : undefined;
+}
 
 export const refineStill = defineTool({
   name: "refine_still",
@@ -339,6 +362,8 @@ export const refineStill = defineTool({
     }
     const source = asset.provenance.source === "generated" ? store.jobs.get(asset.provenance.jobId) : undefined;
     const target = source && source.projectId === projectId ? source.request.target : { kind: "loose" as const };
+    // A beat's still keeps its piece's format; anything else keeps the image's own shape.
+    const piece = target.kind === "shot" ? store.content.get(target.contentId) : undefined;
     return buildProposal(context, {
       projectId,
       capability: "image_edit",
@@ -347,7 +372,7 @@ export const refineStill = defineTool({
       references: [{ role: "image1", assetId: asset.id }],
       count: 1,
       target,
-      aspectRatio: nearestAspect(asset.width, asset.height),
+      aspectRatio: piece?.format ?? nearestAspect(asset.width, asset.height),
     });
   },
 });
@@ -439,6 +464,7 @@ export const generateClip = defineTool({
         kind: "clip",
         beat,
         mode: input.mode,
+        format: content.format,
         // The spec holds one run's length; a longer take is split into segment specs at submit.
         durationSeconds: Math.min(15, durationSeconds),
         ...(person
@@ -466,7 +492,7 @@ export const generateClip = defineTool({
           : [{ role: "image1", assetId: shot.still.assetId }],
       count: input.count,
       target: { kind: "shot", contentId: content.id, beatIndex: beat.index, slot: "clip" },
-      aspectRatio: "9:16",
+      aspectRatio: content.format,
       durationSeconds,
     });
   },
@@ -714,7 +740,7 @@ async function submitChained(
 export const assembleAd = defineTool({
   name: "assemble_ad",
   description:
-    "Assemble the Ad into one 1080 x 1920, 24 fps MP4. strategy component (the default) joins the approved clips in cut order with the beats' on-screen text burned in; every beat needs an approved clip. strategy take_cutaways keeps the approved talking recording whole, its sound untouched, replaces the picture with each b-roll window's approved clip, and burns the captions at the edit decision list's times (generate_take, transcribe_take, and save_edl first); editing the list and exporting again re-renders from the same media, nothing is generated. captions false skips captions; mute true drops the sound. Returns the saved export record (strategy, sources, hashes, script version, options, output hash, duration) and the export asset. Passing the same exportId again returns the same export instead of rendering twice.",
+    "Assemble a content piece into one 24 fps MP4 sized by its format: 1080 x 1920 for an Ad or a Short, 1920 x 1080 for a Video (whose export also lists YouTube chapters from the beats' sections when there are at least three of ten seconds or more). A Short's reframed beat plays the Video's clip cropped to 9:16 around its focus. strategy component (the default) joins the approved clips in cut order with the beats' on-screen text burned in; every beat needs an approved clip. strategy take_cutaways (a piece of at most 60 s and 8 beats) keeps the approved talking recording whole, its sound untouched, replaces the picture with each b-roll window's approved clip, and burns the captions at the edit decision list's times (generate_take, transcribe_take, and save_edl first); editing the list and exporting again re-renders from the same media, nothing is generated. captions false skips captions; mute true drops the sound. Returns the saved export record (strategy, sources, hashes, script version, options, output hash, duration) and the export asset. Passing the same exportId again returns the same export instead of rendering twice.",
   input: z
     .object({
       contentId: IdSchema,
@@ -777,7 +803,7 @@ export const listRecipes = defineTool({
         backendNote: placement ? (placement.ok ? placementNote(placement) || null : placement.reason) : null,
         };
       }),
-      planned: PLANNED_TRANSCRIPTION_RECIPES.filter((recipe) => !input.capability || recipe.capability === input.capability),
+      planned: [...PLANNED_TRANSCRIPTION_RECIPES, ...PLANNED_UPSCALE_RECIPES].filter((recipe) => !input.capability || recipe.capability === input.capability),
     };
   },
 });

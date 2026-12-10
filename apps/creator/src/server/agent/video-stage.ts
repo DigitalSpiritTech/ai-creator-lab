@@ -223,6 +223,12 @@ export function nextVideoStage(snapshot: ProjectSnapshot): Stage {
   if (content.scriptVersion !== script.version) {
     return { ...videoStepOf("shots"), guidance: `The script is at version ${script.version} but the Video uses ${content.scriptVersion}: call plan_shots with contentId ${content.id} to bring it up to date.` };
   }
+  // A Short the user has started comes first: it was cut from approved beats, so the Video's own
+  // remaining steps (voice-overs, the export) can wait until it is finished.
+  for (const entry of snapshot.shorts ?? []) {
+    const stage = shortStage(snapshot, entry);
+    if (stage) return stage;
+  }
   const beat = beatStage(snapshot, content, script, character.item, videoStepOf);
   if (beat) {
     const total = content.shots.length;

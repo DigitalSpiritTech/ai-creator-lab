@@ -477,7 +477,7 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
   }),
 ];
 
-const MOCK_CAPABILITIES: Capability[] = ["text_to_image", "image_edit", "image_to_video", "first_last_to_video", "text_to_video", "speech_to_video", "text_to_speech", "speech_to_text"];
+const MOCK_CAPABILITIES: Capability[] = ["text_to_image", "image_edit", "image_to_video", "first_last_to_video", "text_to_video", "speech_to_video", "text_to_speech", "speech_to_text", "video_upscale"];
 
 export const MOCK_RECIPES: MockRecipe[] = MOCK_CAPABILITIES.map((capability) =>
   MockRecipeSchema.parse({

@@ -7,9 +7,9 @@
  * once. Pure: no files, no processes.
  * @packageDocumentation
  */
-import { EXPORT_FPS, EXPORT_HEIGHT, EXPORT_WIDTH } from "@creator-lab/core/domain/content";
+import { EXPORT_FPS } from "@creator-lab/core/domain/content";
 import { captionFilters } from "@/server/assembly/captions";
-import { AUDIO_BITRATE, AUDIO_RATE, EXPORT_CRF, type Segment, canvasFilters } from "@/server/assembly/graph";
+import { AUDIO_BITRATE, AUDIO_RATE, EXPORT_CRF, type ExportFrame, type Segment, VERTICAL_FRAME, canvasFilters } from "@/server/assembly/graph";
 
 /** How the take's sound reaches the export: copied as it is, encoded to AAC, or dropped (muted). */
 export type TakeAudio = "copy" | "encode" | "none";
@@ -65,7 +65,7 @@ export function planCutaways(
   take: CutawayTake,
   windows: CutawayWindow[],
   captions: CutawayCaption[],
-  options: { fontPath?: string; output: string },
+  options: { fontPath?: string; output: string; frame?: ExportFrame },
 ): CutawayPlan {
   if (take.frames <= 0) throw new Error("The recording has no frames.");
   const total = take.frames;
@@ -85,7 +85,8 @@ export function planCutaways(
 
   const chains: string[] = [];
   const takeParts = parts.filter((part) => part.kind === "take");
-  const takeBase = `[0:v:0]${canvasFilters({ width: take.width, height: take.height, frames: total }).join(",")}`;
+  const frame = options.frame ?? VERTICAL_FRAME;
+  const takeBase = `[0:v:0]${canvasFilters({ width: take.width, height: take.height, frames: total }, frame).join(",")}`;
   if (takeParts.length > 0) {
     const labels = takeParts.map((_, index) => `[t${index}]`);
     chains.push(takeParts.length === 1 ? `${takeBase}${labels[0]}` : `${takeBase},split=${takeParts.length}${labels.join("")}`);
@@ -99,12 +100,12 @@ export function planCutaways(
       chains.push(`[t${takeIndex++}]trim=start_frame=${part.startFrame}:end_frame=${part.endFrame},setpts=PTS-STARTPTS${label}`);
     } else {
       const window = placed.find((entry) => entry.startFrame === part.startFrame)!;
-      chains.push(`[${windowInput++}:v:0]${canvasFilters({ width: window.width, height: window.height, frames: part.endFrame - part.startFrame }).join(",")}${label}`);
+      chains.push(`[${windowInput++}:v:0]${canvasFilters({ width: window.width, height: window.height, frames: part.endFrame - part.startFrame }, frame).join(",")}${label}`);
     }
     joined.push(label);
   });
   const timed = options.fontPath
-    ? captions.map((cue) => captionFilters(cue.text, options.fontPath!, { start: cue.start, end: cue.end })).filter(Boolean)
+    ? captions.map((cue) => captionFilters(cue.text, options.fontPath!, { start: cue.start, end: cue.end }, frame)).filter(Boolean)
     : [];
   const join = joined.length === 1 ? `${joined[0]}null[joined]` : `${joined.join("")}concat=n=${joined.length}:v=1:a=0[joined]`;
   chains.push(join);
@@ -150,7 +151,7 @@ export function planCutaways(
   const seconds = (frames: number) => (frames / EXPORT_FPS).toFixed(2);
   const summary = [
     `recording ${total}f with ${placed.length} cutaway window${placed.length === 1 ? "" : "s"}${placed.length ? ` (${placed.map((window) => `beat ${window.beatIndex} ${seconds(window.startFrame)}-${seconds(window.endFrame)} s`).join(", ")})` : ""}`,
-    `video: scale to fit, ${EXPORT_WIDTH}x${EXPORT_HEIGHT}, setsar=1, fps=${EXPORT_FPS}, recording trimmed around the windows, concat n=${joined.length}${timed.length ? `, ${captions.length} timed drawtext caption${captions.length === 1 ? "" : "s"}` : ""}`,
+    `video: scale to fit, ${frame.width}x${frame.height}, setsar=1, fps=${EXPORT_FPS}, recording trimmed around the windows, concat n=${joined.length}${timed.length ? `, ${captions.length} timed drawtext caption${captions.length === 1 ? "" : "s"}` : ""}`,
     take.audio === "none" ? "audio: none (muted)" : take.audio === "copy" ? "audio: the recording's AAC track, stream copied (untouched)" : `audio: the recording's track encoded once to AAC ${AUDIO_BITRATE}`,
     `encode: libx264 crf ${EXPORT_CRF} yuv420p +faststart`,
   ].join("; ");

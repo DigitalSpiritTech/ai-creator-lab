@@ -33,6 +33,7 @@ function toDraft(script: Script): DraftBeat[] {
     productVisible: beat.productVisible,
     durationSeconds: beat.durationSeconds,
     notes: beat.notes,
+    section: beat.section,
   }));
 }
 
@@ -47,6 +48,7 @@ function blankBeat(): DraftBeat {
     productVisible: true,
     durationSeconds: 5,
     notes: "",
+    section: "",
   };
 }
 
@@ -61,6 +63,7 @@ const STARTER: DraftBeat[] = [
     productVisible: true,
     durationSeconds: 5,
     notes: "",
+    section: "",
   },
 ];
 

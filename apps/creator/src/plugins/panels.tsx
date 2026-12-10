@@ -3,14 +3,15 @@
  * with them. The project shell imports the registry from here so the components are in place.
  *
  * A plugin package that ships its own panels exports a `Record<panelId, PanelComponent>` that is
- * registered here (Social Post's). UGC Ad's panels are app components because they share the
- * project context and the candidate cards.
+ * registered here (Social Post's). UGC Ad's and Video's panels are app components because they
+ * share the project context and the candidate cards.
  * @packageDocumentation
  */
 "use client";
 
 import { SOCIAL_POST_PANEL_COMPONENTS } from "@creator-lab/content-social-post/panels";
 import { UGC_AD_PANELS } from "@creator-lab/content-ugc-ad";
+import { VIDEO_PANELS } from "@creator-lab/content-video";
 import type { PanelProps } from "@creator-lab/core/registry";
 import { AssetsTab } from "@/components/project/assets-tab";
 import { DocumentsTab } from "@/components/project/documents-tab";
@@ -33,7 +34,24 @@ const UGC_AD_PANEL_COMPONENTS: Record<string, PanelComponent> = {
   [UGC_AD_PANELS.quick]: QuickAdTab,
 };
 
+function VideoDocuments({ host }: PanelProps) {
+  return <DocumentsTab openScript={() => host.openPanel(VIDEO_PANELS.script)} />;
+}
+
+/**
+ * The Video's panels draw with the Ad's components (the same shots, script, assets, and export).
+ * `video.shorts` has no component yet: the shell says so until the Shorts tab is registered here.
+ */
+const VIDEO_PANEL_COMPONENTS: Record<string, PanelComponent> = {
+  [VIDEO_PANELS.documents]: VideoDocuments,
+  [VIDEO_PANELS.script]: ScriptTab,
+  [VIDEO_PANELS.shots]: ShotsTab,
+  [VIDEO_PANELS.assets]: AssetsTab,
+  [VIDEO_PANELS.export]: ExportTab,
+};
+
 appPlugins.registerPanelComponents(UGC_AD_PANEL_COMPONENTS);
+appPlugins.registerPanelComponents(VIDEO_PANEL_COMPONENTS);
 appPlugins.registerPanelComponents(SOCIAL_POST_PANEL_COMPONENTS);
 
 export { appPlugins };

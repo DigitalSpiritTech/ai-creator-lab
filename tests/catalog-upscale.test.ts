@@ -38,7 +38,7 @@ test("the documented upscalers are planned, unverified, with a ceiling and what 
   assert.equal(plannedUpscaleRecipe("nope"), undefined);
   const catalog = await defaultRecipes(workflowsDir, { mocks: true });
   assert.deepEqual(
-    catalog.filter((recipe) => recipe.capability === "video_upscale" || ids.includes(recipe.id)),
+    catalog.filter((recipe) => recipe.kind !== "mock" && (recipe.capability === "video_upscale" || ids.includes(recipe.id))),
     [],
     "nothing planned is proposed or run",
   );

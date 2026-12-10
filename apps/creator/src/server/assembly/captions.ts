@@ -1,8 +1,8 @@
 /**
  * Burned-in captions: wraps a beat's on-screen text to at most two lines, sizes it so it never
- * leaves the safe area of a 1080 x 1920 frame, and builds escaped `drawtext` filters for it.
- * Widths come from the bundled DejaVu Sans Bold advance table, so layout is pure and exact
- * enough to guarantee no clipping (kerning only ever narrows a line).
+ * leaves the safe area of the export frame (1080 x 1920, or 1920 x 1080 for a Video), and builds
+ * escaped `drawtext` filters for it. Widths come from the bundled DejaVu Sans Bold advance table, so
+ * layout is pure and exact enough to guarantee no clipping (kerning only ever narrows a line).
  * @packageDocumentation
  */
 import { existsSync } from "node:fs";
@@ -14,11 +14,32 @@ export const CAPTION_FONT_RELATIVE = "assets/fonts/DejaVuSans-Bold.ttf";
 
 export const CAPTION_FONT_SIZE = 64;
 const MIN_FONT_SIZE = 16;
-/** Horizontal margin on each side; 960 px of a 1080 px frame carry text. */
+/** Horizontal margin on each side of a vertical frame; 960 px of a 1080 px frame carry text. */
 const SIDE_MARGIN = 60;
 export const CAPTION_SAFE_WIDTH = EXPORT_WIDTH - 2 * SIDE_MARGIN;
-/** The last line's baseline sits here, above the platform UI at the bottom of the screen. */
+/** The last line's baseline sits here on a vertical frame, above the platform UI at the bottom of the screen. */
 export const CAPTION_BASELINE_RATIO = 0.78;
+/** A horizontal frame's baseline: in the lower third, clear of the player's controls. */
+export const WIDE_CAPTION_BASELINE_RATIO = 0.86;
+/** A horizontal frame's side margin: 54 px per 1080 px of width (about 96 px at 1920). */
+const WIDE_SIDE_MARGIN_PER_1080 = 54;
+
+/** The frame captions are laid out on. */
+export interface CaptionFrame {
+  width: number;
+  height: number;
+}
+
+const VERTICAL: CaptionFrame = { width: EXPORT_WIDTH, height: EXPORT_HEIGHT };
+
+/** The width text may use and the last line's baseline on a frame; a vertical frame keeps its original numbers. */
+export function captionArea(frame: CaptionFrame = VERTICAL): { safeWidth: number; baseline: number } {
+  if (frame.height >= frame.width) {
+    return { safeWidth: frame.width - 2 * Math.round((SIDE_MARGIN * frame.width) / EXPORT_WIDTH), baseline: Math.round(frame.height * CAPTION_BASELINE_RATIO) };
+  }
+  const margin = Math.round((WIDE_SIDE_MARGIN_PER_1080 * frame.width) / 1080);
+  return { safeWidth: frame.width - 2 * margin, baseline: Math.round(frame.height * WIDE_CAPTION_BASELINE_RATIO) };
+}
 const LINE_HEIGHT_RATIO = 1.25;
 const SHADOW_OFFSET = 4;
 
@@ -52,13 +73,13 @@ function tidy(line: string): string {
  * Splits caption text into at most two lines. Explicit line breaks win; a single line that is
  * too wide at full size is split at the word boundary that best balances the two halves.
  */
-export function wrapCaption(text: string): string[] {
+export function wrapCaption(text: string, frame: CaptionFrame = VERTICAL): string[] {
   const explicit = text.split(/\r?\n/).map(tidy).filter(Boolean);
   if (explicit.length === 0) return [];
   if (explicit.length > 1) return [explicit[0], tidy(explicit.slice(1).join(" "))];
   const line = explicit[0];
   const words = line.split(" ");
-  if (words.length < 2 || lineWidth(line, CAPTION_FONT_SIZE) <= CAPTION_SAFE_WIDTH) return [line];
+  if (words.length < 2 || lineWidth(line, CAPTION_FONT_SIZE) <= captionArea(frame).safeWidth) return [line];
   let best: string[] = [line];
   let bestWidth = Infinity;
   for (let split = 1; split < words.length; split++) {
@@ -79,15 +100,15 @@ export interface CaptionLayout {
   baselines: number[];
 }
 
-/** Wraps and sizes a caption: 64 px unless the widest line needs less to fit the safe width. */
-export function layoutCaption(text: string): CaptionLayout | null {
-  const lines = wrapCaption(text);
+/** Wraps and sizes a caption: 64 px unless the widest line needs less to fit the frame's safe width. */
+export function layoutCaption(text: string, frame: CaptionFrame = VERTICAL): CaptionLayout | null {
+  const lines = wrapCaption(text, frame);
   if (lines.length === 0) return null;
+  const { safeWidth, baseline: last } = captionArea(frame);
   const widest = Math.max(...lines.map((line) => lineWidth(line, CAPTION_FONT_SIZE)));
-  const fitted = widest <= CAPTION_SAFE_WIDTH ? CAPTION_FONT_SIZE : Math.floor((CAPTION_FONT_SIZE * CAPTION_SAFE_WIDTH) / widest);
+  const fitted = widest <= safeWidth ? CAPTION_FONT_SIZE : Math.floor((CAPTION_FONT_SIZE * safeWidth) / widest);
   const fontSize = Math.max(MIN_FONT_SIZE, fitted);
   const lineHeight = Math.round(fontSize * LINE_HEIGHT_RATIO);
-  const last = Math.round(EXPORT_HEIGHT * CAPTION_BASELINE_RATIO);
   const baselines = lines.map((_, index) => last - (lines.length - 1 - index) * lineHeight);
   return { lines, fontSize, baselines };
 }
@@ -108,8 +129,8 @@ export function escapeDrawtext(value: string): string {
  * With `between`, the caption shows only from `start` to `end` seconds of the stream (the cutaway
  * export's captions, timed from the take's transcript).
  */
-export function captionFilters(text: string, fontPath: string, between?: { start: number; end: number }): string {
-  const layout = layoutCaption(text);
+export function captionFilters(text: string, fontPath: string, between?: { start: number; end: number }, frame: CaptionFrame = VERTICAL): string {
+  const layout = layoutCaption(text, frame);
   if (!layout) return "";
   const font = escapeDrawtext(fontPath);
   const enable = between ? [`enable='between(t,${between.start.toFixed(3)},${between.end.toFixed(3)})'`] : [];

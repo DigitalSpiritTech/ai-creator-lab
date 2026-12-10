@@ -131,6 +131,8 @@ const TakeSpecSchema = z
     durationSeconds: z.number().positive().max(60),
     character: ClipCharacterSchema.optional(),
     product: SpecProductSchema.optional(),
+    /** The recording's shape: the content piece's format. */
+    format: ContentFormatSchema.default("9:16"),
   })
   .strict();
 
