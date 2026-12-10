@@ -248,7 +248,7 @@ export function renderSnapshot(snapshot: ProjectSnapshot): string {
   const lines = [`Project "${project.name}" (projectId ${project.id}).`];
   lines.push(
     project.brief
-      ? `Brief: selling ${short(project.brief.productSummary)}; audience ${short(project.brief.audience)}; platforms ${project.brief.platforms.join(", ")}; tone ${short(project.brief.tone)}.`
+      ? `Brief: ${snapshot.contentType === VIDEO_CONTENT_TYPE ? "about" : "selling"} ${short(project.brief.productSummary)}; audience ${short(project.brief.audience)}; platforms ${project.brief.platforms.join(", ")}; tone ${short(project.brief.tone)}.`
       : "Brief: not saved yet.",
   );
   if (character) {

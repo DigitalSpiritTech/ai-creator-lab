@@ -177,6 +177,7 @@ describe("Video Studio stage guidance", () => {
     assert.match(scriptStage.guidance, /A Video does not need one/, "the product is optional");
     assert.match(scriptStage.guidance, /Draft the outline first/);
     assert.match(scriptStage.guidance, /a chapter at a time and save_script with every beat so far/);
+    assert.match(renderSnapshot(script), /^Brief: about how to pack a carry-on for a week; audience frequent travelers/m);
 
     const saved = (await call(tools, "save_script", { projectId: project.id, title: "Carry-on for a week", beats: BEATS })) as { script: { id: string } };
     const planned = nextStage(asVideo(loadSnapshot(store, project.id)!));
