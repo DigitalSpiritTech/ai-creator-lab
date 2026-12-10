@@ -226,7 +226,10 @@ describe("tool descriptions", () => {
     const offered = agentTools();
     const registry = new Map(toolsToJsonSchema().map((tool) => [tool.name, tool]));
     assert.deepEqual(offered.map((tool) => tool.name), AGENT_TOOLS.map((tool) => tool.name));
-    assert.deepEqual(Object.keys(AGENT_TOOL_DESCRIPTIONS).sort(), TOOLS.map((tool) => tool.name).sort());
+    // derive_short and set_reframe are described ahead of their tools (A20); once those land, every key is a roster tool.
+    const names = TOOLS.map((tool) => tool.name);
+    const pending = ["derive_short", "set_reframe"].filter((name) => !names.includes(name));
+    assert.deepEqual(Object.keys(AGENT_TOOL_DESCRIPTIONS).sort(), [...names, ...pending].sort());
     for (const tool of offered) {
       assert.equal(tool.description, AGENT_TOOL_DESCRIPTIONS[tool.name]);
       assert.match(tool.description!, /Example/, tool.name);
