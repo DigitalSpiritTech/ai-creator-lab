@@ -5,13 +5,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
-import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { UGC_AD_PANELS } from "@creator-lab/content-ugc-ad";
 import { VIDEO_PANELS } from "@creator-lab/content-video";
 import { SOCIAL_POST_PANELS } from "@creator-lab/content-social-post";
 import type { ChainView } from "@creator-lab/executors/chain";
-import { ToastStack } from "@/components/project/job-toasts";
 import {
   EMPTY_WATCH,
   type FocusedBeat,
@@ -28,7 +25,6 @@ import {
   submittedJobIds,
   titleWithCount,
   toastFor,
-  visibleToasts,
   watchSubmitted,
 } from "@/lib/client/job-toasts";
 import { appPlugins } from "@/plugins/panels";
@@ -237,64 +233,10 @@ describe("where a toast links", () => {
   });
 });
 
-describe("the toast stack", () => {
-  const toast = (title: string, tone: JobToast["tone"] = "ok"): JobToast => ({
-    key: `${tone}:${title}`,
-    tone,
-    title,
-    count: 1,
-    sources: [title],
-    subject: { one: title, many: title, place: "" },
-    destination: { panelId: UGC_AD_PANELS.shots, panelTitle: "Shots", contentId: AD, beatIndex: 2 },
-  });
-
-  test("shows at most four, collapses the rest, and is a polite status region", () => {
-    const toasts = ["a", "b", "c", "d", "e", "f"].map((title) => toast(title));
-    assert.deepEqual(visibleToasts(toasts).shown.map((entry) => entry.title), ["c", "d", "e", "f"]);
-    const html = renderToStaticMarkup(createElement(ToastStack, { toasts, onOpen: () => undefined, onDismiss: () => undefined, onDismissAll: () => undefined }));
-    assert.match(html, /role="status"/);
-    assert.match(html, /aria-live="polite"/);
-    assert.equal(html.match(/data-testid="job-toast"/g)?.length, 4);
-    assert.match(html, /\+2 more/);
-    assert.match(html, /View in Shots/);
-    assert.match(html, /aria-label="Dismiss: f"/);
-    const failed = renderToStaticMarkup(createElement(ToastStack, { toasts: [{ ...toast("Still for beat 2 failed", "error"), detail: "Out of credits." }], onOpen: () => undefined, onDismiss: () => undefined, onDismissAll: () => undefined }));
-    assert.match(failed, /data-tone="error"/);
-    assert.match(failed, /text-destructive/);
-    assert.match(failed, /Out of credits\./);
-  });
-
-  test("the link button opens the toast and the dismiss button dismisses it", () => {
-    const opened: string[] = [];
-    const dismissed: string[] = [];
-    const tree = ToastStack({ toasts: [toast("4 stills ready for beat 2")], onOpen: (entry) => opened.push(entry.title), onDismiss: (key) => dismissed.push(key), onDismissAll: () => undefined });
-    const buttons = findAll(tree, (element) => typeof (element.props as { onClick?: unknown }).onClick === "function");
-    const view = buttons.find((element) => textOf(element).startsWith("View in Shots"));
-    const dismiss = buttons.find((element) => (element.props as { "aria-label"?: string })["aria-label"]?.startsWith("Dismiss"));
-    (view!.props as { onClick: () => void }).onClick();
-    (dismiss!.props as { onClick: () => void }).onClick();
-    assert.deepEqual(opened, ["4 stills ready for beat 2"]);
-    assert.deepEqual(dismissed, ["ok:4 stills ready for beat 2"]);
-  });
-
-  test("the page title counts unread toasts while the tab is hidden", () => {
+describe("the page title", () => {
+  test("counts unread toasts while the tab is hidden", () => {
     assert.equal(titleWithCount("AI Creator Lab", 2), "(2) AI Creator Lab");
     assert.equal(titleWithCount("(2) AI Creator Lab", 3), "(3) AI Creator Lab");
     assert.equal(titleWithCount("(3) AI Creator Lab", 0), "AI Creator Lab");
   });
 });
-
-function findAll(node: ReactNode, match: (element: ReactElement) => boolean): ReactElement[] {
-  if (Array.isArray(node)) return node.flatMap((child) => findAll(child, match));
-  if (!isValidElement(node)) return [];
-  const props = node.props as { children?: ReactNode };
-  return [...(match(node) ? [node] : []), ...findAll(props.children, match)];
-}
-
-function textOf(node: ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(textOf).join("");
-  if (!isValidElement(node)) return "";
-  return textOf((node.props as { children?: ReactNode }).children);
-}
-

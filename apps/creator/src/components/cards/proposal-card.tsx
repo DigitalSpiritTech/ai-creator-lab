@@ -26,6 +26,7 @@ import { Textarea } from "@creator-lab/ui/textarea";
 import { callTool, errorMessage, rerenderProposal, submitProposal } from "@/lib/client/api";
 import { CAPABILITY_LABELS, budgetBlock, describeBudgetBlock, describeEstimate, describeSpendWarning, describeTarget, summarizeSubmit } from "@/lib/client/format";
 import type { GenerationProposal, SubmitResult } from "@/lib/client/types";
+import { proposalCardId } from "@/lib/client/tool-toasts";
 import { ratioNote } from "@/lib/client/video";
 import { EDITED_PROMPT_LIMIT } from "@creator-lab/core/domain/shot-spec";
 import type { BudgetCrossing, SpendWarning } from "@creator-lab/core/domain/spend";
@@ -49,6 +50,8 @@ export interface ProposalCardProps {
   onSubmitted?: (results: SubmitResult[]) => void;
   /** Initial state, for rendering a decided card again. */
   initial?: GateState;
+  /** Called once when the person approves or cancels, so a "waiting for your approval" toast goes away. */
+  onDecided?: () => void;
 }
 
 /**
@@ -74,7 +77,7 @@ export function imageReferences(proposal: Pick<GenerationProposal, "references" 
   return proposal.references.filter((reference) => reference.role !== "voice" && !isClip(reference, proposal.capability)).length;
 }
 
-export function ProposalCard({ proposal: initialProposal, autoApprove = false, onSubmitted, initial }: ProposalCardProps) {
+export function ProposalCard({ proposal: initialProposal, autoApprove = false, onSubmitted, initial, onDecided }: ProposalCardProps) {
   const project = useContext(ProjectContext);
   const [proposal, setProposal] = useState(initialProposal);
   const rejected = proposal.estimate.kind === "rejected";
@@ -88,6 +91,13 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
   const [regenerating, setRegenerating] = useState(false);
   const started = useRef(false);
   const pending = gate.state === "pending";
+  const decided = gate.state === "submitting" || gate.state === "submitted" || gate.state === "cancelled";
+  const reported = useRef(false);
+  useEffect(() => {
+    if (!decided || reported.current) return;
+    reported.current = true;
+    onDecided?.();
+  }, [decided, onDecided]);
   const edited = draft.trim() !== proposal.prompt.trim();
   const draftTooLong = draft.trim().length > EDITED_PROMPT_LIMIT;
   const draftEmpty = draft.trim().length === 0;
@@ -199,7 +209,7 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
   const canPick = pending && !!project && optionsWanted;
 
   return (
-    <div className="rounded-xl border bg-card p-3 text-sm shadow-xs" data-testid="proposal-card">
+    <div id={proposalCardId(initialProposal.id)} className="scroll-mt-4 rounded-xl border bg-card p-3 text-sm shadow-xs" data-testid="proposal-card">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 font-medium">
           <Sparkles className="size-4 text-primary" aria-hidden />
@@ -284,7 +294,7 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {pending ? (
           <>
-            <Button size="sm" onClick={() => submit()} disabled={rejected || switching || draftTooLong || draftEmpty}>
+            <Button size="sm" data-action="approve" onClick={() => submit()} disabled={rejected || switching || draftTooLong || draftEmpty}>
               <Check /> Approve and generate
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setGate({ state: "cancelled" })}>

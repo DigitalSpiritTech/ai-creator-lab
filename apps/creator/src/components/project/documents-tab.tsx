@@ -30,8 +30,14 @@ type Selection = { kind: "brief" } | { kind: "bible"; id: string } | { kind: "pr
 const lines = (value: string) => value.split("\n").map((line) => line.trim()).filter(Boolean);
 
 export function DocumentsTab({ openScript }: { openScript: () => void }) {
-  const { view, refresh } = useProject();
-  const [selection, setSelection] = useState<Selection>({ kind: "brief" });
+  const { view, refresh, focusedDocument } = useProject();
+  const [selection, setSelection] = useState<Selection>(() => focusedDocument?.document ?? { kind: "brief" });
+  // A toast's link selects the document it is about, also when this tab is already open.
+  const [linkedNonce, setLinkedNonce] = useState(focusedDocument?.nonce);
+  if (focusedDocument && focusedDocument.nonce !== linkedNonce) {
+    setLinkedNonce(focusedDocument.nonce);
+    if (focusedDocument.document) setSelection(focusedDocument.document);
+  }
   const entries: { key: string; label: string; selection: Selection }[] = [
     { key: "brief", label: "Brief", selection: { kind: "brief" } },
     ...view.characters.map(({ item }) => ({ key: item.id, label: `Bible: ${item.bible.name}`, selection: { kind: "bible", id: item.id } as Selection })),
