@@ -5,7 +5,8 @@
  */
 import type { z } from "zod";
 import type { Asset } from "@creator-lab/core/domain/asset";
-import type { ExportRecord } from "@creator-lab/core/domain/content";
+import type { ContentPiece, ExportRecord, ShortPath } from "@creator-lab/core/domain/content";
+import type { Script } from "@creator-lab/core/domain/script";
 import type { GenerationProposal, GenerationTarget, Job } from "@creator-lab/core/domain/job";
 import type { CharacterItem, LibraryItem, ProjectLink } from "@creator-lab/core/domain/library";
 import type { Project } from "@creator-lab/core/domain/project";
@@ -45,6 +46,8 @@ export type RecipeOption = z.infer<typeof RecipeOptionSchema>;
 export interface RecipeOptionsView {
   capability: string;
   references: number;
+  /** The ratio the options were checked against, or null when the step has none. */
+  aspectRatio?: string | null;
   options: RecipeOption[];
   preference: string | null;
   settingsDefault: string | null;
@@ -121,3 +124,21 @@ export interface UsageView {
 }
 
 export type { Asset, CharacterItem, ExportRecord, GenerationProposal, GenerationTarget, Job, LibraryItem, ProjectLink };
+
+/** What `derive_short` returns: the Short, its script, each pick's focus and crop, and any upscale proposals for the gate. */
+export interface DeriveShortResult {
+  content: ContentPiece;
+  script: Script;
+  picks: {
+    beatIndex: number;
+    sourceBeatIndex: number;
+    path: ShortPath;
+    focusX: number | null;
+    focusSource: "attention" | "person" | null;
+    fellBack: boolean;
+    cropAssetId: string | null;
+  }[];
+  fellBack: number[];
+  upscaleProposals: GenerationProposal[];
+  upscale: { available: boolean; note: string | null };
+}
