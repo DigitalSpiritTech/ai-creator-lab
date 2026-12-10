@@ -177,7 +177,7 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     'Example: the user agrees to "the hook as an upscale, beat 9 reframed, beat 14 regenerated", so pass those three picks and a title.',
   ].join(" "),
   set_reframe: [
-    "Move the 9:16 crop of a reframed beat in a Short: contentId is the Short, focusX from 0 (left edge) to 1 (right edge), 0.5 the center. Refused on a beat that is not reframed. Nothing is generated.",
+    "Move the 9:16 crop of a reframed beat in a Short: contentId is the Short, focusX from 0 (left edge) to 1 (right edge), 0.5 the center. Also sets a crop on a Short beat whose approved clip is still horizontal but has none. Refused on a vertical clip and on a Video's beats. Nothing is generated.",
     'Example: the user says "beat 2 cuts off her hand on the right", so move its focusX a little right.',
   ].join(" "),
 };
