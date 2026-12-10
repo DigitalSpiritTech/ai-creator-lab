@@ -63,7 +63,7 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   ].join(" "),
   save_script: [
     "Save a 15 to 30 second script as ordered beats (talking, broll, textcard), or a new version (pass scriptId and baseVersion). Every beat carries the creator's line in spokenLine: said on camera on a talking beat, read as a voice-over on b-roll and text cards. A line holds at most 3 words per second of the beat (2.5 is a natural pace); on-screen text is at most two lines of six words.",
-    "mode replace (the default) makes beats the whole script; append (with scriptId and baseVersion) adds beats after the existing ones; replace_from (with scriptId, baseVersion, and fromBeat n) replaces beat n onward with beats. The limits apply to the resulting script.",
+    "mode replace (default) is the whole script; append (scriptId, baseVersion) adds beats after the existing ones; replace_from (scriptId, baseVersion, fromBeat n) replaces beat n onward (none drops them). title is always required; limits apply to the result.",
     "Editing a beat's visual withdraws that beat's approved still and clip; editing a talking beat's line or any beat's length withdraws its clip; editing any line withdraws that beat's voice-over.",
     'Example: the user approves the beat outline, so save it; when they change beat 3\'s line, save a new version.',
   ].join(" "),
@@ -191,7 +191,7 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
   video: {
     save_script: [
       "Save the Video's script as ordered beats (talking, broll, textcard), or a new version (pass scriptId and baseVersion): at most 64 beats and 600 s in total, each beat up to 15 s. The first beat of each chapter carries section, the chapter's title. Every beat carries the creator's line in spokenLine (on camera on talking beats, a voice-over on b-roll and text cards), at most 3 words per second of the beat; on-screen text is at most two lines of six words.",
-      "mode replace (default) makes beats the whole script; append (scriptId, baseVersion) adds beats after the existing ones; replace_from (scriptId, baseVersion, fromBeat n) replaces beat n onward. Never resend saved beats. Editing a visual withdraws that beat's still and clip; editing a talking line or a length withdraws its clip.",
+      "mode replace (default) is the whole script; append (scriptId, baseVersion) adds beats after the existing ones; replace_from (scriptId, baseVersion, fromBeat n) replaces beat n onward. Never resend saved beats; title is always required; a Short's script takes replace only. Editing a visual withdraws that beat's still and clip; editing a talking line or a length withdraws its clip.",
       "Example: the user approves the outline, so save the whole script in one call; on request, chapter 1 with replace, then each chapter with append.",
     ].join(" "),
     plan_shots: [

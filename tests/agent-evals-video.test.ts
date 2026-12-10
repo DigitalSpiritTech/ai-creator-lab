@@ -266,4 +266,74 @@ describe("agent evals: Video Studio", () => {
     assert.ok(recompose.prompt.startsWith(RECOMPOSE), "the prompt recomposes the horizontal still as a vertical frame");
     assert.equal(recompose.count, 2);
   });
+
+  test("chapter by chapter on request: the first with mode replace, each later one appended without resending, the end revised with replace_from", async (t) => {
+    const harness = videoHarness();
+    const { project, store } = harness;
+    await seed(harness, "save_brief", { projectId: project.id, brief: BRIEF });
+    await readyCharacter(harness);
+    const title = "Carry-on for a week";
+
+    const first = clean(
+      await runTurn(
+        harness,
+        "The outline's good. Go chapter by chapter so I can check each one.",
+        scriptedModel([
+          [toolUse("save_script", { projectId: project.id, title, mode: "replace", beats: CHAPTER_1 }, "toolu_ch1")],
+          (params) => {
+            const { script } = resultJson<{ script: { id: string; version: number } }>(params.messages, "toolu_ch1");
+            assert.match(latestState(params), new RegExp(`save_script mode append, scriptId ${script.id}, baseVersion 1\\.`));
+            return say("Chapter 1, Why one bag, is saved: beats 1 to 4, 25 s. Chapter 2 next?");
+          },
+        ]),
+      ),
+    );
+    usage(t, "chapter 1 (replace)", first);
+
+    const rest = clean(
+      await runTurn(
+        harness,
+        "Good. Chapters 2 and 3.",
+        scriptedModel([
+          (params) => {
+            const scriptId = latestState(params).match(/scriptId ([0-9a-f-]{36})/)![1];
+            return [toolUse("save_script", { projectId: project.id, scriptId, baseVersion: 1, title, mode: "append", beats: CHAPTER_2 }, "toolu_ch2")];
+          },
+          (params) => {
+            const { script } = resultJson<{ script: { id: string; version: number } }>(params.messages, "toolu_ch2");
+            assert.match(latestState(params), /The script has 8 beats, 50 s of 600 s, and 2 chapters/);
+            return [toolUse("save_script", { projectId: project.id, scriptId: script.id, baseVersion: script.version, title, mode: "append", beats: CHAPTER_3 }, "toolu_ch3")];
+          },
+          (params) => {
+            assert.match(latestState(params), /The script has 12 beats, 78 s of 600 s, and 3 chapters/);
+            return say("Chapters 2 and 3 are saved: 12 beats, 78 s.");
+          },
+        ]),
+      ),
+    );
+    usage(t, "chapters 2 and 3 (append)", rest);
+    const appended = rest.toolCalls.map((call) => (call.input as { beats: unknown[] }).beats.length);
+    assert.deepEqual(appended, [4, 4], "each append sends only its chapter's beats");
+
+    const outro = [{ ...CHAPTER_3[3], spokenLine: "The list is in the description. Pack light." }];
+    const revise = clean(
+      await runTurn(
+        harness,
+        "Shorten the last line.",
+        scriptedModel([
+          (params) => {
+            const scriptId = latestState(params).match(/scriptId ([0-9a-f-]{36})/)![1];
+            return [toolUse("save_script", { projectId: project.id, scriptId, baseVersion: 3, title, mode: "replace_from", fromBeat: 12, beats: outro }, "toolu_outro")];
+          },
+          say("Beat 12's line is shorter now; nothing else changed."),
+        ]),
+      ),
+    );
+    usage(t, "revise the end (replace_from)", revise);
+    const [script] = store.scripts.listByProject(project.id);
+    assert.equal(script.version, 4);
+    assert.equal(script.beats.length, 12);
+    assert.equal(script.beats[11].spokenLine, "The list is in the description. Pack light.");
+    assert.equal(script.beats[0].spokenLine, CHAPTER_1[0].spokenLine, "earlier beats are kept as saved");
+  });
 });
