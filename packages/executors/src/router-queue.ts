@@ -27,7 +27,7 @@
  */
 import { ComfyError, routerErrors, type RunResult } from "@comfyorg/sdk";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ExecutorFailure, jobError } from "./jobs";
 import type { JobError } from "./types";
@@ -132,9 +132,12 @@ export function isQueueBusy(cause: unknown): boolean {
 /**
  * A refusal for load that queued nothing (a rate limit or a full backlog). Unlike
  * `concurrency_limit_exceeded` (the same key still being admitted), the request is certainly not queued.
+ * That error type is checked first: it usually comes on a 429, and it must stay uncertain whatever the
+ * status, because the request may have been admitted.
  */
 export function isQueueOverloaded(cause: unknown): boolean {
   if (!(cause instanceof routerErrors.RouterError)) return false;
+  if (cause.errorType === "concurrency_limit_exceeded") return false;
   return cause.httpStatus === 429 || cause.errorType === "rate_limited" || cause.errorType === "queue_backlog_full";
 }
 
@@ -146,7 +149,24 @@ export interface SentBodyStore {
   get(jobId: string): Promise<Record<string, unknown> | undefined>;
   put(jobId: string, body: Record<string, unknown>): Promise<void>;
   remove(jobId: string): Promise<void>;
+  /**
+   * Removes bodies saved more than `olderThanMs` before `now` whose job `isLive` does not claim, and
+   * returns their job ids. Without `isLive` the sweep goes by age alone.
+   */
+  sweep?(options: SweepOptions): Promise<string[]>;
 }
+
+export interface SweepOptions {
+  now: number;
+  olderThanMs: number;
+  isLive?: (jobId: string) => boolean;
+}
+
+/**
+ * How old a saved body must be before a sweep removes it: Router's 24 hours. By then its signed clip
+ * URL has expired and its job is past the 23-hour recovery window, so it is never sent again.
+ */
+export const SENT_BODY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** Sent bodies as files under `<root>/router-requests/`, written atomically, readable by the owner only. */
 export function fileSentBodies(root: string): SentBodyStore {
@@ -181,6 +201,28 @@ export function fileSentBodies(root: string): SentBodyStore {
     },
     async remove(jobId) {
       await rm(file(jobId), { force: true });
+    },
+    async sweep({ now, olderThanMs, isLive }) {
+      let names: string[];
+      try {
+        names = await readdir(folder);
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw cause;
+      }
+      const removed: string[] = [];
+      for (const name of names) {
+        // `<job id>.json`, or the temporary file of a write a crash interrupted.
+        const match = /^([\w-]{1,80})\.json(?:\.[\w-]+\.tmp)?$/.exec(name);
+        if (!match) continue;
+        const path = join(folder, name);
+        const info = await lstat(path).catch(() => undefined);
+        if (!info?.isFile() || now - info.mtimeMs <= olderThanMs) continue;
+        if (isLive?.(match[1])) continue;
+        await rm(path, { force: true });
+        removed.push(match[1]);
+      }
+      return removed;
     },
   };
 }
