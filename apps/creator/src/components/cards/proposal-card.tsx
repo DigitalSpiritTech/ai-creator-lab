@@ -51,18 +51,27 @@ export interface ProposalCardProps {
   initial?: GateState;
 }
 
+/**
+ * Whether a reference is the clip an upscale enlarges. Like the server, this goes by capability:
+ * an upscale's one reference is its clip, whatever role it was pinned with (`derive_short` pins
+ * `video`; `propose_candidates` pins `image1`).
+ */
+function isClip(reference: { role: string }, capability?: string): boolean {
+  return capability === "video_upscale" || reference.role === "video";
+}
+
 /** "2 images, 1 clip": a proposal's references by kind (a clip to upscale, a voice recording, images). */
-export function describeReferences(references: readonly { role: string }[]): string {
-  const clips = references.filter((reference) => reference.role === "video").length;
-  const voices = references.filter((reference) => reference.role === "voice").length;
+export function describeReferences(references: readonly { role: string }[], capability?: string): string {
+  const clips = references.filter((reference) => isClip(reference, capability)).length;
+  const voices = references.filter((reference) => !isClip(reference, capability) && reference.role === "voice").length;
   const images = references.length - clips - voices;
   const part = (count: number, noun: string) => (count ? `${count} ${noun}${count === 1 ? "" : "s"}` : "");
   return [part(images, "image"), part(clips, "clip"), part(voices, "voice recording")].filter(Boolean).join(", ");
 }
 
-/** Image references the recipe must take (a voice recording is not one). */
-function imageReferences(proposal: GenerationProposal): number {
-  return proposal.references.filter((reference) => reference.role !== "voice").length;
+/** Image references the recipe must take (neither a voice recording nor an upscale's clip is one). */
+export function imageReferences(proposal: Pick<GenerationProposal, "references" | "capability">): number {
+  return proposal.references.filter((reference) => reference.role !== "voice" && !isClip(reference, proposal.capability)).length;
 }
 
 export function ProposalCard({ proposal: initialProposal, autoApprove = false, onSubmitted, initial }: ProposalCardProps) {
@@ -226,7 +235,7 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
         {proposal.references.length ? (
           <>
             <dt className="text-muted-foreground">References</dt>
-            <dd>{describeReferences(proposal.references)}</dd>
+            <dd>{describeReferences(proposal.references, proposal.capability)}</dd>
           </>
         ) : null}
       </dl>

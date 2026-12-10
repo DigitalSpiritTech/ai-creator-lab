@@ -10,7 +10,7 @@
  */
 "use client";
 
-import { Check, Clapperboard, Film, ImagePlus, Scissors, X } from "lucide-react";
+import { Check, Clapperboard, Film, ImagePlus, Maximize2, Scissors, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { VIDEO_PANELS } from "@creator-lab/content-video";
 import type { PanelProps } from "@creator-lab/core/registry";
@@ -32,6 +32,7 @@ import {
   PATH_HINTS,
   REFRAME_STRETCH_WARNING,
   cropBox,
+  cropToUpscale,
   defaultPath,
   describeStretch,
   formatSeconds,
@@ -39,6 +40,7 @@ import {
   shortProgress,
   shortTotals,
   totalsProblem,
+  upscaleRequest,
   upscaleStatus,
 } from "@/lib/client/video";
 
@@ -75,7 +77,7 @@ function NewShort({ videos, count, onCreated }: { videos: ContentPiece[]; count:
   const totals = shortTotals(picks, beats);
   const problem = totalsProblem("short", totals);
   const wantsUpscale = picks.some((pick) => pick.path === "upscale");
-  const { view: upscalers } = useRecipeOptions(projectId, { capability: "video_upscale", references: 1 }, wantsUpscale);
+  const { view: upscalers } = useRecipeOptions(projectId, { capability: "video_upscale", references: 0 }, wantsUpscale);
   const upscale = upscaleStatus(upscalers?.options ?? null);
   const defaultTitle = `${source.title}, Short ${count + 1}`;
 
@@ -349,7 +351,7 @@ function ShortsList({ shorts, videos, host, openFirst }: { shorts: ContentPiece[
 
 /** One beat of a Short: its path, and the controls that path needs (focus, use the crop, compose). */
 function ShortBeat({ short, shot, source }: { short: ContentPiece; shot: Shot; source?: ContentPiece }) {
-  const { projectId, view, refresh, notify, propose } = useProject();
+  const { projectId, view, refresh, notify, propose, jobs, submitted } = useProject();
   const assets = new Map(view.assets.map((asset) => [asset.id, asset]));
   const path = short.derivedFrom?.paths[shot.beatIndex - 1] ?? null;
   const sourceBeat = short.derivedFrom?.beats[shot.beatIndex - 1];
@@ -359,6 +361,21 @@ function ShortBeat({ short, shot, source }: { short: ContentPiece; shot: Shot; s
   const sourceStill = !still && sourceSlot?.state === "approved" ? assets.get(sourceSlot.assetId) : undefined;
   const crop = shot.clip.state === "empty" ? undefined : shot.clip.candidateIds.map((id) => assets.get(id)).find((asset) => asset?.provenance.source === "derived" && asset.provenance.method === "crop_9x16");
   const [busy, setBusy] = useState(false);
+  const [upscale, setUpscale] = useState<GenerationProposal | null>(null);
+  const running = jobs.unfinished.some(({ request: { target } }) => target.kind === "shot" && target.contentId === short.id && target.beatIndex === shot.beatIndex && target.slot === "clip");
+  const upscalable = path === "upscale" ? cropToUpscale(shot.clip, (id) => assets.get(id), running) : null;
+
+  /** Rebuilds the upscale proposal `derive_short` made, for the gate here (it is not kept after leaving the tab). */
+  async function proposeUpscale(cropAsset: NonNullable<typeof upscalable>) {
+    setBusy(true);
+    try {
+      setUpscale(await callTool<GenerationProposal>("propose_candidates", upscaleRequest(projectId, short.id, shot.beatIndex, cropAsset), projectId));
+    } catch (cause) {
+      notify("error", errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -406,7 +423,26 @@ function ShortBeat({ short, shot, source }: { short: ContentPiece; shot: Shot; s
                 <Check /> Use the crop as is
               </Button>
             ) : null}
-            <span className="text-muted-foreground">Approves the 9:16 crop without upscaling, like a reframe. Or wait for the upscaled clip on the Shots tab.</span>
+            {upscalable && !upscale ? (
+              <Button size="xs" variant="outline" disabled={busy} onClick={() => void proposeUpscale(upscalable)}>
+                <Maximize2 /> Upscale this crop
+              </Button>
+            ) : null}
+            <span className="text-muted-foreground">
+              {upscalable ? "Use the 9:16 crop as is, like a reframe, or send it to an upscaler (credits)." : "Approves the 9:16 crop without upscaling, like a reframe. Or wait for the upscaled clip on the Shots tab."}
+            </span>
+          </div>
+        ) : null}
+        {upscale ? (
+          <div className="max-w-xl">
+            <ProposalCard
+              key={upscale.id}
+              proposal={upscale}
+              onSubmitted={() => {
+                submitted();
+                void refresh();
+              }}
+            />
           </div>
         ) : null}
         {path === "regenerate" && shot.clip.state !== "approved" ? (
