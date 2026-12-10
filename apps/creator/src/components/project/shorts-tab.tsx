@@ -26,6 +26,7 @@ import { Input } from "@creator-lab/ui/input";
 import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
 import { cn } from "@creator-lab/ui/utils";
 import { callTool, errorMessage } from "@/lib/client/api";
+import { submittedJobIds } from "@/lib/client/job-toasts";
 import type { Asset, DeriveShortResult, GenerationProposal } from "@/lib/client/types";
 import {
   type DraftPick,
@@ -291,7 +292,7 @@ function Created({ result, onDismiss }: { result: DeriveShortResult; onDismiss: 
         </p>
       ) : null}
       {result.upscaleProposals.map((proposal) => (
-        <ProposalCard key={proposal.id} proposal={proposal} onSubmitted={() => submitted()} />
+        <ProposalCard key={proposal.id} proposal={proposal} onSubmitted={(results) => submitted(submittedJobIds(results))} />
       ))}
     </section>
   );
@@ -438,8 +439,8 @@ function ShortBeat({ short, shot, source }: { short: ContentPiece; shot: Shot; s
             <ProposalCard
               key={upscale.id}
               proposal={upscale}
-              onSubmitted={() => {
-                submitted();
+              onSubmitted={(results) => {
+                submitted(submittedJobIds(results));
                 void refresh();
               }}
             />

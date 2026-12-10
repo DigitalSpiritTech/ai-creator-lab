@@ -105,7 +105,7 @@ Any step can also be done by hand without the chat: pick a recipe, write a promp
 
 The brief, the character bible, the product card, and the script are documents: edit them in the Documents and Script tabs, and the assistant works from what you saved. Every save keeps the previous version. Open a document's Versions list to see who changed it and when, and press Restore to bring an earlier version back as the newest one. A restored bible keeps the locked face and body, and the next stills use it.
 
-Every generation step shows a proposal first: the recipe, the prompt, the references, how many candidates, and the estimated cost. Nothing is submitted until you press Approve and generate (or turn on auto-approve, below).
+Every generation step shows a proposal first: the recipe, the prompt, the references, how many candidates, and the estimated cost. Nothing is submitted until you press Approve and generate (or turn on auto-approve, below). When a generation finishes, a toast at the bottom right of the workspace says what was made and where, for example "4 stills ready for beat 2", and stays until you dismiss it; its View in Shots button (or Assets, Export, Stills) opens that tab at the beat, and a failure shows the reason with the same link.
 
 ### Long recordings
 

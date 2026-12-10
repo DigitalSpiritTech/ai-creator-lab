@@ -444,4 +444,12 @@ export const SOCIAL_POST_CHAT_HINTS: Record<string, string> = {
     "Tell the assistant what the post is about, where it runs, and the tone. For example: “An Instagram post of Avery Lane with the Ridgeline 32 oz in her car's cup holder, still cold at five, warm and direct.”",
 };
 
+/**
+ * Where a finished generation's toast links, by target kind, keyed by content type for the app to
+ * register: a post's stills (target `piece`) show their placeholder tiles on the Stills panel.
+ */
+export const SOCIAL_POST_JOB_PLACES: Record<string, { piece: string }> = {
+  [SOCIAL_POST_CONTENT_TYPE]: { piece: SOCIAL_POST_PANELS.stills },
+};
+
 export type { SocialPostCopy };

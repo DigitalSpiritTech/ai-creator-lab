@@ -1,16 +1,18 @@
 /**
  * The project page: chat (or manual mode) on the left, the workspace on the right with the panels
  * of the project's content type (from the plugin registry; for the Ad: Documents, Script, Shots,
- * Assets, and Export), and a job strip while generations run.
+ * Assets, and Export), a job strip while generations run, and a toast for each finished generation
+ * that links to where its result landed.
  * @packageDocumentation
  */
 "use client";
 
 import { Loader2, MessageSquare, SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelHost } from "@creator-lab/core/registry";
 import { ChatPanel } from "@/components/project/chat-panel";
+import { ToastStack, useJobToasts } from "@/components/project/job-toasts";
 import { ManualPanel } from "@/components/project/manual-panel";
 import { type ChatItem, ProjectContext, type ProjectContextValue, localId } from "@/components/project/project-context";
 import { WorkspacePanels } from "@/components/project/workspace-panels";
@@ -21,9 +23,13 @@ import { assetUrl, callTool, errorMessage, getJson, isProposal } from "@/lib/cli
 import { describeJobStatus, describeTarget } from "@/lib/client/format";
 import type { ProjectView as ProjectViewData } from "@/lib/client/types";
 import { type StoredMessage, historyToItems } from "@/lib/client/chat";
+import { type FocusedBeat, type JobToast, type ToastProject, openDestination } from "@/lib/client/job-toasts";
 import { useJobPolling } from "@/lib/client/use-job-polling";
 import { appPlugins } from "@/plugins/panels";
 import { appLabel } from "@/plugins/registry";
+
+/** How long a beat a toast linked to stays highlighted. */
+const BEAT_HIGHLIGHT_MS = 2500;
 
 export function ProjectView({ projectId, initialPanel = null }: { projectId: string; initialPanel?: string | null }) {
   const [view, setView] = useState<ProjectViewData | null>(null);
@@ -32,6 +38,7 @@ export function ProjectView({ projectId, initialPanel = null }: { projectId: str
   const [chosenPanel, setPanel] = useState<string | null>(initialPanel);
   const [mode, setMode] = useState<"chat" | "manual">("chat");
   const [selectedContentId, selectContent] = useState<string | null>(null);
+  const [focusedBeat, setFocusedBeat] = useState<FocusedBeat | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -54,7 +61,35 @@ export function ProjectView({ projectId, initialPanel = null }: { projectId: str
   }, [projectId]);
   useLoad(loadHistory);
 
-  const jobs = useJobPolling(projectId, refresh);
+  // The toasts read the latest project when a poll arrives.
+  const latest = useRef<ToastProject | null>(null);
+  useEffect(() => {
+    latest.current = view ? { view, contentTypeId: appPlugins.contentTypeForApp(view.project.appId)?.id, registry: appPlugins } : null;
+  }, [view]);
+  const toastProject = useCallback(() => latest.current, []);
+  const toasts = useJobToasts(toastProject);
+  const jobs = useJobPolling(projectId, refresh, toasts.onView);
+  const { kick } = jobs;
+  const { watch, dismiss } = toasts;
+  const submitted = useCallback(
+    (jobIds?: readonly string[]) => {
+      if (jobIds?.length) watch(jobIds);
+      kick();
+    },
+    [watch, kick],
+  );
+  // The beat's highlight fades after a moment; the scroll happens once, when the row mounts or the nonce changes.
+  const focusBeat = useCallback((focus: FocusedBeat) => {
+    setFocusedBeat(focus);
+    setTimeout(() => setFocusedBeat((current) => (current?.nonce === focus.nonce ? null : current)), BEAT_HIGHLIGHT_MS);
+  }, []);
+  const openToast = useCallback(
+    (toast: JobToast) => {
+      if (toast.destination) openDestination(toast.destination, { openPanel: setPanel, selectContent, focusBeat });
+      dismiss(toast.key);
+    },
+    [dismiss, focusBeat],
+  );
 
   const context = useMemo<ProjectContextValue | null>(
     () =>
@@ -70,13 +105,14 @@ export function ProjectView({ projectId, initialPanel = null }: { projectId: str
           );
           setMode("chat");
         },
-        submitted: jobs.kick,
+        submitted,
         notify: (tone, text) => setItems((current) => [...current, { kind: "notice", id: localId("notice"), tone, text }]),
         jobs: { unfinished: jobs.unfinished, recent: jobs.recent },
         selectedContentId,
         selectContent,
+        focusedBeat,
       },
-    [projectId, view, refresh, jobs.kick, jobs.unfinished, jobs.recent, selectedContentId],
+    [projectId, view, refresh, submitted, jobs.unfinished, jobs.recent, selectedContentId, focusedBeat],
   );
 
   const contentTypeId = view ? appPlugins.contentTypeForApp(view.project.appId)?.id : undefined;
@@ -183,6 +219,7 @@ export function ProjectView({ projectId, initialPanel = null }: { projectId: str
           )}
         </div>
       </div>
+      {toasts.toasts.length ? <ToastStack toasts={toasts.toasts} onOpen={openToast} onDismiss={dismiss} onDismissAll={toasts.dismissAll} /> : null}
     </ProjectContext.Provider>
   );
 }
