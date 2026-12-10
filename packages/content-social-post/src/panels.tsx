@@ -452,4 +452,21 @@ export const SOCIAL_POST_JOB_PLACES: Record<string, { piece: string }> = {
   [SOCIAL_POST_CONTENT_TYPE]: { piece: SOCIAL_POST_PANELS.stills },
 };
 
+/**
+ * Where the assistant's tool calls in a post project show what they saved, keyed by content type
+ * for the app to register: the brief, the linked Library items, and the copy (and a restored
+ * version of it) on the Post panel, the export on the Export panel.
+ */
+export const SOCIAL_POST_TOOL_PLACES: Record<string, Record<string, string | { panel: string; title?: string }>> = {
+  [SOCIAL_POST_CONTENT_TYPE]: {
+    save_brief: SOCIAL_POST_PANELS.post,
+    link_library_item: SOCIAL_POST_PANELS.post,
+    save_product: SOCIAL_POST_PANELS.post,
+    save_character_bible: SOCIAL_POST_PANELS.post,
+    restore_document_version: SOCIAL_POST_PANELS.post,
+    [SOCIAL_POST_TOOLS.saveCopy]: { panel: SOCIAL_POST_PANELS.post, title: "Post copy saved" },
+    [SOCIAL_POST_TOOLS.export]: { panel: SOCIAL_POST_PANELS.export, title: "Post export ready" },
+  },
+};
+
 export type { SocialPostCopy };

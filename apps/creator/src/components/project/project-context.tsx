@@ -7,7 +7,7 @@
 
 import { createContext, useContext } from "react";
 import type { ToolActivity } from "@/components/cards/tool-card";
-import type { FocusedBeat } from "@/lib/client/job-toasts";
+import type { FocusedBeat, FocusedDocument } from "@/lib/client/job-toasts";
 import type { GenerationProposal, GenerationTarget, Job, ProjectView } from "@/lib/client/types";
 
 export type ChatItem =
@@ -40,6 +40,12 @@ export interface ProjectContextValue {
   selectContent?(contentId: string): void;
   /** The beat a finished-generation toast's link asked to show; the Shots tab scrolls to it and highlights it. */
   focusedBeat?: FocusedBeat | null;
+  /** The document or script a toast's link asked to show; the Documents and Script tabs select it. */
+  focusedDocument?: FocusedDocument | null;
+  /** An assistant tool call in the chat finished and saved something: the shell may toast it. */
+  toolFinished?(turn: string, call: { id: string; name: string; input: unknown; output: unknown }): void;
+  /** A proposal card in the chat was approved or cancelled: its waiting toast goes away. */
+  proposalSettled?(proposalId: string): void;
 }
 
 /** The piece the Shots and Export tabs show: the chosen one when it still exists, else the newest. */

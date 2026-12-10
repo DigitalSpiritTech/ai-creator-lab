@@ -32,8 +32,6 @@ export function jobPlaces(contentTypeId: string): JobPlaces {
   return places.get(contentTypeId) ?? {};
 }
 
-/** Toasts shown at once; older ones collapse into "+N more". */
-export const MAX_VISIBLE_TOASTS = 4;
 const ERROR_LENGTH = 140;
 
 /** Where a toast's button goes: a panel, and the piece and beat to show there. */
@@ -43,7 +41,14 @@ export interface ToastDestination {
   panelTitle: string;
   contentId?: string;
   beatIndex?: number;
+  /** The script to show on the Script tab. */
+  scriptId?: string;
+  /** The document to select on the Documents tab. */
+  document?: DocumentFocus;
 }
+
+/** A document the Documents tab can select. */
+export type DocumentFocus = { kind: "brief" } | { kind: "bible" | "product" | "edl"; id: string };
 
 /** The words for what was made: "Still" or "4 stills", and where ("for beat 2"). */
 export interface ToastSubject {
@@ -53,17 +58,26 @@ export interface ToastSubject {
 }
 
 export interface JobToast {
-  /** One toast per target and outcome: later jobs for the same place add to its count. */
+  /**
+   * One toast per place and outcome: later jobs for the same place add to its count, and a tool
+   * called again in the same assistant turn replaces its toast.
+   */
   key: string;
-  tone: "ok" | "error";
+  /** `waiting` is a proposal waiting for the person's approval. */
+  tone: "ok" | "error" | "waiting";
+  /** A finished generation, an assistant tool call that saved something, or a proposal to review. */
+  kind?: "job" | "tool" | "proposal";
   title: string;
   /** A failure's reason, shortened. */
   detail?: string;
   count: number;
-  /** The jobs (or chained recordings) this toast reports. */
+  /** The jobs (or chained recordings, tool calls, proposals) this toast reports. */
   sources: string[];
-  subject: ToastSubject;
+  /** For generation toasts: the words the title is rebuilt from when jobs add up. */
+  subject?: ToastSubject;
   destination: ToastDestination | null;
+  /** A proposal toast's card: "Review" scrolls the chat to it. */
+  review?: string;
 }
 
 /** What the toast helpers read from the project. */
@@ -173,6 +187,7 @@ export function shortenError(message: string, length = ERROR_LENGTH): string {
 export function toastTitle(subject: ToastSubject, count: number, tone: JobToast["tone"]): string {
   const what = count > 1 ? `${count} ${subject.many}` : subject.one;
   const place = subject.place ? ` ${subject.place}` : "";
+  if (tone === "waiting") return `${what}${place} ${count > 1 ? "are" : "is"} waiting for your approval`;
   return tone === "error" ? `${what}${place} failed` : `${what} ready${place}`;
 }
 
@@ -258,6 +273,7 @@ function buildToast(source: string, target: GenerationTarget, tone: JobToast["to
   return {
     key: `${tone}:${targetKey(target)}`,
     tone,
+    kind: "job",
     title: toastTitle(subject, count, tone),
     ...(error ? { detail: shortenError(error) } : {}),
     count,
@@ -292,23 +308,18 @@ export function addToasts(current: readonly JobToast[], incoming: readonly JobTo
       next = [...next, toast];
       continue;
     }
-    const count = existing.count + toast.count;
+    // A tool called again in the same turn: its latest result replaces the toast.
+    const count = toast.subject ? existing.count + toast.count : toast.count;
     const merged: JobToast = {
       ...toast,
       count,
-      title: toastTitle(toast.subject, count, toast.tone),
+      title: toast.subject ? toastTitle(toast.subject, count, toast.tone) : toast.title,
       sources: [...existing.sources, ...toast.sources],
       ...(toast.detail ?? existing.detail ? { detail: toast.detail ?? existing.detail } : {}),
     };
     next = [...next.filter((entry) => entry.key !== toast.key), merged];
   }
   return next;
-}
-
-/** The toasts to draw (the newest four) and how many older ones collapse into "+N more". */
-export function visibleToasts(toasts: readonly JobToast[], max = MAX_VISIBLE_TOASTS): { shown: JobToast[]; hidden: number } {
-  const hidden = Math.max(0, toasts.length - max);
-  return { shown: toasts.slice(hidden), hidden };
 }
 
 const COUNT_PREFIX = /^\(\d+\) /;
@@ -326,18 +337,32 @@ export interface FocusedBeat {
   nonce: number;
 }
 
+/** A document or script a toast's link asked a tab to show; `nonce` lets the same one be asked for twice. */
+export interface FocusedDocument {
+  document?: DocumentFocus;
+  scriptId?: string;
+  nonce: number;
+}
+
 /** What following a toast's link does in the project shell. */
 export interface DestinationActions {
   openPanel(panelId: string): void;
   selectContent?(contentId: string): void;
   focusBeat?(focus: FocusedBeat): void;
+  focusDocument?(focus: FocusedDocument): void;
 }
 
-/** Opens the panel, selects the piece, and asks the panel to scroll the beat into view. */
+/**
+ * Opens the panel, selects the piece, asks the panel to scroll the beat into view, and selects the
+ * document or script the toast is about.
+ */
 export function openDestination(destination: ToastDestination, actions: DestinationActions, nonce = Date.now()): void {
   actions.openPanel(destination.panelId);
   if (destination.contentId) actions.selectContent?.(destination.contentId);
   if (destination.contentId && destination.beatIndex) actions.focusBeat?.({ contentId: destination.contentId, beatIndex: destination.beatIndex, nonce });
+  if (destination.document || destination.scriptId) {
+    actions.focusDocument?.({ ...(destination.document ? { document: destination.document } : {}), ...(destination.scriptId ? { scriptId: destination.scriptId } : {}), nonce });
+  }
 }
 
 /** The job ids a gate submission started (or finished at once), for the toast watch. */

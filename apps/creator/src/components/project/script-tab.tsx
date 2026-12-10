@@ -80,12 +80,14 @@ const STARTER: DraftBeat[] = [
 ];
 
 export function ScriptTab() {
-  const { projectId, view, refresh, notify, propose, selectedContentId } = useProject();
+  const { projectId, view, refresh, notify, propose, selectedContentId, focusedDocument } = useProject();
   const scripts = view.scripts;
-  // Opens on the script of the piece chosen on the Shots or Export tab, else the newest Ad's or
-  // Video's (a Short's own script is a cut of its Video's), else the newest script.
+  // Opens on the script a toast's link names, else the script of the piece chosen on the Shots or
+  // Export tab, else the newest Ad's or Video's (a Short's own script is a cut of its Video's),
+  // else the newest script.
+  const linked = focusedDocument?.scriptId && scripts.some((entry) => entry.id === focusedDocument.scriptId) ? focusedDocument.scriptId : null;
   const [scriptId, setScriptId] = useState<string | null>(
-    (view.contents.find((entry) => entry.id === selectedContentId) ?? view.contents.find((entry) => entry.type !== "short"))?.scriptId ?? scripts[0]?.id ?? null,
+    linked ?? (view.contents.find((entry) => entry.id === selectedContentId) ?? view.contents.find((entry) => entry.type !== "short"))?.scriptId ?? scripts[0]?.id ?? null,
   );
   const script = scripts.find((entry) => entry.id === scriptId) ?? scripts[0] ?? null;
   const projectPieceType = pieceTypeOf(appPlugins.contentTypeForApp(view.project.appId)?.pieceType);

@@ -77,14 +77,25 @@ test("the Shorts tab and its helpers use the F14 words", () => {
 });
 
 test("the finished-generation toasts say what was made, ready or failed, and link by panel title", () => {
-  const text = ["apps/creator/src/components/project/job-toasts.tsx", "apps/creator/src/lib/client/job-toasts.ts"]
+  const text = ["apps/creator/src/components/project/job-toasts.tsx", "apps/creator/src/lib/client/job-toasts.ts", "apps/creator/src/lib/client/toast-stack.ts"]
     .flatMap((path) => literals(join(ROOT, path)))
     .map((entry) => entry.text)
     .join(" ");
-  for (const word of ["Recording", "Transcript", "Voice-over", "Face candidate", "Reference sheet", "Product photo", "ready", "failed", "View in", "more", "Dismiss"]) {
+  for (const word of ["Recording", "Transcript", "Voice-over", "Face candidate", "Reference sheet", "Product photo", "ready", "failed", "waiting for your approval", "View in", "Review", "Show", "finished", "more", "Dismiss"]) {
     assert.ok(text.includes(word), `the toasts say "${word}"`);
   }
   // The take and scene scans above cover these files; kind "take" is an identifier there.
+});
+
+test("what the assistant saved reads in product words: script, shots, Short, edit decision list", () => {
+  const literalText = literals(join(ROOT, "apps/creator/src/lib/client/tool-toasts.ts"))
+    .map((entry) => entry.text.trim())
+    .filter((text) => !IDENTIFIER.test(text));
+  const text = literalText.join(" ");
+  for (const word of ["Script saved", "Shots planned", "Short created", "Brief saved", "Character bible saved", "Product card saved", "Clip order saved", "Edit decision list", "Set created", "Quick Ad started", "an earlier version"]) {
+    assert.ok(text.includes(word), `the tool toasts say "${word}"`);
+  }
+  assert.doesNotMatch(text, /\btakes?\b|\bscenes?\b/i);
 });
 
 test("the check catches prose and lets identifiers through", () => {
