@@ -152,15 +152,26 @@ export function deriveShort(input: DeriveShortInput): { script: Script; content:
   return { script, content };
 }
 
+/** Whether a clip is wider than 9:16, so a vertical export letterboxes it unless it is cropped. */
+export function isWiderThanVertical(asset: Pick<Asset, "width" | "height">): boolean {
+  return asset.width > 0 && asset.height > 0 && asset.width * 16 > asset.height * 9;
+}
+
 /**
- * Moves a reframed shot's focus (a person's choice). Refused on a shot without a reframe: its slot
- * holds something other than the Video's clip used as is.
+ * Moves a reframed shot's focus (a person's choice), or sets one on a Short's shot whose approved
+ * still and clip are in place and whose clip is wider than 9:16 (given `findAsset`), so it is
+ * cropped at export instead of letterboxed. Refused on any other shot: its clip is already vertical
+ * or not approved.
  */
-export function setReframe(content: ContentPiece, beatIndex: number, focusX: number, now: number): ContentPiece {
+export function setReframe(content: ContentPiece, beatIndex: number, focusX: number, now: number, findAsset?: (assetId: string) => Asset | undefined): ContentPiece {
   const shot = content.shots.find((candidate) => candidate.beatIndex === beatIndex);
   if (!shot) fail("not_found", `Beat ${beatIndex} has no shot in this content piece.`);
-  if (!shot.reframe) fail("invalid", `Beat ${beatIndex} is not reframed: only a Short's beat that plays the Video's clip as is has a focus to move.`);
-  if (shot.reframe.focusX === focusX && shot.reframe.source === "person") return content;
+  if (!shot.reframe) {
+    const clip = content.type === "short" && shot.still.state === "approved" && shot.clip.state === "approved" ? findAsset?.(shot.clip.assetId) : undefined;
+    if (!clip || !isWiderThanVertical(clip)) {
+      fail("invalid", `Beat ${beatIndex} is not reframed: only a Short's beat that plays a horizontal clip as is has a focus to move.`);
+    }
+  } else if (shot.reframe.focusX === focusX && shot.reframe.source === "person") return content;
   return ContentPieceSchema.parse({
     ...nextRevision(content, now),
     shots: content.shots.map((existing) => (existing.id === shot.id ? { ...shot, reframe: { focusX, source: "person" } } : existing)),

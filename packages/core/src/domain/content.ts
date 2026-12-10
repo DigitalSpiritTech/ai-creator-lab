@@ -134,7 +134,18 @@ export const DerivedFromSchema = z
   .refine((derived) => derived.paths.length === 0 || derived.paths.length === derived.beats.length, "A Short names one path per beat.");
 export type DerivedFrom = z.infer<typeof DerivedFromSchema>;
 
-/** Clears a shot's reframe once its still or clip is no longer the approved source pair. */
+/** Why a Short's script keeps its beat count: each beat is one of its Video's, named in `derivedFrom.beats`. */
+export const SHORT_BEATS_FIXED = "A Short's beats come from its Video; derive a new Short to change which beats it has.";
+
+/** Refuses a script for a Short (`content.derivedFrom`) with a different number of beats than the Short has. */
+export function checkShortBeatCount(content: { derivedFrom: DerivedFrom | null }, beatCount: number): void {
+  if (content.derivedFrom && beatCount !== content.derivedFrom.beats.length) fail("invalid", SHORT_BEATS_FIXED);
+}
+
+/**
+ * Clears a shot's reframe once its still or clip is no longer the approved source pair. A later
+ * `approveCandidate` given the Short's source puts it back when the pair is approved again.
+ */
 export function settleReframe(shot: Shot): Shot {
   if (!shot.reframe) return shot;
   return shot.still.state === "approved" && shot.clip.state === "approved" ? shot : { ...shot, reframe: null };
@@ -399,6 +410,7 @@ export function syncShotsToScript(
 ): ContentPiece {
   if (script.id !== content.scriptId) fail("invalid", "This script belongs to another content piece.");
   if (script.version === content.scriptVersion) return content;
+  checkShortBeatCount(content, script.beats.length);
   const shots: Shot[] = script.beats.map((beat) => {
     const existing = content.shots.find((shot) => shot.beatIndex === beat.index);
     if (!existing) return emptyShot(newId(), beat.index);
@@ -476,10 +488,43 @@ export function selectCandidate(
 }
 
 /**
+ * A Short's source Video, for `approveCandidate` to tell whether a beat plays the Video's clip as
+ * it is, and the focus such a beat gets back when it has none (the subject in its still, found by
+ * the caller; the center when omitted).
+ */
+export interface ShortSource {
+  video: ContentPiece;
+  focus?: Reframe;
+}
+
+/**
+ * Whether a Short's shot plays its source Video's clip as it is: the shot's approved clip is one of
+ * the Video's clips. A Short's clip slot only holds one when its beat was derived as a reframe.
+ */
+export function playsSourceClip(content: ContentPiece, shot: Shot, video: ContentPiece): boolean {
+  if (!content.derivedFrom || content.derivedFrom.contentId !== video.id || shot.clip.state !== "approved") return false;
+  const clipId = shot.clip.assetId;
+  return video.shots.some((source) => source.clip.state !== "empty" && source.clip.candidateIds.includes(clipId));
+}
+
+/**
+ * A Short's shot after a still or clip approval keeps its reframe (or, given the source, gets one
+ * back) while its still and clip are approved and the clip is the Video's own, and loses it
+ * otherwise, because the slot no longer holds the horizontal source clip.
+ */
+function reframeAfterApproval(content: ContentPiece, before: Shot, after: Shot, short?: ShortSource): Reframe | null {
+  if (!short || after.still.state !== "approved" || !playsSourceClip(content, after, short.video)) return null;
+  return before.reframe ?? short.focus ?? { focusX: 0.5, source: "attention" };
+}
+
+/**
  * Approves one candidate for a beat and returns the remaining candidates so the caller can
  * archive them. A clip needs an approved still. Approving a different still withdraws the
  * clip approval, because that clip was made from the previous still. On a Short's reframed shot,
  * approving another still or clip clears the reframe: the slot no longer holds the source clip.
+ * Given the Short's source (`short`), a beat whose approved still and clip are again the Video's
+ * clip used as is keeps its reframe, or gets one back at `short.focus` (after a script edit or
+ * reset_shots withdrew the pair), so the export crops it instead of letterboxing it.
  */
 export function approveCandidate(
   content: ContentPiece,
@@ -487,6 +532,7 @@ export function approveCandidate(
   slot: SlotKind,
   assetId: string,
   now: number,
+  short?: ShortSource,
 ): { content: ContentPiece; siblingIds: string[] } {
   const shot = findShot(content, beatIndex);
   const current = shot[slot];
@@ -503,7 +549,7 @@ export function approveCandidate(
     slot === "still"
       ? { ...shot, still: approved, clip: current.state === "approved" ? withdrawApproval(shot.clip) : shot.clip }
       : { ...shot, [slot]: approved };
-  const settled = slot !== "voice" && next.reframe ? { ...next, reframe: null } : next;
+  const settled = slot === "voice" ? next : { ...next, reframe: reframeAfterApproval(content, shot, next, short) };
   return { content: replaceShot(content, settled, now), siblingIds };
 }
 
