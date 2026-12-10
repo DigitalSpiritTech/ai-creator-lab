@@ -204,14 +204,21 @@ function ltxVideo(model: string): RouterRecipe[] {
   ];
 }
 
+/**
+ * The three sizes this adapter sends, by the ratio each one is. It used to offer 9:16, 4:5 and 3:4
+ * as 1024x1536 and 16:9 as 1536x1024; those outputs are 2:3 and 3:2, which the retrieval check
+ * (3 percent) refuses after the run is paid for, so only the ratios the sizes really are are offered.
+ */
+const OPENAI_SIZES = { "1:1": "1024x1024", "2:3": "1024x1536", "3:2": "1536x1024" } as const;
+
 function openaiImage(model: string): RouterRecipe[] {
   return [
     recipe(model, "text_to_image", "from text", {
       ceilingUsd: 0.3,
-      limits: { aspectRatios: ["1:1", "9:16", "16:9", "4:5", "3:4"], maxReferences: 0 },
-      defaults: { aspectRatio: "4:5" },
-      notes: "Generation only; the edit operation needs image uploads this adapter does not send yet.",
-      fieldMap: { template: { n: 1, quality: "medium", output_format: "png" }, prompt: { path: "prompt" }, aspectRatio: { path: "size", values: { "1:1": "1024x1024", "9:16": "1024x1536", "4:5": "1024x1536", "3:4": "1024x1536", "16:9": "1536x1024" } }, output: "openai" },
+      limits: { aspectRatios: Object.keys(OPENAI_SIZES), maxReferences: 0 },
+      defaults: { aspectRatio: "1:1" },
+      notes: "Generation only; the edit operation needs image uploads this adapter does not send yet. Square, 2:3 and 3:2 only: no 9:16 or 16:9.",
+      fieldMap: { template: { n: 1, quality: "medium", output_format: "png" }, prompt: { path: "prompt" }, aspectRatio: { path: "size", values: { ...OPENAI_SIZES } }, output: "openai" },
     }),
   ];
 }

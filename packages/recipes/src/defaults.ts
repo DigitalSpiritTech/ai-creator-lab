@@ -24,6 +24,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "z-image-turbo-t2i": {
     title: "Z-Image Turbo on Comfy Cloud",
     verified: "2026-10-26",
+    // VERIFICATION: 1:1 from the October 26 spike face and product (1024x1024); 4:5 from the 16:35 live-check face lock (896x1120).
+    verifiedAspectRatios: ["1:1", "4:5"],
     costHint: "About 2 to 3 credits per 1024x1024 still.",
     ceilingUsd: 0.03,
     defaults: { width: 1024, height: 1024 },
@@ -31,6 +33,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "qwen-image-edit-2511-1ref": {
     title: "Qwen Image Edit 2511, one reference, on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 11:30 spike body, 768x1344.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 6 credits at 768x1344.",
     ceilingUsd: 0.05,
     defaults: { width: 768, height: 1344 },
@@ -38,6 +42,11 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "qwen-image-edit-2511-2ref": {
     title: "Qwen Image Edit 2511, two references, on Comfy Cloud",
     verified: "2026-10-26",
+    // VERIFICATION: 9:16 from the October 26 spike composite (768x1344); 16:9 from the 17:32
+    // e2e-real reference sheet (1344x768). That row says only "Qwen Edit"; the sheet takes two
+    // references (face and body), and the one- and three-reference graphs did not exist until
+    // October 27, so it ran on this graph (inferred).
+    verifiedAspectRatios: ["9:16", "16:9"],
     costHint: "About 7 credits at 768x1344.",
     ceilingUsd: 0.05,
     defaults: { width: 768, height: 1344 },
@@ -45,6 +54,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "qwen-image-edit-2511-3ref": {
     title: "Qwen Image Edit 2511, three references, on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 11:32 spike composite, 768x1344.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 6 credits at 768x1344.",
     ceilingUsd: 0.05,
     defaults: { width: 768, height: 1344 },
@@ -52,6 +63,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "flux-2-dev-t2i": {
     title: "FLUX.2 dev text to image on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:02 face, 864x1536.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 12 credits at 864x1536 (20 steps).",
     ceilingUsd: 0.09,
     defaults: { width: 864, height: 1536 },
@@ -59,6 +72,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "flux-2-dev-edit-1ref": {
     title: "FLUX.2 dev edit, one reference, on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:07 body, 864x1536.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 16 credits at 864x1536.",
     ceilingUsd: 0.12,
     defaults: { width: 864, height: 1536 },
@@ -73,6 +88,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "flux-2-dev-edit-3ref": {
     title: "FLUX.2 dev edit, three references, on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:10 composite, 864x1536.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 17 credits at 864x1536.",
     ceilingUsd: 0.12,
     defaults: { width: 864, height: 1536 },
@@ -80,6 +97,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "krea-2-turbo-t2i": {
     title: "Krea 2 Turbo text to image on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:01 face, 768x1344.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 3 credits at 768x1344 (8 steps).",
     ceilingUsd: 0.03,
     defaults: { width: 768, height: 1344 },
@@ -87,6 +106,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "krea-2-turbo-style-reference": {
     title: "Krea 2 Turbo style reference on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:12 still, 768x1344.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 4 credits at 768x1344 (8 steps).",
     ceilingUsd: 0.03,
     defaults: { width: 768, height: 1344 },
@@ -94,6 +115,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "qwen-image-2512-t2i": {
     title: "Qwen-Image 2512 text to image on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 12:58 face, 992x1760.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 3 credits at 992x1760 (Lightning 4 steps).",
     ceilingUsd: 0.03,
     defaults: { width: 992, height: 1760 },
@@ -101,6 +124,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "minimax-h3-t2i": {
     title: "MiniMax H3 text to image on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:04 face, 768x1344.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 6 credits at 768x1344 (30 steps).",
     ceilingUsd: 0.05,
     defaults: { width: 768, height: 1344 },
@@ -108,6 +133,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "wan-2.2-t2v": {
     title: "Wan 2.2 14B text to video on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:50 clip, 720x1280.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 20 credits for 81 frames at 720x1280 (about 2.5 min).",
     ceilingUsd: 0.16,
     defaults: { width: 720, height: 1280, length: 81 },
@@ -115,6 +142,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "wan-2.2-i2v": {
     title: "Wan 2.2 14B image to video on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:26 clip, 720x1280.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 22 credits for 81 frames at 720x1280 (about 100 s).",
     ceilingUsd: 0.16,
     fitImages: true,
@@ -123,6 +152,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "wan-2.2-flf2v": {
     title: "Wan 2.2 14B first and last frame to video on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:38 clip, 720x1280.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 23 credits for 81 frames at 720x1280 (about 2 min).",
     ceilingUsd: 0.16,
     fitImages: true,
@@ -131,6 +162,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "minimax-h3-t2v": {
     title: "MiniMax H3 text to video on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:55 clip, 736x1312.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 20 credits for 124 frames at 736x1312 with sound.",
     ceilingUsd: 0.16,
     defaults: { width: 736, height: 1312, length: 124 },
@@ -138,6 +171,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "minimax-h3-i2v": {
     title: "MiniMax H3 image to video on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:30 clip and the November 4 spike, 736x1312.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 21 credits for 124 frames at 736x1312 with sound (about 90 s).",
     ceilingUsd: 0.16,
     fitImages: true,
@@ -146,6 +181,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "minimax-h3-flf2v": {
     title: "MiniMax H3 first and last frame to video on Comfy Cloud",
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 13:42 clip, 736x1312.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 23 credits for 124 frames at 736x1312 with sound (about 100 s).",
     ceilingUsd: 0.16,
     fitImages: true,
@@ -167,6 +204,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "wan-2.2-s2v": {
     title: "Wan 2.2 S2V speech to video on Comfy Cloud",
     verified: "2026-10-28",
+    // VERIFICATION: the October 28 14:40 and 14:52 clips, 720x1280 (9:16 picks it; 480x832 is 2.6 percent off).
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 12 credits for 49 to 65 frames at 720x1280 (one chunk, 4.8 s at most).",
     ceilingUsd: 0.1,
     fitImages: true,
@@ -190,6 +229,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "ltx-2.5-i2v": {
     title: "LTX 2.5 image to video on Comfy Cloud",
     verified: "2026-10-26",
+    // VERIFICATION: the October 26 spike and every later LTX row, 576x1024.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 10 credits for 121 frames at 576x1024 with audio.",
     ceilingUsd: 0.08,
     fitImages: true,
@@ -199,6 +240,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "ltx-2.5-flf2v": {
     title: "LTX 2.5 first and last frame to video on Comfy Cloud",
     verified: "2026-10-26",
+    // VERIFICATION: the October 26 19:17 live-flf clip, 576x1024.
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 10 credits for 121 frames at 576x1024 with audio.",
     ceilingUsd: 0.08,
     fitImages: true,
@@ -268,6 +311,8 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
     capability: "image_edit",
     openWeights: false,
     verified: "2026-10-26",
+    // VERIFICATION: the October 26 spike composite, 768x1376 (no ratio stated; that is Gemini's 1K 9:16 size).
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 13 credits for a two-reference still at 1K.",
     ceilingUsd: 0.15,
     limits: { aspectRatios: [...GEMINI_RATIOS], sizeTiers: ["1K", "2K", "4K"], maxReferences: 14 },
@@ -283,6 +328,8 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
     capability: "image_edit",
     openWeights: false,
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 09:24 live-premium still, 9:16 at 1K (768x1376).
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 36 credits (0.17 USD) for a three-reference still at 1K.",
     ceilingUsd: 0.25,
     limits: { aspectRatios: [...GEMINI_RATIOS], sizeTiers: ["1K", "2K", "4K"], maxReferences: 14 },
@@ -315,6 +362,8 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
     capability: "image_to_video",
     openWeights: false,
     verified: "2026-10-27",
+    // VERIFICATION: the October 27 09:28 live-premium clip, 9:16 (1088x1904).
+    verifiedAspectRatios: ["9:16"],
     costHint: "About 148 credits (0.70 USD) for 5 s in pro mode with sound; the reservation scales with the beat's length.",
     ceilingUsd: 0.8,
     limits: { aspectRatios: ["9:16", "16:9", "1:1"], durations: Array.from({ length: 13 }, (_, i) => i + 3), maxReferences: 1 },
