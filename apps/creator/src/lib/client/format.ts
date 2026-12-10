@@ -19,6 +19,7 @@ export const CAPABILITY_LABELS: Record<Capability, string> = {
   text_to_speech: "Text to speech (voice-over)",
   speech_to_text: "Speech to text (transcription)",
   text_generation: "Text generation",
+  video_upscale: "Video upscale",
 };
 
 export function formatUsd(value: number): string {
