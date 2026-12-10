@@ -1,5 +1,5 @@
 /**
- * The finished-generation toasts: a stack at the bottom right of the workspace, one toast per place
+ * The finished-generation toasts: a stack at the top center of the window, newest first, one toast per place
  * a result landed ("4 stills ready for beat 2"), each with a button to that panel. Toasts stay until
  * dismissed, because the person was looking elsewhere when the job finished. While the tab is
  * hidden, the page title counts the unread ones.
@@ -39,19 +39,13 @@ export function ToastStack({ toasts, onOpen, onDismiss, onDismissAll }: ToastSta
   const { shown, hidden } = visibleToasts(toasts);
   return (
     <div
-      className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2"
+      className="pointer-events-none fixed top-4 left-1/2 z-50 flex w-96 max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col gap-2"
       role="status"
       aria-live="polite"
       aria-label="Finished generations"
       data-testid="toast-stack"
     >
-      {hidden ? (
-        <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-lg border bg-popover px-3 py-1.5 text-xs text-muted-foreground shadow-sm">
-          <span>+{hidden} more</span>
-          <Button size="xs" variant="ghost" onClick={onDismissAll}>Dismiss all</Button>
-        </div>
-      ) : null}
-      {shown.map((toast) => {
+      {[...shown].reverse().map((toast) => {
         const failed = toast.tone === "error";
         const Icon = failed ? AlertCircle : CheckCircle2;
         return (
@@ -59,7 +53,10 @@ export function ToastStack({ toasts, onOpen, onDismiss, onDismissAll }: ToastSta
             key={toast.key}
             data-testid="job-toast"
             data-tone={toast.tone}
-            className={cn("pointer-events-auto rounded-xl border bg-popover p-3 text-sm text-popover-foreground shadow-lg", failed && "border-destructive/40")}
+            className={cn(
+              "pointer-events-auto rounded-xl border bg-popover p-3 text-sm text-popover-foreground shadow-lg ring-1 ring-primary/20 animate-in fade-in-0 slide-in-from-top-4 duration-300 motion-reduce:animate-none",
+              failed && "border-destructive/40 ring-destructive/30",
+            )}
           >
             <div className="flex items-start gap-2">
               <Icon className={cn("mt-0.5 size-4 shrink-0", failed ? "text-destructive" : "text-emerald-600 dark:text-emerald-400")} aria-hidden />
@@ -79,6 +76,12 @@ export function ToastStack({ toasts, onOpen, onDismiss, onDismissAll }: ToastSta
           </div>
         );
       })}
+      {hidden ? (
+        <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-lg border bg-popover px-3 py-1.5 text-xs text-muted-foreground shadow-sm">
+          <span>+{hidden} more</span>
+          <Button size="xs" variant="ghost" onClick={onDismissAll}>Dismiss all</Button>
+        </div>
+      ) : null}
     </div>
   );
 }
