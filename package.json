@@ -20,6 +20,7 @@
     "test:acceptance": "node --import tsx apps/creator/scripts/acceptance-smoke.ts",
     "spike": "node --import tsx apps/creator/scripts/spike/run.ts",
     "spike:v02": "node --import tsx --conditions=react-server apps/creator/scripts/spike/v02.ts",
+    "spike:upscale": "node --import tsx --conditions=react-server apps/creator/scripts/spike/upscale.ts",
     "mcp": "node --import tsx apps/creator/scripts/mcp.ts",
     "live-check": "node --import tsx --conditions=react-server apps/creator/scripts/live-check.ts",
     "e2e-real": "node --import tsx --conditions=react-server apps/creator/scripts/e2e-real.ts",
