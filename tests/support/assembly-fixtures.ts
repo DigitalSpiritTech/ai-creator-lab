@@ -42,10 +42,15 @@ export async function importClip(store: Store, projectId: string, spec: ClipSpec
   const id = randomUUID();
   const relativePath = `media/${id}.mp4`;
   const path = resolveMediaPath(store.dataDir, relativePath);
+  // "split:<left>:<right>" is two colors side by side, to see where a crop landed.
+  const [left, right] = spec.color.startsWith("split:") ? spec.color.split(":").slice(1) : [];
+  const half = `s=${spec.width / 2}x${spec.height}:r=${spec.rate}:d=${spec.seconds}`;
   const video =
     spec.color === "testsrc"
       ? `testsrc=size=${spec.width}x${spec.height}:rate=${spec.rate}:duration=${spec.seconds}`
-      : `color=c=${spec.color}:s=${spec.width}x${spec.height}:r=${spec.rate}:d=${spec.seconds}`;
+      : left
+        ? `color=c=${left}:${half}[l];color=c=${right}:${half}[r];[l][r]hstack[out0]`
+        : `color=c=${spec.color}:s=${spec.width}x${spec.height}:r=${spec.rate}:d=${spec.seconds}`;
   const audio = spec.audio
     ? ["-f", "lavfi", "-i", `sine=frequency=440:sample_rate=44100:duration=${spec.seconds}`, "-c:a", "aac", "-b:a", "96k"]
     : ["-an"];
