@@ -77,7 +77,8 @@ What each field means:
 - `openWeights`: true when the models are open weights.
 - `outputNode`: the id of the node whose output is the finished image or video.
 - `slots`: the values the app fills in. Each slot names a node id and an input name on that node. Common slots are `prompt`, `width`, `height`, `seed`, and for edits and video the input images (`image`, `image1`, `image2`). Image slots carry `"kind": "image"`; a voice sample for a text-to-speech workflow is a slot with `"kind": "audio"` on a `LoadAudio` node (the voice-clone sidecars call it `voice`, and Qwen3-TTS also takes `refText`, the words in the sample). A slot can also be a list when one value must be written to several nodes; the video workflow does this for `length`, which sets the frame count in two places. Video also has `imageStrength`.
-- `limits`: the sizes the workflow is known to handle, and rules such as `multipleOf`. The edit workflow also records `maxReferences` and the video workflow a frame count rule (8n+1) and the frame rate.
+- `limits`: the sizes the workflow is known to handle, and rules such as `multipleOf`. The edit workflow also records `maxReferences` and the video workflow a frame count rule (8n+1) and the frame rate. The sizes are also the aspect ratios the workflow offers: each size counts as the named ratio (9:16, 16:9, 1:1, 4:5, 3:4, 4:3, 2:3, 3:2, 21:9) it is within 2 percent of, and a step that asks for a ratio with no matching size is refused before anything runs. 768x1344 counts as 9:16; 480x832 is 2.6 percent off and counts as none. To offer a ratio, add a size of that ratio.
+- `verifiedAspectRatios` (optional): the ratios a real run of this workflow has passed at, for example `["9:16"]`. Other offered ratios show as not verified yet. The starter set records these in `packages/recipes/src/defaults.ts` from `docs/VERIFICATION.md`.
 - `notes`: free text shown with the recipe.
 
 ### The rule: node ids must match
