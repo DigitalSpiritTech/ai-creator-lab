@@ -248,6 +248,8 @@ describe("cards", () => {
       detail: "Wan 2.2 S2V · 1 candidate · free",
     });
     assert.deepEqual(summarizeTool("save_script", { beats: [1, 2, 3] }, { script: { version: 2 } }, "ok"), { title: "Saved the script (version 2), 3 beats", detail: "" });
+    // An append sends only the new beats; the summary counts the saved script.
+    assert.deepEqual(summarizeTool("save_script", { mode: "append", beats: [1, 2, 3] }, { script: { version: 4, beats: [1, 2, 3, 4, 5, 6, 7] } }, "ok"), { title: "Saved the script (version 4), 7 beats", detail: "" });
     assert.deepEqual(summarizeTool("approve", { kind: "voice", beatIndex: 2 }, {}, "ok"), { title: "Approved the voice for beat 2", detail: "" });
     assert.deepEqual(summarizeTool("some_new_tool", {}, {}, "ok"), { title: "Some new tool", detail: "" });
     assert.deepEqual(summarizeTool("save_brief", {}, { code: "invalid", message: "Tone is required." }, "error"), { title: "Save brief failed", detail: "Tone is required." });
