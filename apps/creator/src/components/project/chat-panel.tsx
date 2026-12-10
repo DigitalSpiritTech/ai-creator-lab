@@ -19,6 +19,7 @@ import { errorMessage } from "@/lib/client/api";
 import { applyAgentEvent, parseAgentEvent } from "@/lib/client/chat";
 import { readSse } from "@/lib/client/sse";
 import { chatHint } from "@/lib/client/chat-hints";
+import { submittedJobIds } from "@/lib/client/job-toasts";
 import { appPlugins } from "@/plugins/registry";
 
 type RenderItem = Exclude<ChatItem, { kind: "tool" }> | { kind: "steps"; id: string; activities: ToolActivity[] };
@@ -132,8 +133,8 @@ export function ChatPanel({ items, setItems }: { items: ChatItem[]; setItems: Re
                   key={item.id}
                   proposal={item.proposal}
                   autoApprove={proposalAutoApproves(view.autoApprove, item.source)}
-                  onSubmitted={() => {
-                    submitted();
+                  onSubmitted={(results) => {
+                    submitted(submittedJobIds(results));
                     void refresh();
                   }}
                 />

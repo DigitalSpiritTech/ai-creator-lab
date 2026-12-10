@@ -7,6 +7,7 @@
 
 import { createContext, useContext } from "react";
 import type { ToolActivity } from "@/components/cards/tool-card";
+import type { FocusedBeat } from "@/lib/client/job-toasts";
 import type { GenerationProposal, GenerationTarget, Job, ProjectView } from "@/lib/client/types";
 
 export type ChatItem =
@@ -23,8 +24,11 @@ export interface ProjectContextValue {
   refresh(): Promise<void>;
   /** Shows a proposal card in the chat panel; it goes through the gate from there. */
   propose(proposal: GenerationProposal, source: "assistant" | "manual" | "workspace" | "panel"): void;
-  /** Starts job polling after the gate accepted a proposal. */
-  submitted(): void;
+  /**
+   * Starts job polling after the gate accepted a proposal; the jobs it started are watched for the
+   * finished-generation toasts.
+   */
+  submitted(jobIds?: readonly string[]): void;
   notify(tone: "error" | "warn" | "ok" | "muted", text: string): void;
   /** Jobs still running for this project, and ones that finished in the last few minutes. */
   jobs: { unfinished: Job[]; recent: Job[] };
@@ -34,6 +38,8 @@ export interface ProjectContextValue {
    */
   selectedContentId?: string | null;
   selectContent?(contentId: string): void;
+  /** The beat a finished-generation toast's link asked to show; the Shots tab scrolls to it and highlights it. */
+  focusedBeat?: FocusedBeat | null;
 }
 
 /** The piece the Shots and Export tabs show: the chosen one when it still exists, else the newest. */

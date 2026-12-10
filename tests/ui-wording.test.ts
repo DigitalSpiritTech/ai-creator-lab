@@ -76,6 +76,17 @@ test("the Shorts tab and its helpers use the F14 words", () => {
   assert.doesNotMatch(text, /\btakes?\b|\bscenes?\b/i);
 });
 
+test("the finished-generation toasts say what was made, ready or failed, and link by panel title", () => {
+  const text = ["apps/creator/src/components/project/job-toasts.tsx", "apps/creator/src/lib/client/job-toasts.ts"]
+    .flatMap((path) => literals(join(ROOT, path)))
+    .map((entry) => entry.text)
+    .join(" ");
+  for (const word of ["Recording", "Transcript", "Voice-over", "Face candidate", "Reference sheet", "Product photo", "ready", "failed", "View in", "more", "Dismiss"]) {
+    assert.ok(text.includes(word), `the toasts say "${word}"`);
+  }
+  // The take and scene scans above cover these files; kind "take" is an identifier there.
+});
+
 test("the check catches prose and lets identifiers through", () => {
   assert.equal(WORD.test("Another take") && !IDENTIFIER.test("Another take"), true);
   assert.equal(IDENTIFIER.test("take") && IDENTIFIER.test("take_cutaways"), true);

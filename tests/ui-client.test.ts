@@ -581,6 +581,30 @@ describe("Video and Shorts in the client", () => {
     assert.match(html, /aspect-video/);
     assert.match(html, /Beats 9 to 16 · 72 s · 0 of 8 clips approved/);
   });
+
+  test("a toast's link opens the beat's chapter, anchors the row, and highlights it", () => {
+    const sections: Record<number, string> = {};
+    for (let chapter = 0; chapter < 8; chapter += 1) sections[chapter * 8 + 1] = `Chapter ${chapter + 1}`;
+    const script = createScript(randomUUID(), PROJECT, "Ridgeline long form", beats(64, 9, sections), NOW);
+    const video = planShots(randomUUID(), script, "Ridgeline long form", NOW, randomUUID, "full", "video");
+    const view = { project: { id: PROJECT, appId: "video-studio" }, scripts: [script], contents: [video], summaries: [], assets: [], characters: [], recipes: {}, exports: [] } as unknown as ProjectView;
+    const value = {
+      projectId: PROJECT,
+      view,
+      refresh: async () => undefined,
+      propose: () => undefined,
+      submitted: () => undefined,
+      notify: () => undefined,
+      jobs: { unfinished: [], recent: [] },
+      selectedContentId: video.id,
+      selectContent: () => undefined,
+      focusedBeat: { contentId: video.id, beatIndex: 20, nonce: 1 },
+    };
+    const html = renderToStaticMarkup(createElement(ProjectContext.Provider, { value }, createElement(ShotsTab)));
+    assert.equal(html.match(/data-testid="shot-row"/g)?.length, 16, "the first chapter and the beat's chapter are open");
+    assert.match(html, new RegExp(`id="beat-${video.id}-20"[^>]*data-beat="20"[^>]*ring-2`));
+    assert.equal(html.match(/ring-2 ring-primary/g)?.length, 1, "only that beat is highlighted");
+  });
 });
 
 describe("Video Studio follow-ups", () => {

@@ -9,10 +9,11 @@
  */
 "use client";
 
-import { SOCIAL_POST_CHAT_HINTS, SOCIAL_POST_PANEL_COMPONENTS } from "@creator-lab/content-social-post/panels";
-import { UGC_AD_PANELS } from "@creator-lab/content-ugc-ad";
+import { SOCIAL_POST_CHAT_HINTS, SOCIAL_POST_JOB_PLACES, SOCIAL_POST_PANEL_COMPONENTS } from "@creator-lab/content-social-post/panels";
+import { UGC_AD_CONTENT_TYPE, UGC_AD_PANELS } from "@creator-lab/content-ugc-ad";
 import { VIDEO_CONTENT_TYPE, VIDEO_PANELS } from "@creator-lab/content-video";
 import { registerChatHints } from "@/lib/client/chat-hints";
+import { type JobPlaces, type TargetKind, registerJobPlaces } from "@/lib/client/job-toasts";
 import type { PanelProps } from "@creator-lab/core/registry";
 import { AssetsTab } from "@/components/project/assets-tab";
 import { DocumentsTab } from "@/components/project/documents-tab";
@@ -63,5 +64,38 @@ registerChatHints({
     "Tell the assistant what the video covers, who watches it, and the tone; it outlines the chapters first, then writes the beats. For example: “A ten-minute YouTube video where Avery Lane shows how the Ridgeline 32 oz stays cold through a week of commutes, calm and practical, in four chapters.”",
 });
 registerChatHints(SOCIAL_POST_CHAT_HINTS);
+
+/**
+ * Where each generation target's placeholder tile is drawn, by the component that draws it (the one
+ * mapping the finished-job toasts follow). Faces, bodies, reference sheets, product photos, and
+ * loose results are in the Assets tab; a beat's still, clip, and voice-over in the Shots tab (a
+ * Short's too, with the Short selected; a Quick Ad's beat is on its mode's panel, from the
+ * registry); an Ad's recording and its transcript in the Export tab (the cutaways section). A
+ * plugin piece's slot (`piece`) is placed by its plugin.
+ */
+const TILE_COMPONENTS: Partial<Record<TargetKind, PanelComponent>> = {
+  character_reference: AssetsTab,
+  reference_sheet: AssetsTab,
+  product_image: AssetsTab,
+  loose: AssetsTab,
+  shot: ShotsTab,
+  take: ExportTab,
+};
+
+/** A content type's places: for each target kind, the panel holding the component that draws its tile. */
+export function placesFrom(components: Readonly<Record<string, PanelComponent>>, tiles: Partial<Record<TargetKind, PanelComponent>> = TILE_COMPONENTS): JobPlaces {
+  const found: JobPlaces = {};
+  for (const [kind, component] of Object.entries(tiles) as [TargetKind, PanelComponent][]) {
+    const panelId = Object.keys(components).find((id) => components[id] === component);
+    if (panelId) found[kind] = panelId;
+  }
+  return found;
+}
+
+registerJobPlaces({
+  [UGC_AD_CONTENT_TYPE]: placesFrom(UGC_AD_PANEL_COMPONENTS),
+  [VIDEO_CONTENT_TYPE]: placesFrom(VIDEO_PANEL_COMPONENTS),
+});
+registerJobPlaces(SOCIAL_POST_JOB_PLACES);
 
 export { appPlugins };

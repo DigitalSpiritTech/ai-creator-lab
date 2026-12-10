@@ -1,12 +1,14 @@
 /**
  * Shots tab: one row per beat with its still and clip candidates, the approved still and clip,
- * status, and actions that ask for proposals (compose stills, make clip) through the gate.
+ * status, and actions that ask for proposals (compose stills, make clip) through the gate. Each row
+ * carries a `data-beat` anchor (and the id `beat-<piece>-<n>`); a finished-generation toast's link
+ * scrolls its beat into view and highlights it.
  * @packageDocumentation
  */
 "use client";
 
 import { ChevronDown, ChevronRight, Clapperboard, ImagePlus, Mic } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CandidateGrid } from "@/components/cards/candidate-grid";
 import { AssetMedia } from "@/components/media/asset-media";
 import { pendingTiles, selectedContent, useProject } from "@/components/project/project-context";
@@ -47,8 +49,13 @@ export function shotStatus(shot: Shot, beat?: { type: string; spokenLine: string
   return shot.still.state === "open" ? "Choose a still" : "Needs a still";
 }
 
+/** The anchor id of a beat's row in the Shots tab. */
+export function beatAnchorId(contentId: string, beatIndex: number): string {
+  return `beat-${contentId}-${beatIndex}`;
+}
+
 export function ShotsTab() {
-  const { view, selectedContentId, selectContent } = useProject();
+  const { view, selectedContentId, selectContent, focusedBeat } = useProject();
   const [localId, setLocalId] = useState<string | null>(null);
   const content = selectedContent(view.contents, selectContent ? selectedContentId : localId);
   if (!content) {
@@ -59,7 +66,9 @@ export function ShotsTab() {
   const beats = script?.beats ?? [];
   const assets = new Map(view.assets.map((asset) => [asset.id, asset]));
   const totals = pieceTotals(content.type, content.shots.map((shot) => ({ durationSeconds: beats[shot.beatIndex - 1]?.durationSeconds ?? 0 })));
-  const rows = (shots: Shot[]) => shots.map((shot) => <ShotRow key={shot.id} shot={shot} content={content} beat={beats[shot.beatIndex - 1]} assets={assets} />);
+  const focus = focusedBeat?.contentId === content.id ? focusedBeat : null;
+  const rows = (shots: Shot[]) =>
+    shots.map((shot) => <ShotRow key={shot.id} shot={shot} content={content} beat={beats[shot.beatIndex - 1]} assets={assets} focusNonce={focus?.beatIndex === shot.beatIndex ? focus.nonce : undefined} />);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -74,7 +83,7 @@ export function ShotsTab() {
       {script && script.version !== content.scriptVersion ? (
         <Notice tone="warn">The script has a newer version ({script.version}). Update the shots from the Script tab.</Notice>
       ) : null}
-      {content.shots.length > GROUP_SHOTS_ABOVE ? <SectionGroups key={content.id} content={content} beats={beats} render={rows} /> : rows(content.shots)}
+      {content.shots.length > GROUP_SHOTS_ABOVE ? <SectionGroups key={content.id} content={content} beats={beats} render={rows} focusBeat={focus?.beatIndex} /> : rows(content.shots)}
     </div>
   );
 }
@@ -90,9 +99,26 @@ export function formatLabel(format: ContentFormat): string {
 }
 
 /** A long piece's shots in collapsible groups, one per section (chapter); the first group starts open. */
-function SectionGroups({ content, beats, render }: { content: ContentPiece; beats: readonly { section?: string; durationSeconds: number }[]; render: (shots: Shot[]) => React.ReactNode }) {
+function SectionGroups({
+  content,
+  beats,
+  render,
+  focusBeat,
+}: {
+  content: ContentPiece;
+  beats: readonly { section?: string; durationSeconds: number }[];
+  render: (shots: Shot[]) => React.ReactNode;
+  /** A beat a toast linked to: its group opens so the row can scroll into view. */
+  focusBeat?: number;
+}) {
   const groups = groupBySection(content.shots, beats);
   const [open, setOpen] = useState<ReadonlySet<number>>(() => new Set([groups[0]?.first ?? 1]));
+  const [opened, setOpened] = useState<number | undefined>(undefined);
+  if (focusBeat !== opened) {
+    setOpened(focusBeat);
+    const group = focusBeat ? groups.find((entry) => focusBeat >= entry.first && focusBeat <= entry.last) : undefined;
+    if (group && !open.has(group.first)) setOpen(new Set([...open, group.first]));
+  }
   const toggle = (first: number) =>
     setOpen((current) => {
       const next = new Set(current);
@@ -136,12 +162,21 @@ function ShotRow({
   content,
   beat,
   assets,
+  focusNonce,
 }: {
   shot: Shot;
   content: ContentPiece;
   beat?: { type: string; purpose: string; spokenLine: string; visual: string; onScreenText: string; section?: string };
   assets: Map<string, Asset>;
+  /** Set while a toast's link points at this beat: the row scrolls into view and is highlighted. */
+  focusNonce?: number;
 }) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusNonce === undefined) return;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    row.current?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
+  }, [focusNonce]);
   const contentId = content.id;
   const format = content.format;
   const path = shortPathOf(content, shot.beatIndex);
@@ -187,7 +222,13 @@ function ShotRow({
   }
 
   return (
-    <div className="rounded-xl border p-3" data-testid="shot-row">
+    <div
+      ref={row}
+      id={beatAnchorId(contentId, shot.beatIndex)}
+      data-beat={shot.beatIndex}
+      className={cn("scroll-mt-4 rounded-xl border p-3 motion-safe:transition-all motion-safe:duration-500", focusNonce !== undefined && "bg-primary/5 ring-2 ring-primary")}
+      data-testid="shot-row"
+    >
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-sm font-medium">
