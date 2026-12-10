@@ -150,3 +150,26 @@ The acceptance smoke and `tests/assembly-cutaways.test.ts` cover the render; thi
 5. Script tab: change one beat's on-screen text and save. The edit list's caption for it follows; export again and the new text is burned in. Change a spoken line instead: the edit list says the script changed, and Export asks for a new draft.
 6. With a script longer than the model makes in one run (more than about five seconds on LTX), the talking recording is proposed as a chained recording, like any long clip; its seams are hidden under the b-roll windows when they fall there.
 7. A real transcription run (Whisper on Router or on Cloud, once one is written and verified) gets a row in docs/VERIFICATION.md.
+
+## A Video and a Short (no credits with the mock recipes)
+
+The acceptance smoke (`npm run test:acceptance`, no credits) now has a Video Studio step. On the mock executor it saves a 10-beat script in three chapters in a Video Studio project, plans a 16:9 Video, approves a still and clip for every beat, and exports it. It checks with ffprobe that the file is 1920 x 1080 at 24 fps and about 50 s, that the ten beats rendered in two groups, and that the export holds three YouTube chapters (0:00, 0:15, 0:30). It then derives a Short with a reframe pick, an upscale pick (through the mock upscaler), and a regenerate pick, finishes them through the mock, and checks the Short exports at 1080 x 1920 with its reframed beat cropped. Both exports are read again after a restart and after relocating the data directory, and come back unchanged.
+
+The offline tests behind it, all on the mock with no credits:
+
+- `tests/domain-video.test.ts`: content pieces by type (an Ad keeps 8 beats, a Video holds 64 and 600 s, a Short 12 and 60 s), sections and YouTube chapters, `deriveShort` for each path, the reframe focus, and the archive and delete rules for an asset a Short plays.
+- `tests/tools-shorts.test.ts`: `plan_shots` and `save_script` by content type, 16:9 proposals, `derive_short` (reframe, upscale, regenerate, and the case with no upscaler), `set_reframe`, and recipe choice by aspect ratio.
+- `tests/assembly-format.test.ts`: every 9:16 plan is byte for byte the one recorded before formats, 16:9 plans and captions, the reframe crop and its clamp, grouped renders and the render timeout, and real renders of a nine-beat Video and a Short.
+- `tests/catalog-aspect.test.ts` and `tests/catalog-upscale.test.ts`: each starter recipe's declared and verified ratios, and the planned upscalers.
+- `tests/prompts-format.test.ts`: still and clip prompts for 16:9 and the 16:9 to 9:16 recompose, with the 9:16 snapshots unchanged.
+- `tests/agent-video.test.ts` and `tests/agent-evals-video.test.ts`: the Video assistant's guidance and tool descriptions, and a scripted run from a brief to a three-chapter script, planned shots, and a Short with reframe, upscale, and regenerate picks.
+
+What only a browser and your eyes show, with `MOCK_RECIPES=1 MOCK_VIDEO=mp4` (the mock then makes real short clips). The Shorts tab and the chapters list were built in parallel with this page, so these steps describe what they are meant to do. <!-- check after D12 -->
+
+1. Projects: create a project from Video Studio. The workspace shows Documents, Script, Shots, Assets, Export, and Shorts. Save a brief and ask the assistant for a script in three chapters.
+2. Script tab: each beat has a section field, and the total is shown against 600 s. With more than eight beats, the Shots tab groups the beats by section and 16:9 tiles do not break the layout.
+3. Make and approve a still and a clip for every beat, then Export on the Export tab. It plays in a 16:9 frame and lists the chapters with a copy button (three or more chapters of at least 10 s each; fewer gives none).
+4. Shorts tab: pick the Video, tick a few beats (the total stays at or under 60 s), choose reframe for one, upscale for another, and regenerate for a third, and press Create Short. Reframe shows the still with a 9:16 crop box at the suggested focus; move the slider and confirm the crop follows. Nothing is generated yet.
+5. The upscale beat has a crop waiting and the note that no upscaler is verified yet; use the crop as it is. The regenerate beat starts empty: compose its still (a vertical recomposition of the Video's still), approve it, then make and approve its clip.
+6. Export the Short from the Export tab: 1080 x 1920, with the reframed beat cropped where you set the focus. Try to archive the Video's clip for the reframed beat: it is refused while the Short plays it.
+7. On real models, record each run in docs/VERIFICATION.md with the credits before and after. The three runs that matter first are a 16:9 still on the default still recipe, a 16:9 LTX clip from it, and a 9:16 recompose of that still (docs/TASKS.md B29); an upscale run waits for an upscaler to be runnable.
