@@ -115,7 +115,7 @@ Cut order if behind schedule: E7 MCP server, A8 Set library item, B7 first/last 
 - [x] D10 Loose assets can be promoted: "Use as" on an Other-assets card sets it as a character's face or body or a product's photo. A loose image as a set photo is still missing (sets have no update tool yet).
 - [ ] D11 "Use as set photo" for loose and generated images (needs an update_set tool), and a "Generate set images" button so a place can be generated from a description like a product can.
 - [x] D12 F14 UI: Video Studio panels (the Ad's components), sections in the Script and Shots tabs for long pieces, 16:9 thumbnails and player, chapters on the Export tab, and the Shorts tab (pick beats, reframe or regenerate, focus slider, Create Short). Done in `ea311b8` and `596b887`.
-- [x] D13 Finished-generation toasts: a toast per place a result landed (counts, failures with the reason, one per chained recording), linking to the panel that draws its placeholder tile (registered per content type in `apps/creator/src/plugins/panels.tsx`) and scrolling to the beat; the page title counts unread toasts while the tab is hidden. Done in `COMMIT_D13`.
+- [x] D13 Finished-generation toasts: a toast per place a result landed (counts, failures with the reason, one per chained recording), linking to the panel that draws its placeholder tile (registered per content type in `apps/creator/src/plugins/panels.tsx`) and scrolling to the beat; the page title counts unread toasts while the tab is hidden. Done in `3c4e50d`.
 
 ## E. Docs, demo, release (docs-writer, qa-reviewer)
 
