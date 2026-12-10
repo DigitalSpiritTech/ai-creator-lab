@@ -6,8 +6,8 @@
  * derived with one reframe, one upscale, and one regenerate pick, whose regenerated still is
  * proposed as a recompose of the Video's still.
  *
- * Skipped until A20 lands the `video` content type (plugin `video`, App `video-studio`), beat
- * sections and the long-form purposes, and the derive_short tool; unskip it at that merge.
+ * Runs on A20's `video` content type (plugin `video`, App `video-studio`), beat
+ * sections and the long-form purposes, and the derive_short tool.
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -23,7 +23,7 @@ import { callTool } from "@/server/tools";
 import { type Harness, type TurnResult, agentHarness, approveProposal, latestState, resultJson, runTurn } from "./support/agent-harness";
 import { averyBible, generateAssets } from "./support/domain-fixtures";
 
-const NEEDS_A20 = "needs A20: derive_short and the video content type";
+
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -32,7 +32,7 @@ afterEach(() => {
 
 const BRIEF = { productSummary: "how to pack a carry-on for a week", audience: "frequent travelers", platforms: ["YouTube"], tone: "calm and practical" };
 
-/** The scripted outline and chapters: 12 beats, three sections, 82 s. Plain objects, since `section` and the long-form purposes arrive with A20. */
+/** The scripted outline and chapters: 12 beats, three sections, 78 s. Plain objects, since `section` and the long-form purposes arrive with A20. */
 const CHAPTER_1 = [
   { section: "Why one bag", type: "talking", purpose: "hook", spokenLine: "One carry-on, seven days, nothing forgotten. Here's the system.", onScreenText: "One bag. Seven days.", visual: "Avery facing the camera beside an open carry-on on a bed.", setting: "a bright bedroom", durationSeconds: 6 },
   { type: "talking", purpose: "intro", spokenLine: "I'll show you the list, the fold, and the order things go in.", visual: "Avery sitting on the edge of the bed, talking to the camera.", setting: "a bright bedroom", durationSeconds: 7 },
@@ -71,7 +71,7 @@ async function seed(harness: Harness, name: string, input: unknown): Promise<Rec
 
 /** A Video Studio project in the harness's store. */
 function videoHarness(): Harness {
-  const harness = agentHarness();
+  const harness = agentHarness({ mockVideo: "mp4" });
   cleanups.push(harness.cleanup);
   const project = harness.store.projects.create(createProject({ name: "Carry-on video", appId: "video-studio" }, randomUUID(), harness.now()));
   return { ...harness, project };
@@ -109,7 +109,7 @@ function field<T>(piece: ContentPiece, name: string): T {
 }
 
 describe("agent evals: Video Studio", () => {
-  test("brief to a three-chapter script, the planned Video, and a Short with reframe, upscale, and regenerate picks", { skip: NEEDS_A20 }, async (t) => {
+  test("brief to a three-chapter script, the planned Video, and a Short with reframe, upscale, and regenerate picks", async (t) => {
     const harness = videoHarness();
     const { project, store } = harness;
 
@@ -145,7 +145,7 @@ describe("agent evals: Video Studio", () => {
             assert.match(state, /Draft the outline first/);
             return say(
               [
-                "Outline, about 82 s against the 600 s limit:",
+                "Outline, about 78 s against the 600 s limit:",
                 "Hook: one carry-on, seven days, nothing forgotten.",
                 "1. Why one bag (25 s): what checked bags cost you.",
                 "2. The fold (25 s): rolling soft things, folding collars around a book.",
@@ -189,13 +189,13 @@ describe("agent evals: Video Studio", () => {
           },
           (params) => {
             const { script } = resultJson<{ script: { id: string; version: number } }>(params.messages, "toolu_full");
-            assert.match(latestState(params), /The script has 12 beats, 82 s of 600 s, and 3 chapters \("Why one bag" from beat 1, "The fold" from beat 5, "Packing order" from beat 9\)/);
+            assert.match(latestState(params), /The script has 12 beats, 78 s of 600 s, and 3 chapters \("Why one bag" from beat 1, "The fold" from beat 5, "Packing order" from beat 9\)/);
             return [toolUse("plan_shots", { projectId: project.id, scriptId: script.id }, "toolu_plan")];
           },
           (params) => {
             assert.match(latestState(params), /Video: "Carry-on for a week" \(contentId [0-9a-f-]{36}, script v2, horizontal 16:9\): 0 of 12 stills/);
             assert.match(latestState(params), /Next step: 10\. Shots/);
-            return say("All three chapters are saved (12 beats, 82 s) and the Video has a shot per beat. The first start frame is next.");
+            return say("All three chapters are saved (12 beats, 78 s) and the Video has a shot per beat. The first start frame is next.");
           },
         ]),
       ),
@@ -254,13 +254,15 @@ describe("agent evals: Video Studio", () => {
     assert.equal(upscaled.still.state, "approved", "the upscale pick carries the Video's still");
     assert.equal(field<null>(upscaled as never, "reframe"), null, "an upscaled clip is already vertical");
     assert.equal(reframed.clip.state, "approved");
-    assert.equal(reframed.clip.state === "approved" && reframed.clip.assetId, video.shots[5].clip.state === "approved" && video.shots[5].clip.assetId, "the reframe reuses the Video's clip");
+    // The Video as it is now, with every beat approved (the `video` read above predates the approvals).
+    const approved = store.content.getRequired(video.id);
+    assert.equal(reframed.clip.state === "approved" && reframed.clip.assetId, approved.shots[5].clip.state === "approved" && approved.shots[5].clip.assetId, "the reframe reuses the Video's clip");
     assert.equal(typeof field<{ focusX: number }>(reframed as never, "reframe").focusX, "number");
     assert.equal(regenerated.still.state, "empty");
 
     const recompose = derive.proposals.find((proposal) => proposal.capability === "image_edit")!;
     assert.ok(recompose, "the regenerated beat's still is proposed");
-    const sourceStill = video.shots[10].still;
+    const sourceStill = approved.shots[10].still;
     assert.equal(recompose.references[0].assetId, sourceStill.state === "approved" ? sourceStill.assetId : "", "the Video's still is reference image 1");
     assert.ok(recompose.prompt.startsWith(RECOMPOSE), "the prompt recomposes the horizontal still as a vertical frame");
     assert.equal(recompose.count, 2);
