@@ -102,10 +102,15 @@ export function claimForSubmit(port: JobStorePort, job: Job, now: number): Job |
   return transition(port, current, { status: "submitting" }, now);
 }
 
-/** Resolves request image paths against the data directory; absolute paths pass through. */
+/** Resolves request media paths (images, the voice sample, an upscale's clip) against the data directory; absolute paths pass through. */
 export function absoluteInput(input: GenerationInput, mediaRoot: string): GenerationInput {
   const absolute = (path: string) => (isAbsolute(path) ? path : resolve(mediaRoot, path));
-  return { ...input, images: input.images.map(absolute), ...(input.audio ? { audio: absolute(input.audio) } : {}) };
+  return {
+    ...input,
+    images: input.images.map(absolute),
+    ...(input.audio ? { audio: absolute(input.audio) } : {}),
+    ...(input.video ? { video: absolute(input.video) } : {}),
+  };
 }
 
 /** Poll pacing: 2 s doubling-ish to a 15 s ceiling. */

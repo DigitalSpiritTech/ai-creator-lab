@@ -3,11 +3,17 @@
  * key. The body is built from the recipe's semantic field map and checked against the model's published
  * schema; results are parsed per model family and downloaded immediately (Router keeps outputs for 24
  * hours). A lost response is collected again under the same key, which Router replays without charging twice.
+ *
+ * Queued-only models (`delivery: "queued"`, see `./router-queue`) are submitted with
+ * `comfy.models.submit` under the same key, their request id saved as the job's `providerRef` at once,
+ * and polled with `comfy.models.handle(model, requestId).status()` until Router reports them finished;
+ * then `.get()` collects the result. Polling after a restart reads the saved request id, so a queued
+ * job is never sent twice.
  * @packageDocumentation
  */
 import { comfy, ComfyError, type RunResult } from "@comfyorg/sdk";
 import { rm, writeFile } from "node:fs/promises";
-import { capabilityMedia, checkAgainstSchema, ratioValue, requestBodySchema, type RouterRecipe } from "@creator-lab/core/catalog";
+import { capabilityMedia, checkAgainstSchema, namedAspectRatio, ratioValue, requestBodySchema, type AspectRatio, type RouterRecipe } from "@creator-lab/core/catalog";
 import {
   ExecutorFailure,
   absoluteInput,
@@ -20,10 +26,22 @@ import {
   save,
   toJobError,
 } from "./jobs";
-import { commitOutput, EMPTY_OUTPUT_NOTICE, isEmptyOutput, outputLocation, tempBeside, type OutputExpectation } from "./media";
-import { buildRouterBody, lengthSubject, prepareImages } from "./router-body";
+import { commitOutput, EMPTY_OUTPUT_NOTICE, isEmptyOutput, outputLocation, probeVideo, tempBeside, type OutputExpectation, type VideoInfo } from "./media";
+import { buildRouterBody, lengthSubject, prepareImages, prepareVideo } from "./router-body";
 import { downloadMedia, productionMediaPorts, type MediaPorts } from "./router-download";
 import { extractRouterMedia, routerFamily, type RouterMedia } from "./router-output";
+import {
+  classifyQueueError,
+  fileSentBodies,
+  isQueueBusy,
+  isQueueOverloaded,
+  queueErrorFor,
+  queueNotice,
+  queuePollDelay,
+  type RouterRequestPort,
+  type SentBodyStore,
+} from "./router-queue";
+import type { UploadFile } from "./router-upload";
 import type {
   EstimateOutcome,
   Executor,
@@ -42,6 +60,10 @@ import type { JobUpdate } from "@creator-lab/core/domain/job";
 /** The slice of `comfy.models` this executor uses; tests substitute a fake with recorded responses. */
 export interface RouterModelsPort {
   run(model: string, input: Record<string, unknown>, options?: { idempotencyKey?: string; maxBytes?: number | null }): Promise<RunResult>;
+  /** Queued delivery: resolves as soon as Router has admitted the run, with its request id. */
+  submit?(model: string, input: Record<string, unknown>, options?: { idempotencyKey?: string }): Promise<{ requestId: string }>;
+  /** Rebuilds a queued request from the model id and its request id; makes no request. */
+  handle?(model: string, requestId: string): RouterRequestPort;
 }
 
 /** The real Router namespace. Credentials are process-global in the SDK, which suits this single-user app. */
@@ -119,6 +141,10 @@ export interface RouterExecutorOptions {
   schemaFor?: (model: string) => Promise<unknown | undefined>;
   /** Uploads a local file and returns a short-lived URL, for models that take images by URL. */
   assetUrl?: (path: string) => Promise<string>;
+  /** Uploads an input clip for models that take it by URL (`fieldMap.video.encoding: "url"`); see `./router-upload`. */
+  upload?: UploadFile;
+  /** Where queued jobs keep the body they sent; defaults to files under the media root. */
+  sentBodies?: SentBodyStore;
   /** Relative reference image paths resolve against this folder (the data directory). */
   mediaRoot?: string;
   now?: () => number;
@@ -138,6 +164,7 @@ const WAITING_NOTICE = "Waiting for a Router slot: this account runs a few hoste
 
 /** Router's refusal when the account has too many partner requests open; the job waits and tries again. */
 export function isRouterBusy(cause: unknown): boolean {
+  if (isQueueBusy(cause)) return true;
   if (!(cause instanceof ComfyError)) return false;
   return cause.httpStatus === 429 || cause.code === "rate_limited" || /too many concurrent/i.test(cause.message);
 }
@@ -169,14 +196,21 @@ function defaultConcurrency(): number {
 
 /**
  * The recipe's ceiling scaled by clip length: a ceiling is stated for the default duration, so a clip
- * twice as long reserves twice as much. Recipes without a duration keep the ceiling as stated.
+ * twice as long reserves twice as much. A fractional length counts as the next whole second, because
+ * Router models bill whole seconds (Pruna rounds the returned video up to a whole second). Recipes
+ * without a duration keep the ceiling as stated.
  */
 export function ceilingFor(recipe: RouterRecipe, input: GenerationInput): number | null {
   if (recipe.ceilingUsd === undefined) return null;
   const base = recipe.defaults.durationSeconds;
-  const asked = input.durationSeconds;
+  const asked = input.durationSeconds === undefined ? undefined : Math.ceil(input.durationSeconds - 1e-6);
   if (!base || !asked || asked === base) return recipe.ceilingUsd;
   return Math.round(recipe.ceilingUsd * (asked / base) * 100) / 100;
+}
+
+/** The named ratio of a clip's frame, for the input check of a recipe that takes a clip. */
+function clipRatio(info: Pick<VideoInfo, "width" | "height">): AspectRatio | undefined {
+  return namedAspectRatio(info.width, info.height);
 }
 
 export class RouterExecutor implements Executor {
@@ -200,8 +234,10 @@ export class RouterExecutor implements Executor {
   private readonly turnstile: Turnstile;
   private readonly busyRetryMs: number;
   private readonly busyRetryWindowMs: number;
+  private readonly sentBodies: SentBodyStore;
 
   constructor(options: RouterExecutorOptions) {
+    this.sentBodies = options.sentBodies ?? fileSentBodies(options.mediaRoot ?? process.cwd());
     this.heartbeatMs = options.heartbeatMs ?? 30_000;
     this.turnstile = new Turnstile(options.concurrency ?? defaultConcurrency());
     this.busyRetryMs = options.busyRetryMs ?? 15_000;
@@ -218,8 +254,14 @@ export class RouterExecutor implements Executor {
   async estimate(request: GenerationRequest): Promise<EstimateOutcome> {
     try {
       const recipe = this.recipeOf(request);
-      const body = await this.body(recipe, request.input, request.spec?.kind);
       const ceiling = ceilingFor(recipe, request.input);
+      if (recipe.fieldMap.video) {
+        // No upload just to price: Router has no pre-flight price for these models (limitations page,
+        // "Models without a pre-flight estimate"), so the ceiling for this length is reserved.
+        await this.checkClip(recipe, absoluteInput(request.input, this.mediaRoot).video);
+        return { kind: "unquoted", ceilingUsd: ceiling, note: recipe.costHint };
+      }
+      const body = await this.body(recipe, request.input, request.spec?.kind);
       if (!this.options.quote) return { kind: "unquoted", ceilingUsd: ceiling, note: recipe.costHint };
       const quote = await this.options.quote(recipe.model, body);
       return quote.kind === "unquoted" ? { ...quote, ceilingUsd: quote.ceilingUsd ?? ceiling } : quote;
@@ -240,6 +282,7 @@ export class RouterExecutor implements Executor {
       claimed = claimForSubmit(this.jobs, job, this.now());
       if (!claimed || this.inFlight.has(job.id)) return { kind: "existing", job: loadJob(this.jobs, job.id) };
       const sending = claimed;
+      if (recipe.delivery === "queued") return await this.track(job.id, () => this.enqueue(sending, recipe));
       return await this.track(job.id, async () => this.collect(sending, await this.body(recipe, sending.request.input, sending.request.spec?.kind)));
     } catch (cause) {
       const error = toJobError(cause);
@@ -260,13 +303,18 @@ export class RouterExecutor implements Executor {
     if (job.status === "submitting" && this.now() - job.updatedAt < this.staleSubmitMs) {
       return { kind: "pending", job, retryAfterMs: 5000, queuePosition: null };
     }
+    const recipe = this.recipeOf(job.request);
+    if (recipe.delivery === "queued" && job.providerRef) return this.observe(job, recipe);
     if (this.now() - job.createdAt > RECOVERY_WINDOW_MS) {
       const notice = "This request could not be confirmed within a day. It will not be sent again; check your Comfy usage before generating again.";
       const saved = job.status === "uncertain" && job.notice === notice ? job : this.save(job, { status: "uncertain", notice });
       return { kind: "uncertain", job: saved, retryAfterMs: 60 * 60_000 };
     }
     const claimed = this.save(job, { status: "submitting" });
-    const outcome = await this.execute(claimed);
+    // Never confirmed: a queued job resends its saved body under the same key, which returns the
+    // original request if Router admitted it and queues nothing new.
+    const outcome = recipe.delivery === "queued" ? await this.track(job.id, () => this.enqueue(claimed, recipe)) : await this.execute(claimed);
+    if (outcome.kind === "accepted" && outcome.job.status === "running") return { kind: "pending", job: outcome.job, retryAfterMs: 2000, queuePosition: null };
     if (outcome.kind === "failed") return { kind: "failed", job: outcome.job ?? loadJob(this.jobs, jobId), error: outcome.error };
     if (outcome.kind === "uncertain") return { kind: "uncertain", job: outcome.job, retryAfterMs: this.delay(jobId) };
     return outcome.job.status === "retrieving" ? { kind: "ready", job: outcome.job } : { kind: "pending", job: outcome.job, retryAfterMs: this.delay(jobId), queuePosition: null };
@@ -284,12 +332,12 @@ export class RouterExecutor implements Executor {
       return this.retrieveFailed(job, jobError("invalid", `${what} models are not retrieved from Router.`));
     }
     try {
-      const found = this.pending.get(job.id) ?? (await this.replay(job));
+      const found = this.pending.get(job.id) ?? (recipe.delivery === "queued" ? await this.replayQueued(job, recipe) : await this.replay(job));
       const bytes = found.kind === "inline" ? found.bytes : await downloadMedia(found.url, this.mediaPorts);
       const { absolute, relative } = outputLocation(destination, `${job.id}-0.${extensionFor(bytes, media)}`);
       const temporary = await tempBeside(absolute);
       const aspect = job.request.input.aspectRatio ?? recipe.defaults.aspectRatio;
-      const expectation: OutputExpectation = { media, ratio: aspect ? ratioValue(aspect) : undefined };
+      const expectation: OutputExpectation = { media, ratio: aspect ? ratioValue(aspect) : undefined, ...(await this.clipExpectation(job)) };
       try {
         await writeFile(temporary, bytes);
       } catch (cause) {
@@ -300,12 +348,15 @@ export class RouterExecutor implements Executor {
       const saved = patchJob(this.jobs, loadJob(this.jobs, job.id), { retrieved: [output], notice: null }, this.now());
       this.pending.delete(job.id);
       this.attempts.delete(job.id);
+      await this.forgetBody(job.id);
       return { kind: "completed", job: saved, metrics: null };
     } catch (cause) {
       const error = toJobError(cause, "The output could not be saved. Retrieval will retry without generating again.");
       if (error.retryable && !isEmptyOutput(error) && this.now() - job.createdAt > RETENTION_MS) {
+        await this.forgetBody(job.id);
         return this.retrieveFailed(job, jobError("provider", "Router's 24-hour output retention has passed; this output can no longer be downloaded.", false, "expired"));
       }
+      if (!error.retryable || isEmptyOutput(error)) await this.forgetBody(job.id);
       return this.retrieveFailed(job, error);
     }
   }
@@ -319,7 +370,9 @@ export class RouterExecutor implements Executor {
   private async body(recipe: RouterRecipe, semantic: GenerationInput, specKind?: string): Promise<Record<string, unknown>> {
     const input = absoluteInput(semantic, this.mediaRoot);
     const images = await prepareImages(input.images, recipe, this.options.assetUrl);
-    const body = buildRouterBody(recipe, input, images, lengthSubject(specKind));
+    if (recipe.fieldMap.video) await this.checkClip(recipe, input.video);
+    const video = await prepareVideo(input.video, recipe, this.options.upload);
+    const body = buildRouterBody(recipe, input, images, lengthSubject(specKind), video);
     const document = await this.options.schemaFor?.(recipe.model).catch(() => undefined);
     const schema = document ? requestBodySchema(document) : undefined;
     if (schema) {
@@ -327,6 +380,178 @@ export class RouterExecutor implements Executor {
       if (problems.length) throw new ExecutorFailure(jobError("invalid", `The request does not fit ${recipe.model}: ${problems.slice(0, 3).join(" ")}`));
     }
     return body;
+  }
+
+  /**
+   * Checks the clip a recipe with `fieldMap.video` works on before anything is uploaded or paid for:
+   * it must be a readable video, and its frame one of the recipe's `limits.aspectRatios` when it names
+   * any (P-Video Upscale here takes the 9:16 crop and keeps its shape).
+   */
+  private async checkClip(recipe: RouterRecipe, path: string | undefined): Promise<VideoInfo> {
+    if (!path) throw new ExecutorFailure(jobError("invalid", `${recipe.title} needs the clip it works on.`));
+    const info = await probeVideo(path).catch(() => {
+      throw new ExecutorFailure(jobError("invalid", "The clip could not be read. Check that it exists and that ffmpeg and ffprobe are installed."));
+    });
+    const allowed = recipe.limits.aspectRatios;
+    const ratio = clipRatio(info);
+    if (allowed?.length && (!ratio || !allowed.includes(ratio))) {
+      throw new ExecutorFailure(jobError("invalid", `${recipe.title} takes a ${allowed.join(" or ")} clip; this one is ${info.width}x${info.height}.`));
+    }
+    return info;
+  }
+
+  /**
+   * What an upscale's output must match besides its shape: the length of the clip sent, and its sound
+   * when that clip had sound. Nothing extra when the clip can no longer be read.
+   */
+  private async clipExpectation(job: Job): Promise<Partial<OutputExpectation>> {
+    if (job.capability !== "video_upscale" || !job.request.input.video) return {};
+    const source = await probeVideo(absoluteInput(job.request.input, this.mediaRoot).video!).catch(() => undefined);
+    if (!source) return {};
+    return { durationSeconds: source.durationSeconds, requireAudio: source.hasAudio, ratio: source.width / source.height };
+  }
+
+  /** Drops a finished queued job's saved body; a failure to delete only leaves a small file behind. */
+  private async forgetBody(jobId: string): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job || job.request.recipe.kind !== "router" || job.request.recipe.delivery !== "queued") return;
+    await this.sentBodies.remove(jobId).catch(() => undefined);
+  }
+
+  /**
+   * Submits a queued job (or resends it after an unconfirmed submit): the body saved for this job when
+   * there is one, else a new body saved before it is sent, under the job id as idempotency key. Router
+   * answers with the request id once it has admitted the run, and the job becomes `running` with it.
+   */
+  private async enqueue(job: Job, recipe: RouterRecipe): Promise<SubmitOutcome> {
+    let body: Record<string, unknown>;
+    try {
+      const saved = await this.sentBodies.get(job.id);
+      if (saved) {
+        body = saved;
+      } else {
+        body = await this.body(recipe, job.request.input, job.request.spec?.kind);
+        await this.sentBodies.put(job.id, body);
+      }
+    } catch (cause) {
+      const error = toJobError(cause);
+      return { kind: "failed", job: failJob(this.jobs, loadJob(this.jobs, job.id), error, this.now()), error };
+    }
+    let requestId: string;
+    try {
+      requestId = await this.sendQueued(job, recipe, body);
+    } catch (cause) {
+      const current = loadJob(this.jobs, job.id);
+      // Still refused for load after the waiting window: nothing was queued (a key still being
+      // admitted, `concurrency_limit_exceeded`, stays uncertain instead, because it may have been).
+      const classified = isQueueOverloaded(cause)
+        ? { outcome: "failed" as const, error: jobError("provider", "Router is busy: its queue kept refusing this request for load. Nothing was queued; try again in a few minutes.", true, "rate_limited") }
+        : classifyQueueError(cause);
+      if (classified.outcome === "failed") {
+        await this.forgetBody(job.id);
+        return { kind: "failed", job: failJob(this.jobs, current, classified.error, this.now()), error: classified.error };
+      }
+      const notice = "Router's answer to this submission is not confirmed yet. It will be sent again with the same idempotency key and the same body, which never queues it twice.";
+      return { kind: "uncertain", job: this.save(current, { status: "uncertain", notice }) };
+    }
+    const current = loadJob(this.jobs, job.id);
+    return { kind: "accepted", job: this.save(current, { status: "running", providerRef: requestId, notice: queueNotice({ status: "IN_QUEUE", queuePosition: null }) }) };
+  }
+
+  /** `comfy.models.submit` under the job id; a busy refusal waits and resends the same key, as `run` does. */
+  private async sendQueued(job: Job, recipe: RouterRecipe, body: Record<string, unknown>): Promise<string> {
+    if (!this.models.submit || !this.models.handle) {
+      throw new ExecutorFailure(jobError("invalid", `${recipe.title} runs on Router's queue, which this Router client does not offer.`));
+    }
+    const started = this.now();
+    for (;;) {
+      try {
+        const handle = await this.models.submit(recipe.model, body, { idempotencyKey: job.id });
+        return handle.requestId;
+      } catch (cause) {
+        if (!isRouterBusy(cause) || this.now() - started > this.busyRetryWindowMs) throw cause;
+        try {
+          const current = this.jobs.get(job.id);
+          if (current && current.status === "submitting") patchJob(this.jobs, current, { notice: WAITING_NOTICE }, this.now());
+        } catch {
+          // A lost race only skips a notice.
+        }
+        await new Promise((resolve) => setTimeout(resolve, this.busyRetryMs));
+      }
+    }
+  }
+
+  private requestOf(recipe: RouterRecipe, requestId: string): RouterRequestPort {
+    if (!this.models.handle) throw new ExecutorFailure(jobError("invalid", `${recipe.title} runs on Router's queue, which this Router client does not offer.`));
+    return this.models.handle(recipe.model, requestId);
+  }
+
+  /**
+   * One status read of a queued job: still waiting (pending, paced by Router's Retry-After), failed
+   * (the completion's error bucket), or finished, in which case the result is collected and the job
+   * moves to `retrieving`. A read that fails for a passing reason leaves the job as it is.
+   */
+  private async observe(job: Job, recipe: RouterRecipe): Promise<PollOutcome> {
+    const request = this.requestOf(recipe, job.providerRef!);
+    let update;
+    try {
+      update = await request.status({ timeoutMs: 30_000 });
+    } catch (cause) {
+      return this.queueTrouble(job, cause);
+    }
+    if (!update.completed) {
+      const notice = queueNotice(update);
+      const saved = job.status === "running" && job.notice === notice ? job : this.save(job, { status: "running", notice });
+      this.attempts.set(job.id, (this.attempts.get(job.id) ?? 0) + 1);
+      return { kind: "pending", job: saved, retryAfterMs: queuePollDelay(update.retryAfterMs, backoffMs(this.attempts.get(job.id) ?? 0)), queuePosition: update.queuePosition };
+    }
+    if (update.errorType) {
+      const classified = queueErrorFor(update.errorType);
+      const error = classified.outcome === "failed" ? classified.error : jobError("provider", `Router reported ${update.errorType.slice(0, 80)} for this request.`, false, update.errorType.slice(0, 80));
+      await this.forgetBody(job.id);
+      return { kind: "failed", job: failJob(this.jobs, job, error, this.now()), error };
+    }
+    let result: RunResult;
+    try {
+      result = await request.get({ timeoutMs: 120_000 });
+    } catch (cause) {
+      return this.queueTrouble(job, cause);
+    }
+    const creditsUsed = parseCredits(result.creditsUsed) ?? job.creditsUsed;
+    let media: RouterMedia;
+    try {
+      media = extractRouterMedia(routerFamily(recipe), result);
+    } catch (cause) {
+      const error = toJobError(cause);
+      await this.forgetBody(job.id);
+      return { kind: "failed", job: this.save(job, { status: "failed", error, creditsUsed, notice: null }), error };
+    }
+    this.pending.set(job.id, media);
+    return { kind: "ready", job: this.save(job, { status: "retrieving", creditsUsed, notice: null }) };
+  }
+
+  /** A status or result read that failed: terminal (expired, not found, refused) or checked again later. */
+  private async queueTrouble(job: Job, cause: unknown): Promise<PollOutcome> {
+    const classified = classifyQueueError(cause);
+    if (classified.outcome === "failed") {
+      await this.forgetBody(job.id);
+      return { kind: "failed", job: failJob(this.jobs, job, classified.error, this.now()), error: classified.error };
+    }
+    const saved = job.notice === classified.notice ? job : patchJob(this.jobs, job, { notice: classified.notice }, this.now());
+    return { kind: "pending", job: saved, retryAfterMs: this.delay(job.id), queuePosition: null };
+  }
+
+  /** After a restart the parsed result is gone; collecting a finished queued request again is free. */
+  private async replayQueued(job: Job, recipe: RouterRecipe): Promise<RouterMedia> {
+    if (!job.providerRef) throw new ExecutorFailure(jobError("conflict", "This queued request has no Router request id yet.", true));
+    let result: RunResult;
+    try {
+      result = await this.requestOf(recipe, job.providerRef).get({ timeoutMs: 120_000 });
+    } catch (cause) {
+      const classified = classifyQueueError(cause);
+      throw new ExecutorFailure(classified.outcome === "failed" ? classified.error : jobError("provider", classified.notice, true));
+    }
+    return extractRouterMedia(routerFamily(recipe), result);
   }
 
   private async run(job: Job, body?: Record<string, unknown>): Promise<RunResult> {

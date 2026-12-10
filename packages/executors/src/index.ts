@@ -7,6 +7,7 @@ import type { JobStorePort } from "@creator-lab/core/domain/job";
 import { quoteRouter } from "./allowance";
 import { MockExecutor, type MockVideo } from "./mock";
 import { createRouterModels, RouterExecutor } from "./router";
+import { comfyStorageUpload } from "./router-upload";
 import type { Executor } from "./types";
 import { createBackendClient, WorkflowExecutor, type WorkflowClient, type WorkflowTarget } from "./workflow";
 
@@ -97,6 +98,7 @@ export function createExecutors(config: ExecutorConfig): ExecutorSet {
         jobs: config.jobs,
         mediaRoot: config.mediaRoot,
         models: createRouterModels(apiKey),
+        upload: comfyStorageUpload(apiKey),
         quote: (model, body) => quoteRouter(apiKey, model, body),
         schemaFor: config.schemaFor,
       })
