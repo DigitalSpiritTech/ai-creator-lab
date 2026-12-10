@@ -8,3 +8,4 @@ export * from "./availability";
 export * from "./backends";
 export * from "./object-info";
 export * from "./length";
+export * from "./aspect";

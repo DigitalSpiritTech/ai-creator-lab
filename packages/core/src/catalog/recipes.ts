@@ -59,6 +59,11 @@ const commonFields = {
   promptStyle: PromptStyleSchema.optional(),
   /** How long one run can be and how a longer take is made (see `resolveLengthStrategy`). */
   length: RecipeLengthSchema.optional(),
+  /**
+   * The aspect ratios a logged real run has passed at (docs/VERIFICATION.md). A ratio the recipe
+   * supports but has not been verified at is offered and marked, never hidden (see `./aspect`).
+   */
+  verifiedAspectRatios: z.array(AspectRatioSchema).max(9).optional(),
 };
 
 const FieldTargetSchema = z
