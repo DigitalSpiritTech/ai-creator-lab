@@ -88,7 +88,7 @@ describe("Video Studio system prompt", () => {
     assert.doesNotMatch(CREATIVE_DIRECTOR_PROMPT, /Video Studio|Shorts|derive_short/, "the Ad's prompt says nothing about Videos");
   });
 
-  test("carries long-form structure, the chapter-at-a-time workflow, and the three Shorts paths", () => {
+  test("carries long-form structure, the outline then one whole save (chapters only on request), and the three Shorts paths", () => {
     for (const phrase of [
       "Video Studio",
       "1920 x 1080",
@@ -100,8 +100,13 @@ describe("Video Studio system prompt", () => {
       "carries a section",
       "at least three chapters and each lasts at least 10 seconds",
       "First show the outline",
-      "a chapter at a time",
-      "save_script with every beat written so far",
+      "wait for the user's OK",
+      "write the whole script and save it with one save_script call in the same reply",
+      "only when the user asks for it or the script runs past about 30 beats",
+      "each later chapter with mode append",
+      "never resending earlier ones",
+      "mode replace_from",
+      "the smallest mode that does it",
       "Suggest 3 to 6 strong, self-contained beats",
       "reframe: free",
       "324 x 576",
@@ -142,6 +147,10 @@ describe("Video Studio tool descriptions", () => {
       assert.ok(description.length < 1000, name);
     }
     assert.match(CONTENT_TYPE_TOOL_DESCRIPTIONS.video.save_script, /at most 64 beats and 600 s/);
+    for (const description of [CONTENT_TYPE_TOOL_DESCRIPTIONS.video.save_script, AGENT_TOOL_DESCRIPTIONS.save_script]) {
+      for (const mode of [/mode replace \(.*default\)/, /append \(.*scriptId.*baseVersion\) adds beats after the existing ones/, /replace_from \(.*fromBeat n\) replaces beat n onward/]) assert.match(description, mode);
+    }
+    assert.match(CONTENT_TYPE_TOOL_DESCRIPTIONS.video.save_script, /Never resend saved beats/);
     const ad = new Map(agentTools("ad").map((tool) => [tool.name, tool.description]));
     for (const name of ["save_script", "plan_shots", "assemble_ad", "compose_still"]) assert.equal(ad.get(name), AGENT_TOOL_DESCRIPTIONS[name], name);
     for (const name of ["derive_short", "set_reframe"]) {
@@ -176,7 +185,9 @@ describe("Video Studio stage guidance", () => {
     assert.equal(scriptStage.id, "script");
     assert.match(scriptStage.guidance, /A Video does not need one/, "the product is optional");
     assert.match(scriptStage.guidance, /Draft the outline first/);
-    assert.match(scriptStage.guidance, /a chapter at a time and save_script with every beat so far/);
+    assert.match(scriptStage.guidance, /wait for the user's OK/);
+    assert.match(scriptStage.guidance, /write the whole script and save it with one save_script call in the same reply/);
+    assert.match(scriptStage.guidance, /a chapter at a time \(mode replace, then mode append\) only when the user asks/);
     assert.match(renderSnapshot(script), /^Brief: about how to pack a carry-on for a week; audience frequent travelers/m);
 
     const saved = (await call(tools, "save_script", { projectId: project.id, title: "Carry-on for a week", beats: BEATS })) as { script: { id: string } };
@@ -184,7 +195,8 @@ describe("Video Studio stage guidance", () => {
     assert.equal(planned.id, "shots");
     assert.match(planned.guidance, /The script has 6 beats, 32 s of 600 s, and 0 chapters\./);
     assert.match(planned.guidance, new RegExp(`plan_shots with projectId ${project.id} and scriptId ${saved.script.id}`));
-    assert.match(planned.guidance, /If the outline has chapters still to write/);
+    assert.match(planned.guidance, new RegExp(`If the outline has chapters still to write, .*save_script mode append, scriptId ${saved.script.id}, baseVersion 1\\.`));
+    assert.match(planned.guidance, /mode replace_from with fromBeat n/);
 
     await call(tools, "plan_shots", { projectId: project.id, scriptId: saved.script.id });
     const stills = asVideo(loadSnapshot(store, project.id)!);
