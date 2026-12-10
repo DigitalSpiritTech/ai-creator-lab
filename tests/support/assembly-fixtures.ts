@@ -8,18 +8,19 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import sharp from "sharp";
-import { type Asset, AssetSchema } from "@/lib/domain/asset";
-import { type ContentPiece, addCandidates, approveCandidate, planShots } from "@/lib/domain/content";
-import { type BeatInput, createScript } from "@/lib/domain/script";
-import { probeVideo } from "@/server/executors/media";
+import { type Asset, AssetSchema } from "@creator-lab/core/domain/asset";
+import { type ContentPiece, addCandidates, approveCandidate, planShots } from "@creator-lab/core/domain/content";
+import { type BeatInput, createScript } from "@creator-lab/core/domain/script";
+import { ffmpegPath, probeVideo } from "@creator-lab/executors/media";
 import { resolveMediaPath, sha256 } from "@/server/media/paths";
 import type { Store } from "@/server/store";
 import { ridgelineBeats } from "./domain-fixtures";
 
 const execute = promisify(execFile);
 
+/** The same ffmpeg the app uses: FFMPEG_PATH, else the bundled build, else Homebrew's ffmpeg-full, else PATH. */
 export function ffmpeg(): string {
-  return process.env.FFMPEG_PATH?.trim() || "ffmpeg";
+  return ffmpegPath();
 }
 
 export interface ClipSpec {
@@ -41,10 +42,15 @@ export async function importClip(store: Store, projectId: string, spec: ClipSpec
   const id = randomUUID();
   const relativePath = `media/${id}.mp4`;
   const path = resolveMediaPath(store.dataDir, relativePath);
+  // "split:<left>:<right>" is two colors side by side, to see where a crop landed.
+  const [left, right] = spec.color.startsWith("split:") ? spec.color.split(":").slice(1) : [];
+  const half = `s=${spec.width / 2}x${spec.height}:r=${spec.rate}:d=${spec.seconds}`;
   const video =
     spec.color === "testsrc"
       ? `testsrc=size=${spec.width}x${spec.height}:rate=${spec.rate}:duration=${spec.seconds}`
-      : `color=c=${spec.color}:s=${spec.width}x${spec.height}:r=${spec.rate}:d=${spec.seconds}`;
+      : left
+        ? `color=c=${left}:${half}[l];color=c=${right}:${half}[r];[l][r]hstack[out0]`
+        : `color=c=${spec.color}:s=${spec.width}x${spec.height}:r=${spec.rate}:d=${spec.seconds}`;
   const audio = spec.audio
     ? ["-f", "lavfi", "-i", `sine=frequency=440:sample_rate=44100:duration=${spec.seconds}`, "-c:a", "aac", "-b:a", "96k"]
     : ["-an"];

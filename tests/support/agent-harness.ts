@@ -4,11 +4,11 @@
  * @packageDocumentation
  */
 import { randomUUID } from "node:crypto";
-import type { GenerationProposal } from "@/lib/domain/job";
-import type { Project } from "@/lib/domain/project";
+import type { GenerationProposal } from "@creator-lab/core/domain/job";
+import type { Project } from "@creator-lab/core/domain/project";
 import { type AgentEvent, type LlmModel, STATE_OPEN, type StreamParams, runAgentTurn } from "@/server/agent";
-import { MOCK_RECIPES } from "@/server/catalog/defaults";
-import { createExecutors } from "@/server/executors";
+import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
+import { createExecutors } from "@creator-lab/executors";
 import type { Store } from "@/server/store";
 import { type ToolContext, callTool } from "@/server/tools";
 import { clock, seedProject, tempStore } from "./domain-fixtures";
@@ -21,14 +21,15 @@ export interface Harness {
   cleanup: () => void;
 }
 
-export function agentHarness(): Harness {
+/** With `mockVideo: "mp4"` the mock makes real clips (needed to chain long beats, crop, and upscale). */
+export function agentHarness(options: { mockVideo?: "storyboard" | "mp4" } = {}): Harness {
   const { store, cleanup } = tempStore();
   const now = clock();
   const tools: ToolContext = {
     store,
     now,
     newId: randomUUID,
-    generation: { executors: createExecutors({ jobs: store.jobs, mediaRoot: store.dataDir }), recipes: async () => MOCK_RECIPES },
+    generation: { executors: createExecutors({ jobs: store.jobs, mediaRoot: store.dataDir, ...(options.mockVideo ? { mockVideo: options.mockVideo } : {}) }), recipes: async () => MOCK_RECIPES },
   };
   return { store, now, tools, project: seedProject(store, now), cleanup };
 }
@@ -99,13 +100,6 @@ export function latestState(params: Pick<StreamParams, "messages">): string {
     }
   }
   throw new Error("No project state block in the conversation.");
-}
-
-/** The exact prompt the stage guidance handed the model ("...and exactly this prompt:\n<prompt>"). */
-export function guidedPrompt(params: Pick<StreamParams, "messages">): string {
-  const match = latestState(params).match(/exactly this prompt:\n(.+)/);
-  if (!match) throw new Error("The stage guidance has no prompt.");
-  return match[1];
 }
 
 /** Candidate ids the stage guidance says are waiting for the user. */

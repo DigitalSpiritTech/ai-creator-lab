@@ -9,27 +9,31 @@ AI Creator Lab is an open-source studio for creators who make short vertical con
 ## Vocabulary
 
 - Workspace: everything on this install. Single user for now.
-- App: a guided way of working. The first App is UGC Creator. A Microdrama App comes later.
+- App: a guided way of working. The first App is UGC Creator; the second is Social Post; the third is Video Studio. A Microdrama App comes later.
 - Project: one effort created from an App, for example "Bottle launch, October". A project holds its own assets, scripts, and content pieces, and links to Library items.
 - Library: named, approved things you reuse across projects. Three types for now: Character (bible plus face and body references), Product (name, link, claims, images), Set (a location with reference images). Library replaces what other tools call elements or canon.
 - Assets: every generated or uploaded file, with where it came from. Filter by type, project, recipe, or approval.
 - Archive: assets you rejected or retired. Restorable. "Delete everywhere" is a separate, confirmed action that removes the file and breaks every reference to it.
-- Content piece: the thing you are making inside a project. The first type is Ad. Post comes later.
+- Quick Ad: a shorter way to make an Ad: two lines (what you sell, who it's for), one composed frame, one talking clip, and the export, with three approvals. Same Ad, shots, and export as the full flow.
+- Gallery: finished examples with their brief, recipes, Library items, cost from the credit balance, outputs, and flaws; any one can start a new project. Drafts are "not yet generated".
+- Content piece: the thing you are making inside a project. Four types for now: Ad (made in UGC Creator), Video and Short (made in Video Studio), and Social post (made in Social Post: stills in 1:1, 4:5, 9:16, and 16:9 plus the caption, hashtags, and call to action, no video). Each content type is a plugin. A Video is horizontal (16:9, 1920 x 1080), up to 64 beats and 600 seconds; a Short is vertical (9:16, 1080 x 1920), up to 12 beats and 60 seconds, cut from a Video in the same project.
 - Reference sheet: a single landscape image, made per project from a Library character's face and body references, showing a dominant portrait plus full-body front and back views in that project's wardrobe on a neutral grey background. Once approved it is the one character reference every still in the project uses, and the reference that video models with a reference mode will read later.
 - Script: the plan for a content piece, saved and versioned as an asset. Beats are talking, b-roll, or text card.
 - Shot: one beat's production: candidate stills, an approved still, candidate clips, an approved clip.
 - Recipe: a concrete way to fulfill a capability, either a hosted model or a workflow with a slot map.
-- Capability: what a step needs: text to image, image edit with references, image to video, first and last frame to video, and more later.
+- Capability: what a step needs: text to image, image edit with references, image to video, first and last frame to video, video upscale, and more later. A recipe also declares which aspect ratios it can make (16:9, 9:16, 1:1, and so on) and which of them a real run has verified.
+- Chapter: a run of beats under one section title in a Video's script. The export lists chapters as YouTube chapter lines when there are at least three, each at least 10 seconds long.
+- Short path: how a picked beat of a Video becomes part of a Short: reframe (crop the Video's clip to 9:16 at export), upscale (crop it, then enlarge it with a video upscaler), or regenerate (a new vertical still and clip).
 
 ## Navigation
 
-Left rail: Projects, Assets, Library, Archive, Settings. Inside a project: Chat (left), Workspace (right) with tabs for Script, Shots, Assets, and Export.
+Left rail: Projects, Gallery, Assets, Library, Archive, Settings. Inside a project: Chat (left), Workspace (right) with the content type's tabs: for an Ad, Documents, Script, Shots, Assets, Export, and Quick Ad; for a Video, Documents, Script, Shots, Assets, Export, and Shorts; for a Social post, Post, Stills, and Export. Projects offers New project per App and Quick Ad.
 
-Settings: Comfy API key, Anthropic API key, generation allowance in USD, default recipe per capability, data directory, theme.
+Settings: Comfy API key, Anthropic API key, monthly budget in USD with a reset day (add to this month when a step needs more; the operator ceiling `GENERATION_ALLOWANCE_USD` is shown read-only), default recipe per capability, data directory, theme.
 
 ## The UGC Creator flow as the user experiences it
 
-1. Connect. Paste a Comfy API key and an Anthropic key. The app checks both and shows the Comfy plan and credit balance. Set an allowance.
+1. Connect. Paste a Comfy API key and an Anthropic key. The app checks both and shows the Comfy plan and credit balance. Set a monthly budget.
 2. New project from UGC Creator. Name it. The chat opens.
 3. Brief. The assistant asks what you are selling, who buys it, where it will run, and the tone. It saves a brief card you can edit.
 4. Character. The assistant builds a character bible with you: name, age range, look, wardrobe defaults, voice, backstory, boundaries. If you already have a Character in the Library, you pick it and skip ahead.
@@ -44,6 +48,21 @@ Settings: Comfy API key, Anthropic API key, generation allowance in USD, default
 13. Next piece. Start another ad in the same project, or a new project with the same character and a fresh sheet if the wardrobe changes.
 
 Any step can be done manually without the chat: pick a recipe, write a prompt, generate, approve.
+
+## The Video Studio flow as the user experiences it
+
+Steps 1 to 8 are the UGC Creator flow's, with a Video Studio project in place of a UGC Creator one; the product step is optional. The differences start at the script. Example: Avery Lane explains how to pack a carry-on for a week.
+
+1. Script. The assistant drafts an outline first and waits for the person's OK, then writes the whole script and saves it at once. It goes chapter by chapter only when asked, or when the script runs past about 30 beats, saving each later chapter after the earlier ones without resending them. If a reply is cut off at the assistant's output limit, the chat says so instead of going quiet. A Video has a hook in the first 5 to 10 seconds, an intro, chapters, and an outro with a call to action. A beat that opens a chapter carries a section title ("Why one bag", "The fold", "Packing order"). Beat types stay talking, b-roll, or text card, with intro, point, and outro added to the purposes. Beats are about 5 to 15 seconds; the total is at most 64 beats and 600 seconds, and the Script tab shows it against the limits ("Video: 39 s of 600 s · 7 of 64 beats") and will not save past them.
+2. Shots, stills, and clips. One beat's production is the same as an Ad's, at 16:9. With more than eight beats the Shots tab groups them by chapter, with the first group open and Expand all and Collapse all buttons. Voice-overs read b-roll lines in the creator's cloned voice, as in an Ad.
+3. Assemble. The app joins the approved clips in cut order into a 1920 x 1080 MP4 with the captions burned in. Up to eight beats go through one ffmpeg run; a longer Video is rendered in groups of eight and the groups are joined without re-encoding. The export keeps its chapters as lines to paste into the video description (the Export tab shows the format, plays the Video in a 16:9 frame, and lists the chapters, such as `0:00 Intro`, with a Copy chapters button). A Video longer than 60 seconds or 8 beats is not exported as a recording with cutaways yet.
+4. Shorts. On the Shorts tab, pick the Video and tick the beats to cut (each shows its approved still and its length; the running total stays at 60 seconds or less), put them in order, and choose a path for each. Creating the Short generates nothing.
+   - Reframe: the Video's approved clip is cropped to 9:16 at export, centered on the subject found in the approved still, with a focus slider to move it. Free. Needs an approved clip. Softer than the original, because the crop is small; the Shorts tab shows the source clip's resolution and the stretch factor, and warns above 1.5 times. Before creation the crop box is previewed centered; Create Short finds the subject and places it, and the focus slider appears after creation. An upscale beat offers "Use the crop as is", a regenerate beat "Compose vertical still" and "Make clip".
+   - Upscale: the clip is cropped to 9:16 locally, then enlarged to 1080 x 1920 by a video upscaler. Credits, through a proposal card like any generation. Keeps the performance. The one runnable upscaler (Pruna P-Video Upscale on Comfy Router, whenever a Comfy key is set) is proposed with "Upscale this crop"; otherwise, or whenever you prefer, the crop waits in the clip slot and can be approved as it is.
+   - Regenerate: a new vertical still is composed from the Video's approved still (the same person, product, and place, recomposed for 9:16), then a new clip is made from it. Credits. The best framing, a new rendering of the moment.
+5. Finish the Short. Beats on the reframe path are done as soon as they are created. Upscale and regenerate beats need their still or clip approved like any shot. Export 1080 x 1920 from the Export tab with the Short selected. The Short's beats are renumbered from 1 in the order you picked them, with its own script, and a voice-over approved on the Video's beat comes along.
+
+A Short records the version of the Video's script it was cut from. A reframed beat holds the same assets as the Video's beat (nothing is copied), so an asset a Short plays cannot be archived while it is in use.
 
 ## Example persona and product for docs, tests, and the demo
 
@@ -63,4 +82,4 @@ Heading: "Need help running this?" Body: AI Creator Lab is maintained by Ted Dar
 
 ## Demo outline (two minutes)
 
-0:00 the problem and the promise in one sentence; 0:10 settings with keys and allowance; 0:20 brief and bible in chat; 0:40 face lock with four candidates, pick and name; 0:50 the reference sheet; 0:58 product card; 1:05 script with beats; 1:20 approved frames; 1:35 LTX clips playing with audio; 1:50 assembled ad playing; 1:58 repo link.
+0:00 the problem and the promise in one sentence; 0:10 settings with keys and monthly budget; 0:20 brief and bible in chat; 0:40 face lock with four candidates, pick and name; 0:50 the reference sheet; 0:58 product card; 1:05 script with beats; 1:20 approved frames; 1:35 LTX clips playing with audio; 1:50 assembled ad playing; 1:58 repo link.

@@ -13,7 +13,7 @@ Run them in that order. Runs 1 and 3 prove the pipeline; runs 2 and 4 only chang
 
 ## Before the first run
 
-Run the app natively on the machine whose browser you will use. Node 22.13 or newer, ffmpeg and ffprobe on PATH (`brew install ffmpeg` on macOS), a Comfy API key with a Cloud plan for the open-weights workflows (Router models need only credits), and an Anthropic key for the assistant.
+Run the app natively on the machine whose browser you will use. Node 22.13 or newer (ffmpeg and ffprobe come with `npm ci`; `FFMPEG_PATH` and `FFPROBE_PATH` override them), a Comfy API key with a Cloud plan for the open-weights workflows (Router models need only credits), and an Anthropic key for the assistant.
 
 ```
 npm ci
@@ -25,10 +25,10 @@ Open http://localhost:3000. `npm run dev` works too and reloads on edits, but th
 
 Then, in this order:
 
-1. `.env.local`: set `GENERATION_ALLOWANCE_USD` to the most you are willing to spend across every project (25 is enough for all four runs with room to redo steps). The app never raises this itself. Restart after changing it.
+1. `.env.local`: set `GENERATION_ALLOWANCE_USD` to the most you are willing to spend in a calendar month (UTC) across every project; it is the operator ceiling, read-only in Settings (25 is enough for all four runs with room to redo steps). The app never raises this itself. Restart after changing it.
 2. Settings, keys: the Comfy and Anthropic keys from `.env.local` show as set. If you keep keys only in Settings instead, paste them and click Save keys; they go to a 0600 file inside the data folder.
 3. Settings, Comfy connection: run the check. It should name the account and show the credit balance. If it reports no API access, the Cloud plan is missing and only Router recipes will run.
-4. Settings, Generation allowance: set your allowance (this is the second cap; the lower of the two is what is in force). Spent and Reserved should both read zero on a fresh data folder.
+4. Settings, Monthly budget: set your monthly budget and the day it resets (the ceiling above caps it, extensions included). Spent and Reserved should both read zero on a fresh data folder. If a proposal would go over what is left, a dialog shows spent, remaining and the cost, and "Add to this month" raises the current period only.
 5. Settings, Default recipe per capability: leave every field on the starter default for run 1. The starter defaults are the open-weights set: Z-Image Turbo for text to image, Qwen Image Edit 2511 for compositions, LTX 2.5 for image to video and for first and last frame.
 6. Leave Auto-approve off. You want to see every proposal card and its estimate.
 
@@ -49,7 +49,7 @@ Expected cost about 65 to 80 credits (voice-overs are about 4 each). Expected wa
 7. Script: the assistant writes a three-beat script, talking, b-roll, talking, each beat with a line, a visual sentence, a setting and a length in seconds sized to the line (about 2.5 words per second; 1 to 15 s). The b-roll beat's line is a voice-over: the creator keeps talking over the footage, and the Script tab's line column says so. Open the Script tab, edit one line in place, set one beat to 3 s and another to 8 s, and save; the Versions list shows the new version. A line over three words per second is refused with the seconds it needs. Changing a talking beat's line or any length withdraws that beat's clip; changing a b-roll line withdraws only its voice-over.
 8. Stills: the assistant proposes one still per beat (Qwen Image Edit with the sheet and the product as references; b-roll beats get no face). Approve one per beat on the Shots tab. To change one, use Refine with an instruction (it proposes a new still from the approved one) or Regenerate from here when an earlier choice should change everything after it.
 9. Clips: the assistant proposes one LTX 2.5 clip per beat from its approved still at the beat's length, about 10 credits per 5 s (the reservation scales with length). Talking beats carry the spoken line and LTX generates the speech; b-roll beats get ambient sound. Approve one per beat. If a clip comes back solid black, the app rejects it and retries once with a new seed on its own; if the retry is black too, ask for another take a minute later.
-10. Voice-over: once beat 1's talking clip is approved, the b-roll beat on the Shots tab shows "Needs a voice-over" and a highlighted Voice-over button (the assistant proposes the same step with generate_voice_over). The card names Chatterbox Turbo voice clone, the line, and about 4 credits; the first run also lifts the voice sample from the approved talking clip (Assets tab, the character's Voice slot shows it with its words). Approve and generate; the take appears as an audio card under the beat with a player and its length. Play it against the talking clip, then Approve. Another take is one click; "use Qwen3-TTS" in chat picks the other recipe (about 2 credits), and a recording of your own voice uploaded to the Voice slot replaces the lifted sample for every later take. Optional, once a voice sample exists: a talking beat shows a Voice take button too; approve its take and Make clip becomes Lip-sync clip, which makes the clip from the still and the take with Wan 2.2 S2V (about 12 credits, 4.8 s at most) so every beat shares one voice.
+10. Voice-over: once beat 1's talking clip is approved, the b-roll beat on the Shots tab shows "Needs a voice-over" and a highlighted Voice-over button (the assistant proposes the same step with generate_voice_over). The card names Chatterbox Turbo voice clone, the line, and about 4 credits; the first run also lifts the voice sample from the approved talking clip (Assets tab, the character's Voice slot shows it with its words). Approve and generate; the recording appears as an audio card under the beat with a player and its length. Play it against the talking clip, then Approve. Another recording is one click; "use Qwen3-TTS" in chat picks the other recipe (about 2 credits), and a recording of your own voice uploaded to the Voice slot replaces the lifted sample for every later recording. Optional, once a voice sample exists: a talking beat shows a Voice recording button too; approve its recording and Make clip becomes Lip-sync clip, which makes the clip from the still and the voice recording with Wan 2.2 S2V (about 12 credits, 4.8 s at most) so every beat shares one voice.
 11. Export tab: the beats are in script order (move one and move it back), captions on, Export 1080 x 1920. Download the MP4 and check it: 1080 x 1920, 24 fps, about 15 s for three five-second beats, audible speech on the talking beats, the voice-over over the b-roll beat at about the same level as the talking clips with the clip's own sound ducked under it, captions burned in, the same person in every beat, no lettering on the product.
 
 Also check after this run: Library lists the character, the product and the set, each marked as usable in other projects; Settings shows Spent moved by the sum of the cards' reserved amounts; the Comfy balance moved by less (Cloud runs settle at the ceiling in the ledger; the balance lags a run by up to a minute). The assistant's work between its messages folds into one line per turn ("3 steps · Read the project · Saved the brief · Proposed a still for beat 6"); while a step runs the line names it, a failed step turns the line red with the reason inside, and opening the line shows each step with its recipe and cost and, one level deeper, the raw input and output.
@@ -91,6 +91,89 @@ Set the premium defaults from run 2 and repeat run 3. Expected cost about 450 to
 - A still showing camera app chrome, a second bottle, lettering on the product, or a different person: these are prompt-rule failures. Archive it, Refine with a one-line instruction, and note what the prompt said (it is on the card).
 - Anything in the UI that needs a page reload to update: the workspace polls every two seconds while jobs run and should never need one.
 
+## Network access (app password, no credits)
+
+`npm run test:acceptance` already starts `HOST=0.0.0.0 npm start` on a fresh data folder and checks the API and the setup code over HTTP. This is the part only a browser shows.
+
+1. `npm run build`, then `HOST=0.0.0.0 STUDIO_DATA_DIR=/tmp/studio-net STUDIO_ALLOWED_HOSTS=<this machine's LAN address> npm start`. The log prints `[auth] ... setup code ...`.
+2. On another device on the same network, open `http://<LAN address>:3000`. You land on "Choose a password for this studio". A wrong code is refused; the logged code with a 12-character password signs you in and opens Projects.
+3. The rail shows Sign out. Open `http://<LAN address>:3000/api/projects` in a private window: `{"error":"Sign in to use this studio.","signIn":"/login"}` with status 401.
+4. Sign out, then sign in with the password. Restart the server: you stay signed in, and no new setup code is printed.
+5. `http://localhost:3000` on the server itself asks for the password too. With `HOST` unset (plain `npm start`), no password is asked and `/login` goes straight to Projects.
+
 ## Resetting
 
-Everything lives in the data folder (`STUDIO_DATA_DIR`, default `.data`): the database, media, exports and the keys file. To start over, stop the server and move that folder aside; the next start creates a fresh one. To keep the projects and clear only the credits ledger, raise the allowance instead; the ledger is per workspace and never resets on its own.
+Everything lives in the data folder (`STUDIO_DATA_DIR`, default `.data`): the database, media, exports and the keys file. To start over, stop the server and move that folder aside; the next start creates a fresh one. To keep the projects and get room to spend, add to this month or raise the monthly budget in Settings; spend resets on the budget reset day, and the operator ceiling counts per calendar month.
+
+## Backends (a self-hosted ComfyUI, no credits)
+
+The automated tests cover the probe and placement with a recorded object_info and fake clients. This check needs a real ComfyUI, ideally one without the LTX nodes.
+
+1. Start your ComfyUI and the Comfy API proxy (`http://127.0.0.1:8189` by default).
+2. Settings, Backends: choose Self-hosted ComfyUI, give it a name, enter the address, and click Add and check. The line under it should give the node class count and how many recipes can run there.
+3. In the table, the LTX rows should read Unavailable on that backend with the missing LTX node names. Comfy Cloud should read Verified.
+4. Click Make default on it, then propose a clip. The card should say "Runs on Comfy Cloud because <name> cannot run it (missing nodes ...)". Propose a Z-Image face. The card should name your backend and show the run as free.
+5. Approve the Z-Image proposal (it costs no credits on your own ComfyUI). When it finishes, the Z-Image row should read Verified with today's date on that backend. Record the run in docs/VERIFICATION.md.
+6. Make Comfy Cloud the default again, or remove the backend.
+
+## A social post (a few credits, or none with the mock recipes)
+
+The acceptance smoke makes a social post with the mock executor; this check is the part only a browser shows. Start the app with `MOCK_RECIPES=1` to try it without credits.
+
+1. Projects: create a project from Social Post. The workspace shows Post, Stills, and Export, and nothing from the Ad.
+2. Post tab: save the brief, then the copy with a caption, two hashtags, a call to action, and a visual line. Save it again with a change; Copy history lists two versions, and Restore on the first brings it back as a third.
+3. Stills tab: press Propose stills on 4:5. A proposal card appears in the chat with the recipe, prompt, references (the linked product photo or character, if any), and the cost. Nothing runs until you approve it there.
+4. When the candidates arrive, approve one. The others go to the Archive, and archiving the approved one is refused.
+5. Export tab: the 4:5 still downloads, Copy text copies the caption, call to action, and hashtags, and the other three ratios are named as missing.
+6. In the chat, ask the assistant for a square version. It should propose 1:1 with `social_post_propose_still`, never offer a script or a clip. Record any real run in docs/VERIFICATION.md.
+
+## A long recording (no credits with the mock recipes, a few dollars on real models)
+
+The acceptance smoke makes a 10 s chained recording on the mock; this check is what only a browser and your ears show. Start the app with `MOCK_RECIPES=1 MOCK_VIDEO=mp4` to try it without credits (the mock then makes real short clips).
+
+1. In a project with an approved still on a talking beat, ask the assistant for a 20 second clip of that beat (or press Make clip after setting the beat's length and approving a voice recording longer than it).
+2. The proposal card says "Chained recording: 4 segments of ...", lists each segment's prompt under its own heading, and prices the whole recording; a voice recording shorter than the clip is mentioned with the seconds left without a voice. Approve it.
+3. While a segment runs, its job shows on the beat as a running tile; for a moment between segments (the handover frame) and while the segments are stitched, no tile shows (the card has no segment counter yet). Ask the assistant where it stands: the project state lists the chained recording as segment X of N. When it finishes, one clip lands on the beat and the segments are in the Archive.
+4. Play the clip: the picture should not jump, freeze, or go black at the seams (about every five seconds), and the voice should run straight through. If the seam check found something, it leads the clip's prompt on the Assets page and the assistant sees it in the project state.
+5. Stop the server while a segment runs, start it again: the recording carries on from that segment and nothing is generated twice.
+6. Try to delete the approved still everywhere while it runs: it is refused, and the asset's usage names the chained recording.
+7. On real models (H3, LTX, Kling), record each run in docs/VERIFICATION.md with the credits before and after, the segment count, and what the seams looked and sounded like.
+
+## Recording with cutaways (no credits with the mock recipes)
+
+The acceptance smoke and `tests/assembly-cutaways.test.ts` cover the render; this check is the part only a browser shows. Start the app with `MOCK_RECIPES=1`: transcription has no runnable real recipe yet (both Whisper recipes are planned), so the mock is the only way through today.
+
+1. In an Ad with approved stills (and approved clips on the b-roll beats), open the Export tab and pick Build: Recording with cutaways.
+2. Make the talking recording, approve the proposal in the chat, then approve the recording. Transcribe the recording the same way, then press Draft the edit decision list.
+3. Documents tab: open "Edit list". Move one b-roll window two seconds later and save; Versions shows version 2.
+4. Export tab: Export 1080 x 1920. The b-roll appears at the new time, the creator's sound plays through unchanged, and the captions appear as each line starts. No job tile appears: nothing is generated.
+5. Script tab: change one beat's on-screen text and save. The edit list's caption for it follows; export again and the new text is burned in. Change a spoken line instead: the edit list says the script changed, and Export asks for a new draft.
+6. With a script longer than the model makes in one run (more than about five seconds on LTX), the talking recording is proposed as a chained recording, like any long clip; its seams are hidden under the b-roll windows when they fall there.
+7. A real transcription run (Whisper on Router or on Cloud, once one is written and verified) gets a row in docs/VERIFICATION.md.
+
+## A Video and a Short (no credits with the mock recipes)
+
+The acceptance smoke (`npm run test:acceptance`, no credits) now has a Video Studio step. On the mock executor it saves a 10-beat script in three chapters in a Video Studio project, plans a 16:9 Video, approves a still and clip for every beat, and exports it. It checks with ffprobe that the file is 1920 x 1080 at 24 fps and about 50 s, that the ten beats rendered in two groups, and that the export holds three YouTube chapters (0:00, 0:15, 0:30). It then derives a Short with a reframe pick, an upscale pick (through the mock upscaler), and a regenerate pick, finishes them through the mock, and checks the Short exports at 1080 x 1920 with its reframed beat cropped. Both exports are read again after a restart and after relocating the data directory, and come back unchanged.
+
+The offline tests behind it, all on the mock with no credits:
+
+- `tests/domain-video.test.ts`: content pieces by type (an Ad keeps 8 beats, a Video holds 64 and 600 s, a Short 12 and 60 s), sections and YouTube chapters, `deriveShort` for each path, the reframe focus, and the archive and delete rules for an asset a Short plays.
+- `tests/tools-shorts.test.ts`: `plan_shots` and `save_script` by content type, 16:9 proposals, `derive_short` (reframe, upscale, regenerate, the case with no upscaler, and an upscale proposed again from the crop), `set_reframe`, and recipe choice by aspect ratio.
+- `tests/tools-script-modes.test.ts`: `save_script`'s partial saves (`append` and `replace_from`): the Ad's 8 beats and the Video's 64 beats and 600 s on the merged result, a dropped tail, the stale version conflict, refused combinations, a Short refusing both modes, and approvals withdrawn only where `diffScripts` says.
+- `tests/assembly-format.test.ts`: every 9:16 plan is byte for byte the one recorded before formats, 16:9 plans and captions, the reframe crop and its clamp, grouped renders and the render timeout, and real renders of a nine-beat Video and a Short.
+- `tests/catalog-aspect.test.ts` and `tests/catalog-upscale.test.ts`: each starter recipe's declared and verified ratios, the runnable Pruna upscaler, and the planned ones.
+- `tests/executor-router-queued.test.ts`: the Router executor's video input and queued route, on recorded schemas and fake clients: the Pruna request body, the Comfy storage upload, queue once under the job id's key, polling and collection, restart mid-poll with nothing queued twice, an uncertain submission resent under the same key, busy and rate-limited waits, expired, refused, and canceled requests, the retrieval check (length, sound, 9:16), and an unquoted upscale reserving and settling at its ceiling.
+- `tests/prompts-format.test.ts`: still and clip prompts for 16:9 and the 16:9 to 9:16 recompose, with the 9:16 snapshots unchanged.
+- `tests/agent-video.test.ts` and `tests/agent-evals-video.test.ts`: the Video assistant's guidance and tool descriptions, and a scripted run from a brief to a three-chapter script, planned shots, and a Short with reframe, upscale, and regenerate picks.
+
+What only a browser and your eyes show, with `MOCK_RECIPES=1 MOCK_VIDEO=mp4` (the mock then makes real short clips). The Shorts tab and the chapters list were built in parallel with this page, and the steps below follow what they show.
+
+1. Projects: create a project from Video Studio. The workspace shows Documents, Script, Shots, Assets, Export, and Shorts. Save a brief and ask the assistant for a script in three chapters.
+2. Script tab: each beat has a section field, and the footer shows "Video: 39 s of 600 s · 7 of 64 beats" style totals; Save is disabled past a limit. With more than eight beats, the Shots tab groups the beats by chapter (only the first group open, with Expand all and Collapse all) and 16:9 tiles do not break the layout.
+3. Make and approve a still and a clip for every beat, then Export 1920 x 1080 on the Export tab, which shows a format badge. It plays in a 16:9 frame and lists the chapters (lines like `0:00 Intro`) with a Copy chapters button (three or more chapters of at least 10 s each; fewer gives none).
+4. Shorts tab: pick the Video, tick a few beats (the total stays at or under 60 s), choose reframe for one, upscale for another, and regenerate for a third, and press Create Short. Before creating, the crop box is centered on the still and a stretch warning shows above 1.5x. After Create Short, the focus slider appears on each reframed beat (the box is at the subject found by `derive_short`); move it and confirm the crop follows. Nothing is generated yet.
+5. The upscale beat has a crop waiting; press Use the crop as is (or, with a Comfy key set, press Upscale this crop and read the proposal card; it settles at its ceiling). The regenerate beat starts empty: press Compose vertical still, then approve it, then Make clip and approve it. Compose its still (a vertical recomposition of the Video's still), approve it, then make and approve its clip.
+6. Export the Short from the Export tab: 1080 x 1920, with the reframed beat cropped where you set the focus. Try to archive the Video's clip for the reframed beat: it is refused while the Short plays it.
+7. Upscale verification (paid; B29 passed on December 10, 2026): `SOURCE=clip-16x9.mp4 npm run spike:upscale` crops, probes, prices, and checks the request body offline with no key and nothing sent; `PAID=1` adds exactly one paid run (needs `COMFY_API_KEY` and a nonzero `GENERATION_ALLOWANCE_USD`, capped by `UPSCALE_CAP_USD`, default 1). Log the printed row in docs/VERIFICATION.md.
+8. The chat's empty state: its example line follows the project's content type (the Ad's, Video's, or Social Post's).
+9. On real models, record each run in docs/VERIFICATION.md with the credits before and after. `npm run spike:f14` makes the three B29 runs one step at a time (a 16:9 still, a 16:9 LTX clip from it, and a 9:16 recompose of that still; `DRY_RUN=1` checks them offline). All three passed on December 10, 2026. A 16:9 still with three references is the next one that matters.

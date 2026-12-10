@@ -37,9 +37,19 @@ const ROSTER = [
   "create_set",
   "set_cut_order",
   "reset_shots",
+  "list_document_versions",
+  "restore_document_version",
+  "set_recipe_preference",
+  "regenerate_with",
+  "start_quick_ad",
+  "generate_take",
+  "transcribe_take",
+  "save_edl",
+  "derive_short",
+  "set_reframe",
 ];
 
-const workflowsDir = fileURLToPath(new URL("../workflows", import.meta.url));
+const workflowsDir = fileURLToPath(new URL("../packages/recipes/workflows", import.meta.url));
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -341,7 +351,7 @@ describe("store-backed tools", () => {
     const clipProposal = await ok<{ prompt: string; capability: string; durationSeconds: number }>(tools, "generate_clip", { contentId: content.id, beatIndex: 1 });
     assert.equal(clipProposal.capability, "image_to_video");
     assert.equal(clipProposal.durationSeconds, 5);
-    assert.match(clipProposal.prompt, /The person says, "I stopped buying bottled water the day this fit my cup holder\."/);
+    assert.match(clipProposal.prompt, /says in a relaxed, natural voice, "I stopped buying bottled water the day this fit my cup holder\."/);
     const clips = await ok<{ results: { assetIds: string[] }[] }>(tools, "submit_proposal", { proposal: clipProposal, wait: true });
     const clipId = clips.results[0].assetIds[0];
     assert.equal(store.assets.getRequired(clipId).kind, "storyboard");
@@ -415,7 +425,7 @@ describe("store-backed tools", () => {
     const stills = await ok<{ results: { assetIds: string[] }[] }>(tools, "submit_proposal", { proposal: stillProposal, wait: true });
     await ok(tools, "approve", { kind: "still", contentId: content.id, beatIndex: 1, assetId: stills.results[0].assetIds[0] });
     const noTake = await callTool(tools, "generate_clip", { contentId: content.id, beatIndex: 1, mode: "speech" });
-    assert.ok(!noTake.ok && /Approve a voice take/.test(noTake.failure.message));
+    assert.ok(!noTake.ok && /Approve a voice recording/.test(noTake.failure.message));
     const talkingTake = await ok<{ capability: string; prompt: string }>(tools, "generate_voice_over", { projectId: project.id, beatIndex: 1 });
     assert.equal(talkingTake.capability, "text_to_speech");
     const takes1 = await ok<{ results: { assetIds: string[] }[] }>(tools, "submit_proposal", { proposal: talkingTake, wait: true });

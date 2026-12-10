@@ -1,0 +1,183 @@
+/**
+ * Approval and asset lifecycle tools: approve, archive or restore, delete everywhere, list.
+ * @packageDocumentation
+ */
+import { z } from "zod";
+import { AssetKindSchema, AssetSchema } from "@creator-lab/core/domain/asset";
+import { IdSchema, RecipeIdSchema, text } from "@creator-lab/core/domain/common";
+import { ContentPieceSchema, type Shot, type ShortSource, approveCandidate, approveTake } from "@creator-lab/core/domain/content";
+import { fail } from "@creator-lab/core/domain/failure";
+import { CharacterLinkSchema, approveReferenceSheet } from "@creator-lab/core/domain/library";
+import { PluginPieceSchema, SlotKeySchema, approvePieceCandidate } from "@creator-lab/core/domain/piece";
+import { productContent } from "@creator-lab/core/domain/document";
+import type { ProductItem } from "@creator-lab/core/domain/library";
+import { AssetUsageSchema } from "@creator-lab/core/domain/usage";
+import { attentionFocus } from "@/server/media/crop";
+import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@/server/media/lifecycle";
+import type { Store } from "@/server/store";
+import { recordDocument } from "@/server/tools/documents";
+import { defineTool } from "@/server/tools/registry";
+import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
+
+const ApproveInputSchema = z
+  .object({
+    kind: z
+      .enum(["still", "clip", "voice", "sheet", "slot", "take"])
+      .describe("still, clip, or voice (a voice-over recording) for a beat's shot; sheet for a project's character reference sheet; slot for a named slot of a plugin content piece (such as a 4:5 still); take for an Ad's full talking recording (recording with cutaways)."),
+    assetId: IdSchema,
+    contentId: IdSchema.optional().describe("Required for still, clip, voice, slot, and take."),
+    beatIndex: z.number().int().positive().optional().describe("Required for still, clip, and voice; beats start at 1."),
+    slot: SlotKeySchema.optional().describe("Required for slot: the piece's slot key, such as 4:5."),
+    projectId: IdSchema.optional().describe("Required for sheet."),
+    characterId: IdSchema.optional().describe("Required for sheet."),
+    archiveSiblings: z.boolean().default(true),
+  })
+  .strict()
+  .superRefine((input, context) => {
+    const needed =
+      input.kind === "sheet"
+        ? (["projectId", "characterId"] as const)
+        : input.kind === "slot"
+          ? (["contentId", "slot"] as const)
+          : input.kind === "take"
+            ? (["contentId"] as const)
+            : (["contentId", "beatIndex"] as const);
+    for (const key of needed) {
+      if (input[key] === undefined) context.addIssue({ code: "custom", message: `${key} is required for ${input.kind}.`, path: [key] });
+    }
+  });
+
+export const approve = defineTool({
+  name: "approve",
+  description:
+    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, a project's character reference sheet (needs a wardrobe), a named slot of a plugin content piece (kind slot, such as its 4:5 still), or an Ad's full talking recording (kind take, for a recording-with-cutaways export). The other candidates are archived with the reason 'not selected' unless archiveSiblings is false.",
+  input: ApproveInputSchema,
+  output: z.object({
+    content: ContentPieceSchema.nullable(),
+    link: CharacterLinkSchema.nullable(),
+    /** The plugin content piece, for kind slot. */
+    piece: PluginPieceSchema.nullable().default(null),
+    archivedAssetIds: z.array(IdSchema),
+  }),
+  run: async ({ store, now }, input) => {
+    const short = await shortSourceFor(store, input, now());
+    return store.transaction(() => {
+      const time = now();
+      if (input.kind === "sheet") {
+        const asset = requireActiveAsset(store, input.assetId, ["sheet"]);
+        const link = store.library.getLink(input.projectId!, input.characterId!);
+        if (!link || link.kind !== "character") fail("not_found", "This character is not linked to the project.");
+        const saved = store.library.updateLink(approveReferenceSheet(link, asset, time));
+        if (saved.kind !== "character") fail("storage", "The saved link is not a character link.");
+        const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, jobSiblings(store, asset), time) : [];
+        return { content: null, link: saved, archivedAssetIds };
+      }
+      if (input.kind === "slot") {
+        const asset = requireActiveAsset(store, input.assetId, ["image", "video", "audio"]);
+        const piece = store.pieces.getRequired(input.contentId!);
+        const result = approvePieceCandidate(piece, input.slot!, asset.id, time);
+        const saved = result.piece === piece ? piece : store.pieces.update(result.piece);
+        const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
+        return { content: null, link: null, piece: saved, archivedAssetIds };
+      }
+      if (input.kind === "take") {
+        const asset = requireActiveAsset(store, input.assetId, ["video"]);
+        const content = store.content.getRequired(input.contentId!);
+        const result = approveTake(content, asset.id, time);
+        const saved = result.content === content ? content : store.content.update(result.content);
+        const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
+        return { content: saved, link: null, archivedAssetIds };
+      }
+      const kinds = input.kind === "still" ? (["image"] as const) : input.kind === "voice" ? (["audio"] as const) : (["video", "storyboard"] as const);
+      const asset = requireActiveAsset(store, input.assetId, [...kinds]);
+      const content = store.content.getRequired(input.contentId!);
+      const result = approveCandidate(content, input.beatIndex!, input.kind, asset.id, time, short);
+      const saved = result.content === content ? content : store.content.update(result.content);
+      const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
+      return { content: saved, link: null, archivedAssetIds };
+    });
+  },
+});
+
+/**
+ * For a still or clip approval on a Short: its source Video, so a beat that is given the Video's
+ * clip back is reframed again, and then the focus found on the subject in its approved still (the
+ * same attention crop derive_short uses). Undefined for anything else; a refused approval is left
+ * to the transaction to report.
+ */
+async function shortSourceFor(store: Store, input: z.infer<typeof ApproveInputSchema>, time: number): Promise<ShortSource | undefined> {
+  if ((input.kind !== "still" && input.kind !== "clip") || !input.contentId || input.beatIndex === undefined) return undefined;
+  const content = store.content.get(input.contentId);
+  const video = content?.derivedFrom ? store.content.get(content.derivedFrom.contentId) : undefined;
+  if (!content || !video) return undefined;
+  const short: ShortSource = { video };
+  let after: Shot | undefined;
+  try {
+    after = approveCandidate(content, input.beatIndex, input.kind, input.assetId, time, short).content.shots.find((shot) => shot.beatIndex === input.beatIndex);
+  } catch {
+    return short;
+  }
+  const before = content.shots.find((shot) => shot.beatIndex === input.beatIndex);
+  if (before?.reframe || !after?.reframe || after.still.state !== "approved") return short;
+  const still = store.assets.get(after.still.assetId);
+  const focusX = still ? await attentionFocus(store, still) : null;
+  return focusX === null ? short : { video, focus: { focusX, source: "attention" } };
+}
+
+export const archiveAssetTool = defineTool({
+  name: "archive_asset",
+  description:
+    "Move an asset to the Archive (restorable), or restore it with restore: true. Approved references, sheets, and shots cannot be archived until they are replaced.",
+  input: z
+    .object({
+      assetId: IdSchema,
+      reason: text(200).default("Archived by user"),
+      restore: z.boolean().default(false),
+    })
+    .strict(),
+  output: AssetSchema,
+  run: ({ store, now }, input) =>
+    input.restore ? restoreStoredAsset(store, input.assetId) : archiveStoredAsset(store, input.assetId, input.reason, now()),
+});
+
+export const deleteAssetEverywhereTool = defineTool({
+  name: "delete_asset_everywhere",
+  description:
+    "Permanently delete an asset's file and remove it from every Library item, reference sheet, shot, and export that uses it; those are marked broken. Only after the user explicitly confirms. Refused when an export depends on the asset unless force is true, which also needs the user's explicit confirmation.",
+  input: z
+    .object({
+      assetId: IdSchema,
+      confirm: z.literal(true).describe("Must be true: the user confirmed this deletion."),
+      force: z.boolean().default(false),
+    })
+    .strict(),
+  output: z.object({ asset: AssetSchema, usage: z.array(AssetUsageSchema) }),
+  run: async (context, input) => {
+    const result = await deleteAssetEverywhere(context.store, input.assetId, { force: input.force, now: context.now() });
+    // A product photo removed here changes the product card, so the panel's history records it.
+    const productIds = new Set(result.usage.flatMap((use) => (use.kind === "library_image" ? [use.itemId] : [])));
+    context.store.transaction(() => {
+      for (const id of productIds) {
+        const item = context.store.library.get(id);
+        if (item?.kind === "product") recordDocument(context, "product", id, productContent(item as ProductItem));
+      }
+    });
+    return result;
+  },
+});
+
+export const listAssets = defineTool({
+  name: "list_assets",
+  description: "List assets, newest first, filtered by project, kind, state (active by default), or recipe.",
+  input: z
+    .object({
+      projectId: IdSchema.optional(),
+      kind: AssetKindSchema.optional(),
+      state: z.enum(["active", "archived", "deleted", "any"]).default("active"),
+      recipeId: RecipeIdSchema.optional(),
+      limit: z.number().int().min(1).max(500).default(100),
+    })
+    .strict(),
+  output: z.object({ assets: z.array(AssetSchema) }),
+  run: ({ store }, input) => ({ assets: store.assets.list(input) }),
+});

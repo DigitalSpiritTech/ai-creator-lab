@@ -1,0 +1,226 @@
+/**
+ * The tools the assistant is offered: the A4 roster with descriptions written for the model (what
+ * the tool does, when to call it, one short example). Names and input schemas come unchanged from
+ * the registry; internal tools such as `submit_proposal` are never offered.
+ * @packageDocumentation
+ */
+import type { Tool as AnthropicTool } from "@anthropic-ai/sdk/resources/messages";
+import { AGENT_TOOLS, agentToolsFor, toolsToJsonSchema } from "@/server/tools";
+
+const PROPOSAL_NOTE = "Returns a proposal (recipe, prompt, references, count, estimated cost); nothing is generated until the user approves it on the card.";
+
+/** Model-facing descriptions, keyed by tool name. Every roster tool has one. */
+export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
+  get_project_state: [
+    "Read the whole project: brief, linked character with this project's wardrobe and sheet, product card, scripts, the ad's shots, active assets, and running jobs.",
+    "The system prompt already carries a summary; call this when you need exact ids or details it leaves out.",
+    'Example: the user says "use the second one" and you need the candidate asset ids.',
+  ].join(" "),
+  save_brief: [
+    "Save the project brief: productSummary (what is sold), audience (who buys it), platforms (where it runs), tone. Replaces the previous brief.",
+    "Use the user's own words. Call as soon as you have all four, offering defaults for any the user skipped.",
+    'Example: "Ridgeline bottle for commuters on TikTok, warm" gives all four fields.',
+  ].join(" "),
+  save_character_bible: [
+    "Create a Library character from a bible, or revise one (pass characterId and its revision). visualCore is one dense sentence under 60 words that starts every image prompt.",
+    "With projectId the character is linked to this project; with wardrobe, that outfit is recorded for the project's reference sheet.",
+    "To reuse a Library character in this project, pass its characterId, projectId, and its bible copied exactly; never change identity fields unless the user asked.",
+    'Example: after the user confirms the bible draft, save it with projectId and the wardrobe they picked.',
+  ].join(" "),
+  propose_candidates: [
+    `Propose a generation from your own prompt, sent to the model as written (it is not rewritten when the recipe changes). ${PROPOSAL_NOTE}`,
+    "Use it only for manual or one-off generations the step tools do not cover; the face lock, body reference, sheet, product photos, stills, and clips have their own tools, which write the prompt in each model's style.",
+    'Example: the user asks for a loose square image of the bottle on a gym bench for a social post.',
+  ].join(" "),
+  select_reference: [
+    "Lock a character's face or body reference to the candidate the user picked, bump the bible version, and archive the other candidates for that slot. The face must be locked before the body. Slot voice sets the uploaded recording voice-overs are cloned from (archiveSiblings false).",
+    'Example: the user says "the second face, that\'s her", so pass slot face and that asset id.',
+  ].join(" "),
+  generate_face_candidates: [
+    `Propose the face lock for a linked character from its bible with the standard face prompt (count 4 by default). ${PROPOSAL_NOTE}`,
+    "Prefer it over propose_candidates for the face lock; the prompt and target are built for you.",
+    "Example: the bible is saved and no face is locked, so call it with the projectId and characterId.",
+  ].join(" "),
+  generate_body_reference: [
+    `Propose full-body candidates for a linked character from its locked face with the standard athleticwear prompt (count 2 by default). ${PROPOSAL_NOTE}`,
+    "Prefer it over propose_candidates for the body reference; the prompt, reference, and target are built for you.",
+    "Example: the face is locked and no body is, so call it with the projectId and characterId.",
+  ].join(" "),
+  generate_reference_sheet: [
+    `Propose this project's character reference sheet from the locked face and body in the project's wardrobe (pass wardrobe to record it first). ${PROPOSAL_NOTE}`,
+    'Example: face and body are locked and the user chose "olive utility jacket over a white tee".',
+  ].join(" "),
+  generate_product_images: [
+    `Propose product photo candidates for a linked product from its appearance line, never its name (count 2 by default; an optional setting says where it stands). ${PROPOSAL_NOTE}`,
+    "The user approves one on the product card in the workspace, which adds it to the card's images.",
+    'Example: the card has "dark green steel bottle, black cap" as appearance and no photo, so call it with the projectId and productId.',
+  ].join(" "),
+  save_product: [
+    "Create or update (pass productId) the Library product card: name, appearance, link, allowedClaims, imageAssetIds. With projectId it is linked to this project. Only claims saved here may appear in a script.",
+    "Always fill appearance (shape, color, material, cap or lid, size cues, no brand text) from what the user said, or ask them one question for it first: stills and clips describe the product by appearance only, never by name.",
+    "Save claims in the user's words; never add one they did not give.",
+    'Example: "keeps drinks cold 24 hours, fits a cup holder, dishwasher safe" becomes three allowedClaims, and "dark green steel bottle, black cap" becomes the appearance.',
+  ].join(" "),
+  save_script: [
+    "Save a 15 to 30 second script as ordered beats (talking, broll, textcard), or a new version (pass scriptId and baseVersion). Every beat carries the creator's line in spokenLine: said on camera on a talking beat, read as a voice-over on b-roll and text cards. A line holds at most 3 words per second of the beat (2.5 is a natural pace); on-screen text is at most two lines of six words.",
+    "mode replace (default) is the whole script; append (scriptId, baseVersion) adds beats after the existing ones; replace_from (scriptId, baseVersion, fromBeat n) replaces beat n onward (none drops them). title is always required; limits apply to the result.",
+    "Editing a beat's visual withdraws that beat's approved still and clip; editing a talking beat's line or any beat's length withdraws its clip; editing any line withdraws that beat's voice-over.",
+    'Example: the user approves the beat outline, so save it; when they change beat 3\'s line, save a new version.',
+  ].join(" "),
+  plan_shots: [
+    "Create the Ad for a script (one shot per beat), or with contentId bring an existing Ad up to the script's newest version, keeping approvals for unchanged beats.",
+    "Example: right after the first script is saved, or after a script revision.",
+  ].join(" "),
+  compose_still: [
+    `Propose start-frame candidates for one beat; the tool writes the prompt from the sheet (or face and body), the product photo, and the beat. ${PROPOSAL_NOTE}`,
+    "Example: the Ad exists and beat 1 has no approved still.",
+  ].join(" "),
+  refine_still: [
+    `Propose a text-guided edit of one image that is close but not right; the result lands with the original. ${PROPOSAL_NOTE}`,
+    'Example: "the bottle label is blurry" on a still the user otherwise likes.',
+  ].join(" "),
+  generate_clip: [
+    `Propose a clip for one beat from its approved still, at the beat's length; talking beats carry the spoken line for synchronized audio, b-roll is ambient sound only (its voice-over is a separate step). Mode speech lip-syncs a talking beat to its approved voice recording instead (one cloned voice across the ad, 4.8 s at most). ${PROPOSAL_NOTE}`,
+    "Example: beat 2's still was just approved.",
+  ].join(" "),
+  extract_voice_sample: [
+    "Set the character's voice sample, which every voice-over is cloned from: the audio of the first approved talking clip (or of clipAssetId). generate_voice_over does this on its own when no sample is set, so call it only when the user wants a different clip's voice. An uploaded recording is set with select_reference, slot voice.",
+    'Example: "use the voice from beat 3\'s clip instead".',
+  ].join(" "),
+  generate_voice_over: [
+    `Propose a voice recording for one beat: its line read in the creator's cloned voice. One recording by default. On b-roll and text cards the approved recording is mixed over the clip at export; on a talking beat it is the speech for a lip-synced clip (generate_clip, mode speech). ${PROPOSAL_NOTE}`,
+    "Call it once per b-roll or text card beat with a line, after a talking clip is approved (its voice is the sample) or the user uploaded a recording; on talking beats only when the user wants one voice across the ad.",
+    "Example: beat 1's talking clip is approved and beat 2 is b-roll with a line.",
+  ].join(" "),
+  approve: [
+    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, or this project's reference sheet. The other candidates are archived. Only when the user chose that candidate.",
+    'Example: "approve the first sheet" gives kind sheet, the asset id, projectId, and characterId.',
+  ].join(" "),
+  archive_asset: [
+    "Move an asset to the Archive (restorable) with a short reason, or restore it with restore true. Approved references cannot be archived.",
+    'Example: the user rejects all four face candidates, so archive each with reason "rejected: too formal".',
+  ].join(" "),
+  delete_asset_everywhere: [
+    "Permanently delete a file and break every reference to it. Only after the user typed an explicit confirmation in this conversation; never as a cleanup step. Prefer archive_asset.",
+    'Example: the user says "yes, delete it everywhere" after you listed what breaks.',
+  ].join(" "),
+  assemble_ad: [
+    "Join the approved clips in order into the final 1080 x 1920 MP4 with the on-screen text burned in (captions false to skip, mute true to drop audio) and approved voice-overs mixed over their clips, and save it as an export. Every beat needs an approved clip first; a beat with a line and no approved voice-over exports with ambient sound only.",
+    "strategy take_cutaways instead keeps the approved talking recording whole with its own sound and cuts the b-roll clips in at the edit decision list's windows; exporting again after an EDL edit regenerates nothing.",
+    "Example: all clips are approved and the user asks for the final ad.",
+  ].join(" "),
+  list_assets: ["List assets, newest first, filtered by project, kind, state, or recipe.", 'Example: the user asks "what did I archive?"'].join(" "),
+  list_recipes: [
+    "List recipes for a capability with verified, open-weights, cost hint, and whether they can run now.",
+    'Example: the user asks for a cheaper or open-weights way to make the stills.',
+  ].join(" "),
+  link_library_item: [
+    "Attach an existing Library character, product, or set to this project without changing it (the bible version stays the same). Use it to reuse a character from an earlier project; its face and body then work as references here.",
+    'Example: the user says "use Avery again for this launch", so link Avery\'s itemId to this project.',
+  ].join(" "),
+  unlink_library_item: [
+    "Detach a Library item from this project; the item stays in the Library. Refused while an approved still or clip was made from its images.",
+    'Example: the user picked the wrong product for this project and nothing is approved with it yet.',
+  ].join(" "),
+  archive_library_item: [
+    "Archive a Library character, product, or set so it is hidden from new selections, or restore it with restore true. Its assets and links are kept.",
+    'Example: the user retires an old product and wants it out of the list.',
+  ].join(" "),
+  create_set: [
+    "Create a Library set (a location) with a name, notes, and reference image asset ids; with projectId it is linked here. Beats whose setting names the set get its image as a location reference in stills.",
+    'Example: the user uploads a photo of their kitchen and calls it "bright kitchen counter".',
+  ].join(" "),
+  set_cut_order: [
+    "Set the order the approved clips play in the export: pass every shot id of the ad exactly once. assemble_ad uses this order.",
+    'Example: the user wants the product reveal before the problem beat.',
+  ].join(" "),
+  reset_shots: [
+    "Regenerate from here: withdraw the approved still and clip of beat fromBeatIndex and every later beat (candidates stay); then compose new stills for the first one.",
+    'Example: the user says "redo everything from beat 3", so reset from beat 3 and propose its stills.',
+  ].join(" "),
+  list_document_versions: [
+    "List every saved version of one document, oldest first: kind brief (subjectId is the project id), bible or product (the Library item id), script (the script id), or edl (the Ad's id). Each version shows who saved it, assistant or user, and current marks the one in use.",
+    'Example: the user asks "what did the brief say before I changed it?", so list the brief\'s versions.',
+  ].join(" "),
+  restore_document_version: [
+    "Restore an earlier version of a document as its newest version; later steps read it at once. A restored bible keeps the locked face, body, and voice; a restored script withdraws approvals the way an edit would, so say which beats need new approvals.",
+    'Example: the user says "go back to the bible from before the hair change", so list the bible\'s versions and restore that one.',
+  ].join(" "),
+  set_recipe_preference: [
+    "Make one recipe this project's choice for a capability from now on (recipeId null clears it and the Settings default applies again). A recipeId passed on a single tool call still wins. Nothing is generated.",
+    "Call list_recipes for the capability first to get the id. Stills with references are image_edit; face locks and product photos from text are text_to_image; clips are image_to_video.",
+    'Example: "use Nano Banana for product shots from now on" gives capability image_edit and the Nano Banana Pro edit recipe id.',
+  ].join(" "),
+  regenerate_with: [
+    `Propose the same generation as an existing candidate with another recipe: same shot spec, references, and destination, the prompt rewritten in that model's style, no re-brief. ${PROPOSAL_NOTE}`,
+    'Example: the user rejects beat 4\'s still and says "try that one with GPT Image", so pass its assetId and the GPT Image recipe id.',
+  ].join(" "),
+  start_quick_ad: [
+    "Start a Quick Ad from two lines: what is sold (productSummary) and who it is for (audience). Saves the brief, a one-beat four-second talking script, and the Ad in quick mode; nothing is generated.",
+    "Then three approvals, each the user's: the frame (compose_still with count 1), the talking clip (generate_clip), the export (assemble_ad). Pass spokenLine or onScreenText only when the user gave them.",
+    'Example: "quick ad: Ridgeline 32 oz bottle keeps drinks cold 24 hours, for commuters on TikTok" gives productSummary "Ridgeline 32 oz bottle keeps drinks cold 24 hours" and audience "Commuters, on TikTok".',
+  ].join(" "),
+  generate_take: [
+    `Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order. Approve one with approve kind take. ${PROPOSAL_NOTE}`,
+    'Example: the user wants one natural continuous delivery with b-roll cut over it instead of separate clips per beat.',
+  ].join(" "),
+  transcribe_take: [
+    `Propose a transcription of the approved talking recording with word timestamps, so the beats can be placed on it; then save_edl drafts the edit decision list. ${PROPOSAL_NOTE}`,
+    "Example: the recording is approved and the user asks to line the b-roll up with what was said.",
+  ].join(" "),
+  save_edl: [
+    "Draft the Ad's edit decision list from the recording's transcript (draft true, or the first save), or save edited windows ({ beatIndex, start, end } in seconds on the recording, b-roll and text card beats only) and captions ({ start, end, text }). Each save is a new version; nothing is generated. Then assemble_ad with strategy take_cutaways.",
+    'Example: the user says "start the dishwasher shot two seconds later", so save the windows with that window moved by 2 s and export again.',
+  ].join(" "),
+  derive_short: [
+    "Make a vertical Short (9:16, at most 12 beats and 60 s) in this project from beats of a horizontal Video: sourceContentId is the Video, picks are { beatIndex, path, focusX? } in the Short's order. Nothing is generated by deriving.",
+    "path reframe crops the Video's approved clip to 9:16 at export (free, softer on small sources); upscale crops it and proposes a video upscale to 1080 x 1920 (credits, keeps the performance and voice); regenerate needs only the approved still and recomposes a new vertical frame and clip (credits). Without focusX the crop centers on the subject found in the still.",
+    'Example: the user agrees to "the hook as an upscale, beat 9 reframed, beat 14 regenerated", so pass those three picks and a title.',
+  ].join(" "),
+  set_reframe: [
+    "Move the 9:16 crop of a reframed beat in a Short: contentId is the Short, focusX from 0 (left edge) to 1 (right edge), 0.5 the center. Also sets a crop on a Short beat whose approved clip is still horizontal but has none. Refused on a vertical clip and on a Video's beats. Nothing is generated.",
+    'Example: the user says "beat 2 cuts off her hand on the right", so move its focusX a little right.',
+  ].join(" "),
+};
+
+/**
+ * Descriptions that differ in one content type's projects, so a Video's script, shots, and export
+ * read in its own terms. Each content type's tool list stays the same from turn to turn (cached).
+ */
+export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, string>> = {
+  video: {
+    save_script: [
+      "Save the Video's script as ordered beats (talking, broll, textcard), or a new version (pass scriptId and baseVersion): at most 64 beats and 600 s in total, each beat up to 15 s. The first beat of each chapter carries section, the chapter's title. Every beat carries the creator's line in spokenLine (on camera on talking beats, a voice-over on b-roll and text cards), at most 3 words per second of the beat; on-screen text is at most two lines of six words.",
+      "mode replace (default) is the whole script; append (scriptId, baseVersion) adds beats after the existing ones; replace_from (scriptId, baseVersion, fromBeat n) replaces beat n onward. Never resend saved beats; title is always required; a Short's script takes replace only. Editing a visual withdraws that beat's still and clip; editing a talking line or a length withdraws its clip.",
+      "Example: the user approves the outline, so save the whole script in one call; on request, chapter 1 with replace, then each chapter with append.",
+    ].join(" "),
+    plan_shots: [
+      "Create the horizontal 16:9 Video for a script (one shot per beat), or with contentId bring the Video up to the script's newest version, keeping approvals for unchanged beats.",
+      "Example: the script's last chapter is saved and the user is ready to make the shots.",
+    ].join(" "),
+    compose_still: [
+      `Propose start-frame candidates for one beat of the Video (16:9) or of a Short (9:16); the tool writes the prompt from the sheet (or face and body), the product photo, and the beat. On a Short's regenerated beat it recomposes the Video's approved still as a vertical frame. ${PROPOSAL_NOTE}`,
+      "Example: the Video exists and beat 1 has no approved still.",
+    ].join(" "),
+    assemble_ad: [
+      "Join a piece's approved clips in order into its export, with the on-screen text burned in (captions false to skip, mute true to drop audio) and approved voice-overs mixed over their clips: the Video at 1920 x 1080 with YouTube chapter lines from its sections, a Short at 1080 x 1920 with reframed beats cropped around their focus. Every beat needs an approved clip first.",
+      "Example: every clip of the Short is approved and the user asks for its export, so pass the Short's contentId.",
+    ].join(" "),
+  },
+};
+
+/**
+ * The `tools` array for the assistant, with model-facing descriptions: the whole roster, or with a
+ * content type the tools offered in its projects (`agentToolsFor`), described in that content
+ * type's terms where they differ. Plugin tools keep their own descriptions.
+ */
+export function agentTools(contentTypeId?: string): AnthropicTool[] {
+  const tools = contentTypeId === undefined ? AGENT_TOOLS : agentToolsFor(contentTypeId);
+  const own = contentTypeId === undefined ? undefined : CONTENT_TYPE_TOOL_DESCRIPTIONS[contentTypeId];
+  return toolsToJsonSchema(tools).map((tool) => ({ ...tool, description: own?.[tool.name] ?? AGENT_TOOL_DESCRIPTIONS[tool.name] ?? tool.description }));
+}
+
+/** Names the assistant may call (in a project of `contentTypeId`); anything else is refused without running. */
+export function agentToolNames(contentTypeId?: string): Set<string> {
+  return new Set((contentTypeId === undefined ? AGENT_TOOLS : agentToolsFor(contentTypeId)).map((tool) => tool.name));
+}

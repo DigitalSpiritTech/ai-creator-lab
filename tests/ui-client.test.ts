@@ -7,24 +7,58 @@ import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ProposalCard } from "@/components/cards/proposal-card";
+import { ProposalCard, describeReferences, imageReferences } from "@/components/cards/proposal-card";
+import { chatHint } from "@/lib/client/chat-hints";
+import "@/plugins/panels";
+import { UPSCALE_PROMPT as SERVER_UPSCALE_PROMPT } from "@/server/tools/shorts";
 import { ToolCard } from "@/components/cards/tool-card";
 import { ToolSteps } from "@/components/cards/tool-steps";
 import { groupSteps } from "@/components/project/chat-panel";
 import { summarizeTool } from "@/lib/client/tool-summary";
-import { shotStatus, slotStatus } from "@/components/project/shots-tab";
+import { ShotsTab, shotStatus, slotStatus } from "@/components/project/shots-tab";
+import { RecipePicker, optionLabel } from "@/components/cards/recipe-picker";
+import { Chapters } from "@/components/project/export-tab";
+import { CropPreview } from "@/components/project/shorts-tab";
+import { ProjectContext } from "@/components/project/project-context";
+import { recipeOptionsParams } from "@/lib/client/api";
+import {
+  GROUP_SHOTS_ABOVE,
+  PATH_HINTS,
+  chapterLines,
+  cropBox,
+  defaultPath,
+  describeStretch,
+  formatSeconds,
+  groupBySection,
+  pathAvailability,
+  pieceTotals,
+  pieceTypeOf,
+  ratioNote,
+  shortProgress,
+  shortTotals,
+  stretchFactor,
+  totalsProblem,
+  UPSCALE_PROMPT,
+  cropToUpscale,
+  upscaleRequest,
+  upscaleStatus,
+} from "@/lib/client/video";
+import { type ContentPiece, planShots } from "@creator-lab/core/domain/content";
+import { type BeatInput, createScript } from "@creator-lab/core/domain/script";
 import { sheetChecklist } from "@/components/project/sheet-checklist";
 import { assetQuery } from "@/components/assets/asset-browser";
 import type { ChatItem } from "@/components/project/project-context";
 import { applyAgentEvent, historyToItems, parseAgentEvent } from "@/lib/client/chat";
-import { ASSET_KINDS, assetKindInfo, describeEstimate, describeTarget, shouldPoll, summarizeSubmit } from "@/lib/client/format";
+import { ASSET_KINDS, assetKindInfo, budgetBlock, describeBudgetBlock, describeEstimate, describeSpendWarning, describeTarget, formatPeriodDate, formatUsdCredits, shouldPoll, suggestedExtensionUsd, summarizeSubmit } from "@/lib/client/format";
 import { AssetMedia } from "@/components/media/asset-media";
 import { ProductForm } from "@/components/library/product-form";
-import { ProviderChoice } from "@/components/settings/settings-form";
+import { MonthlyBudget, ProviderChoice } from "@/components/settings/settings-form";
 import { productFields } from "@/lib/client/library";
-import { AssetKindSchema } from "@/lib/domain/asset";
+import { AssetKindSchema } from "@creator-lab/core/domain/asset";
 import { createSseParser, encodeSse } from "@/lib/client/sse";
-import type { GenerationProposal } from "@/lib/client/types";
+import type { Asset, GenerationProposal, ProjectView, RecipeOption, SettingsView, SubmitResult } from "@/lib/client/types";
+import { budgetCrossing, budgetPeriod, composeSpendPolicy } from "@creator-lab/core/domain/spend";
+import { DEFAULT_WORKSPACE_SETTINGS } from "@creator-lab/core/domain/workspace";
 
 function proposal(overrides: Partial<GenerationProposal> = {}): GenerationProposal {
   return {
@@ -115,7 +149,7 @@ describe("format", () => {
   });
 
   test("submit summaries and polling decisions", () => {
-    const base = { requestId: randomUUID(), job: null, assetIds: [], reserveUsd: null };
+    const base = { requestId: randomUUID(), job: null, assetIds: [], reserveUsd: null, budget: null };
     assert.deepEqual(summarizeSubmit([{ ...base, outcome: "started", message: null }, { ...base, outcome: "started", message: null }]), { tone: "ok", text: "2 candidates submitted." });
     assert.equal(summarizeSubmit([{ ...base, outcome: "blocked", message: "Allowance is zero." }]).tone, "error");
     assert.equal(summarizeSubmit([{ ...base, outcome: "needs_confirmation", message: "Confirm" }]).tone, "warn");
@@ -125,11 +159,40 @@ describe("format", () => {
     assert.equal(assetQuery({ state: "archived", projectId: "", kind: "video", recipeId: "" }), "/api/assets?state=archived&kind=video");
   });
 
+  test("budget helpers: credits beside USD, the 50/80/100 notices, and the suggested extension", () => {
+    assert.equal(formatUsdCredits(4.8), "$4.80 (1,008 credits)");
+    assert.equal(formatUsdCredits(0.5), "$0.50 (105 credits)");
+    assert.equal(formatPeriodDate(Date.UTC(2026, 11, 15)), "December 15");
+    assert.equal(describeSpendWarning(0, null), null);
+    assert.equal(describeSpendWarning(50, null)?.tone, "warn");
+    assert.match(describeSpendWarning(80, null)!.text, /80 percent/);
+    assert.match(describeSpendWarning(100, Date.UTC(2026, 11, 1))!.text, /resets on December 1/);
+    assert.equal(suggestedExtensionUsd({ neededUsd: 0.3, maxExtensionUsd: 5 }), 1);
+    assert.equal(suggestedExtensionUsd({ neededUsd: 1.004, maxExtensionUsd: 5 }), 2);
+    assert.equal(suggestedExtensionUsd({ neededUsd: 0.3, maxExtensionUsd: 0.5 }), 0.5);
+  });
+
+  test("a budget block counts the candidates that already ran, so the card never says nothing ran when some did", () => {
+    const now = Date.UTC(2026, 10, 20);
+    const totals = { spentUsd: 4.8, reservedUsd: 0 };
+    const spend = composeSpendPolicy({ period: budgetPeriod(now, 1), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 10, extensionUsd: 0, totals, ceilingTotals: totals });
+    const crossing = budgetCrossing(spend, 0.5)!;
+    const job = { id: randomUUID() } as unknown as SubmitResult["job"];
+    const base = { requestId: randomUUID(), assetIds: [], message: null, reserveUsd: null, budget: null };
+    const blocked = { ...base, outcome: "blocked" as const, job: null, budget: crossing };
+    assert.deepEqual(budgetBlock([blocked]), { crossing, ran: 0 });
+    assert.deepEqual(budgetBlock([{ ...base, outcome: "existing", job }, { ...base, outcome: "started", job }, blocked]), { crossing, ran: 2 });
+    assert.equal(budgetBlock([{ ...base, outcome: "blocked", job: null, message: "Paid generation is off." }]), null, "a block without a crossing is not the extend dialog");
+    assert.equal(describeBudgetBlock(0), "Approving this would go over this month's budget. Nothing was generated.");
+    assert.match(describeBudgetBlock(1), /^1 candidate has already run/);
+    assert.match(describeBudgetBlock(2), /^2 candidates have already run/);
+  });
+
   test("shot and sheet helpers", () => {
     const id = randomUUID();
     assert.equal(slotStatus({ state: "empty" }, "still"), "No still yet");
     assert.equal(slotStatus({ state: "open", candidateIds: [id], selectedId: null }, "still"), "1 still candidate");
-    const shot = { id, beatIndex: 1, still: { state: "approved" as const, candidateIds: [id], assetId: id, approvedAt: 1 }, clip: { state: "empty" as const }, voice: { state: "empty" as const }, brokenAssetIds: [] };
+    const shot = { id, beatIndex: 1, still: { state: "approved" as const, candidateIds: [id], assetId: id, approvedAt: 1 }, clip: { state: "empty" as const }, voice: { state: "empty" as const }, brokenAssetIds: [], reframe: null };
     assert.equal(shotStatus(shot), "Needs a clip");
     assert.ok(sheetChecklist("Olive utility jacket over a white tee").some((line) => line.includes("Olive utility jacket")));
   });
@@ -145,9 +208,20 @@ describe("cards", () => {
     assert.match(html, /Cancel/);
   });
 
+  test("proposal card says which model the prompt was written for and lets the person edit it", () => {
+    const html = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal({ promptStyle: "gemini-image" }) }));
+    assert.match(html, /Written for Nano Banana \(Gemini image\)/);
+    assert.match(html, /<textarea[^>]*aria-label="Prompt"/);
+    assert.match(html, /\/ 8,000 characters/);
+    assert.doesNotMatch(html, /Use for the rest of this project/, "outside a project page there is no project to save a preference to");
+    assert.deepEqual(summarizeTool("set_recipe_preference", { capability: "image_edit" }, { recipeTitle: "Nano Banana Pro on Comfy Router" }, "ok").title, "Set Nano Banana Pro on Comfy Router for image edit in this project");
+    assert.equal(summarizeTool("set_recipe_preference", { capability: "image_edit" }, { recipeTitle: null }, "ok").title, "Cleared this project's image edit preference");
+    assert.equal(summarizeTool("regenerate_with", {}, { recipeTitle: "GPT Image 2", count: 1, estimate: { kind: "free", usd: 0, credits: 0, note: "" } }, "ok").title, "Proposed the same shot with another model");
+  });
+
   test("auto-approve shows the submission instead of the buttons; a rejected estimate cannot run", () => {
     const auto = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal(), autoApprove: true }));
-    assert.match(auto, /Auto-approved under your allowance/);
+    assert.match(auto, /Auto-approved under your budget/);
     assert.doesNotMatch(auto, /Approve and generate/);
     const rejected = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal({ estimate: { kind: "rejected", usd: null, credits: null, note: "No key" } }), autoApprove: true }));
     assert.match(rejected, /disabled/);
@@ -174,6 +248,8 @@ describe("cards", () => {
       detail: "Wan 2.2 S2V · 1 candidate · free",
     });
     assert.deepEqual(summarizeTool("save_script", { beats: [1, 2, 3] }, { script: { version: 2 } }, "ok"), { title: "Saved the script (version 2), 3 beats", detail: "" });
+    // An append sends only the new beats; the summary counts the saved script.
+    assert.deepEqual(summarizeTool("save_script", { mode: "append", beats: [1, 2, 3] }, { script: { version: 4, beats: [1, 2, 3, 4, 5, 6, 7] } }, "ok"), { title: "Saved the script (version 4), 7 beats", detail: "" });
     assert.deepEqual(summarizeTool("approve", { kind: "voice", beatIndex: 2 }, {}, "ok"), { title: "Approved the voice for beat 2", detail: "" });
     assert.deepEqual(summarizeTool("some_new_tool", {}, {}, "ok"), { title: "Some new tool", detail: "" });
     assert.deepEqual(summarizeTool("save_brief", {}, { code: "invalid", message: "Tone is required." }, "error"), { title: "Save brief failed", detail: "Tone is required." });
@@ -226,7 +302,7 @@ describe("product appearance and assistant provider", () => {
     assert.match(html, /Appearance/);
     assert.match(html, /never by its name/);
     const product = {
-      id: randomUUID(), kind: "product" as const, archived: false, brokenAssetIds: [], revision: 2, createdAt: 1, updatedAt: 1,
+      id: randomUUID(), ownerId: "local", kind: "product" as const, archived: false, brokenAssetIds: [], revision: 2, createdAt: 1, updatedAt: 1,
       name: "Ridgeline 32 oz insulated bottle", appearance: "Matte sage-green steel bottle", link: null, allowedClaims: ["Dishwasher safe"], imageAssetIds: [],
     };
     assert.equal(productFields(product).appearance, "Matte sage-green steel bottle");
@@ -239,6 +315,27 @@ describe("product appearance and assistant provider", () => {
     assert.match(html, /checked="" value="router"/);
     const locked = renderToStaticMarkup(createElement(ProviderChoice, { value: "anthropic", fromEnvironment: true, disabled: false, onChange: () => undefined }));
     assert.match(locked, /LLM_PROVIDER in .env.local/);
+  });
+
+  test("the monthly budget section shows the period, credits, the 80 percent notice, and the ceiling read-only", () => {
+    const now = Date.UTC(2026, 10, 20);
+    const totals = { spentUsd: 4, reservedUsd: 0.2 };
+    const spend = composeSpendPolicy({ period: budgetPeriod(now, 15), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 6, extensionUsd: 0, totals, ceilingTotals: totals });
+    const workspace = { ...DEFAULT_WORKSPACE_SETTINGS, monthlyBudgetUsd: 5, budgetResetDay: 15 };
+    const view = { workspace, keys: {} as SettingsView["keys"], spend, creditsPerUsd: 210, dataDirectory: "/data" };
+    const html = renderToStaticMarkup(createElement(MonthlyBudget, { view, busy: false, onSave: () => undefined, onExtended: () => undefined, onError: () => undefined }));
+    assert.match(html, /November 15 to December 15/);
+    assert.match(html, /Remaining \$0\.80 \(168 credits\)/);
+    assert.match(html, /80 percent of this month/);
+    assert.match(html, /Operator ceiling \(GENERATION_ALLOWANCE_USD, read-only\)/);
+    assert.match(html, /\$6\.00 a month/);
+    assert.match(html, /Up to \$1\.00 under the operator ceiling/);
+    assert.doesNotMatch(html, /id="operator/, "the ceiling has no input");
+    const off = renderToStaticMarkup(
+      createElement(MonthlyBudget, { view: { ...view, spend: { ...spend, ceilingUsd: 0, maxExtensionUsd: 0 } }, busy: false, onSave: () => undefined, onExtended: () => undefined, onError: () => undefined }),
+    );
+    assert.match(off, /Zero keeps paid generation off/);
+    assert.match(off, /id="budget-extra"[^>]*disabled=""|disabled=""[^>]*id="budget-extra"/);
   });
 });
 
@@ -310,5 +407,249 @@ describe("real photo references", () => {
     assert.match(html, /I have permission to use this person(&#x27;|')s likeness\./);
     assert.match(html, /type="file"[^>]*disabled=""/);
     assert.match(html, /object-cover object-top/);
+  });
+});
+
+describe("recording with cutaways in the client", () => {
+  test("recording targets, EDL saves, and transcript assets read in plain words", () => {
+    assert.equal(describeTarget({ kind: "take", contentId: randomUUID(), slot: "clip" }), "Talking recording");
+    assert.equal(describeTarget({ kind: "take", contentId: randomUUID(), slot: "transcript" }), "Recording transcript");
+    assert.equal(summarizeTool("save_edl", { contentId: randomUUID() }, { version: 1, edl: { windows: [{}, {}] } }, "ok").title, "Drafted the edit decision list (version 1), 2 windows");
+    assert.equal(summarizeTool("save_edl", { contentId: randomUUID(), windows: [] }, { version: 2, edl: { windows: [] } }, "ok").title, "Saved the edit decision list (version 2), 0 windows");
+    const html = renderToStaticMarkup(createElement(AssetMedia, { asset: { id: randomUUID(), kind: "transcript", mime: "application/json", transcription: { durationSeconds: 8, wordCount: 17, language: "en" } } }));
+    assert.match(html, /17 words with times over 8\.0 s \(en\)/);
+    assert.doesNotMatch(html, /<img/);
+  });
+});
+
+describe("Video and Shorts in the client", () => {
+  const PROJECT = randomUUID();
+  const NOW = 1_765_000_000_000;
+
+  function beats(count: number, seconds = 8, sections: Record<number, string> = {}): (BeatInput & { durationSeconds: number })[] {
+    return Array.from({ length: count }, (_, index) => ({
+      type: "talking" as const,
+      purpose: index === 0 ? ("hook" as const) : ("point" as const),
+      spokenLine: `Avery Lane on point ${index + 1}.`,
+      onScreenText: "",
+      visual: "Avery Lane at a bright kitchen counter with the Ridgeline bottle",
+      setting: "Bright kitchen counter by a window",
+      productVisible: true,
+      durationSeconds: seconds,
+      section: sections[index + 1] ?? "",
+    }));
+  }
+
+  test("totals against each kind of piece: 600 s and 64 beats for a Video, 60 s and 12 for a Short", () => {
+    const video = pieceTotals("video", beats(12, 8));
+    assert.equal(video.text, "96 s of 600 s · 12 of 64 beats");
+    assert.equal(totalsProblem("video", video), null);
+    assert.equal(pieceTotals("video", beats(64, 9.5)).overSeconds, true);
+    assert.match(totalsProblem("video", pieceTotals("video", beats(64, 9.5))) ?? "", /A Video runs at most 600 s; this is 608 s/);
+    assert.match(totalsProblem("video", pieceTotals("video", beats(65, 5))) ?? "", /A Video holds at most 64 beats; remove 1/);
+    const short = shortTotals([{ beatIndex: 1, path: "reframe" }, { beatIndex: 3, path: "regenerate" }], [{ durationSeconds: 7.5 }, { durationSeconds: 9 }, { durationSeconds: 12 }]);
+    assert.equal(short.text, "19.5 s of 60 s · 2 of 12 beats");
+    const long = shortTotals(Array.from({ length: 5 }, (_, index) => ({ beatIndex: index + 1, path: "reframe" as const })), beats(5, 12.5));
+    assert.equal(long.overSeconds, true);
+    assert.match(totalsProblem("short", long) ?? "", /A Short runs at most 60 s; this is 62\.5 s/);
+    assert.equal(pieceTotals("ad", beats(8, 15)).text, "120 s · 8 of 8 beats");
+    assert.equal(pieceTypeOf("video"), "video");
+    assert.equal(pieceTypeOf("social_post"), "ad");
+    assert.equal(formatSeconds(4.04), "4 s");
+  });
+
+  test("stretch factor to 1080 x 1920 warns above 1.5x; the crop box clamps like the export", () => {
+    assert.equal(stretchFactor(1920, 1080).toFixed(3), "1.778");
+    assert.equal(describeStretch(1920, 1080).soft, true);
+    assert.match(describeStretch(1920, 1080).text, /1920 x 1080, enlarged 1\.78x to 1080 x 1920/);
+    assert.equal(describeStretch(2560, 1440).soft, false);
+    assert.equal(stretchFactor(3840, 2160).toFixed(3), "0.889");
+    assert.equal(stretchFactor(1080, 1920), 1);
+    assert.equal(stretchFactor(0, 0), Number.POSITIVE_INFINITY);
+    const center = cropBox(0.5, 1920, 1080);
+    assert.equal(center.width.toFixed(4), "0.3164");
+    assert.equal((center.left + center.width / 2).toFixed(4), "0.5000");
+    assert.equal(cropBox(0, 1920, 1080).left, 0);
+    assert.equal(cropBox(1, 1920, 1080).left.toFixed(4), (1 - center.width).toFixed(4));
+    assert.deepEqual(cropBox(0.2, 1080, 1920), { left: 0, width: 1 });
+  });
+
+  test("chapter lines copy as YouTube reads them", () => {
+    assert.equal(chapterLines([{ start: 0, title: "Intro" }, { start: 65, title: "Packing the bottle" }, { start: 3725, title: "Wrap-up" }]), "0:00 Intro\n1:05 Packing the bottle\n1:02:05 Wrap-up");
+    assert.equal(chapterLines([]), "");
+  });
+
+  test("shots group under their section; beats before the first section and repeated titles stay together", () => {
+    const shots = Array.from({ length: 10 }, (_, index) => ({ beatIndex: index + 1 }));
+    const groups = groupBySection(shots, beats(10, 6, { 3: "Setup", 4: "Setup", 6: "Field test", 9: "Wrap-up" }));
+    assert.deepEqual(groups.map((group) => [group.title, group.first, group.last, group.seconds]), [
+      [null, 1, 2, 12],
+      ["Setup", 3, 5, 18],
+      ["Field test", 6, 8, 18],
+      ["Wrap-up", 9, 10, 12],
+    ]);
+    assert.equal(GROUP_SHOTS_ABOVE, 8);
+  });
+
+  test("paths need the source beat's approvals; progress counts approved clips and exports", () => {
+    const still = randomUUID();
+    const clip = randomUUID();
+    const approved = (assetId: string) => ({ state: "approved" as const, candidateIds: [assetId], assetId, approvedAt: NOW });
+    const empty = { state: "empty" as const };
+    assert.deepEqual(pathAvailability({ still: approved(still), clip: approved(clip) }), { reframe: null, upscale: null, regenerate: null });
+    const stillOnly = pathAvailability({ still: approved(still), clip: empty });
+    assert.match(stillOnly.reframe ?? "", /Approve a clip/);
+    assert.match(stillOnly.upscale ?? "", /Approve a clip/);
+    assert.equal(stillOnly.regenerate, null);
+    assert.equal(defaultPath(stillOnly), "regenerate");
+    assert.equal(defaultPath(pathAvailability({ still: empty, clip: empty })), null);
+    assert.match(PATH_HINTS.reframe.hint, /^Free/);
+    assert.match(PATH_HINTS.upscale.hint, /credits.*keeps the performance/);
+    assert.match(PATH_HINTS.regenerate.hint, /credits.*new vertical frame and clip/);
+    const short = { id: randomUUID(), shots: [{ clip: approved(clip) }, { clip: empty }] } as unknown as ContentPiece;
+    assert.equal(shortProgress(short, []).text, "1 of 2 beats approved · not exported");
+    assert.equal(shortProgress(short, [{ contentId: short.id, status: "completed" }]).exported, true);
+    assert.equal(shortProgress(short, [{ contentId: short.id, status: "failed" }]).exported, false);
+  });
+
+  test("recipe options mark an unverified ratio and keep a recipe without it, disabled with its reason", () => {
+    const option = { id: "mock-image", title: "Z-Image Turbo", kind: "mock", verified: true, openWeights: true, costHint: "free", promptStyle: "standard", fits: true, reason: null, note: null, supportsRatio: true, ratioVerified: false } as RecipeOption;
+    assert.equal(ratioNote(option, "16:9"), "16:9 not verified yet");
+    assert.equal(ratioNote({ ...option, ratioVerified: true }, "16:9"), null);
+    assert.equal(ratioNote({ ...option, ratioVerified: null, supportsRatio: null }, null), null);
+    assert.match(optionLabel(option, { aspectRatio: "16:9" }), /16:9 not verified yet/);
+    const refused = { ...option, fits: false, supportsRatio: false, ratioVerified: false, reason: "Does not make 16:9 output." };
+    assert.equal(ratioNote(refused, "16:9"), null);
+    assert.match(optionLabel(refused, { aspectRatio: "16:9" }), /Does not make 16:9 output\./);
+    const html = renderToStaticMarkup(
+      createElement(RecipePicker, {
+        view: { capability: "text_to_image", references: 0, aspectRatio: "16:9", options: [option, refused], preference: null, settingsDefault: null },
+        value: option.id,
+        currentTitle: option.title,
+        onChange: () => undefined,
+        label: "Recipe",
+      }),
+    );
+    assert.match(html, /16:9 not verified yet/);
+    assert.match(html, /<option[^>]*disabled=""[^>]*>[^<]*Does not make 16:9 output/);
+    assert.equal(recipeOptionsParams({ capability: "image_to_video", references: 1, aspectRatio: "16:9" }), "capability=image_to_video&references=1&aspectRatio=16%3A9");
+    assert.equal(recipeOptionsParams({ capability: "image_to_video", references: 1 }), "capability=image_to_video&references=1");
+    assert.equal(upscaleStatus(null), null);
+    assert.match(upscaleStatus([]) ?? "", /No upscaler can run here.*use it as is/);
+    assert.match(upscaleStatus([{ verified: false, fits: true }]) ?? "", /not verified yet/);
+    assert.equal(upscaleStatus([{ verified: true, fits: true }]), null);
+  });
+
+  test("the proposal card names a 16:9 shape; chapters and the crop preview render", () => {
+    assert.match(renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal({ aspectRatio: "16:9" }) })), /Shape.*16:9/s);
+    assert.equal(describeReferences([{ role: "video" }]), "1 clip", "an upscale's reference is the crop, not an image");
+    assert.equal(describeReferences([{ role: "identity" }, { role: "product" }, { role: "voice" }]), "2 images, 1 voice recording");
+    const chapters = renderToStaticMarkup(createElement(Chapters, { chapters: [{ start: 0, title: "Intro" }, { start: 42, title: "Field test" }, { start: 90, title: "Wrap-up" }] }));
+    assert.match(chapters, /Copy chapters/);
+    assert.match(chapters, /0:00 Intro\n0:42 Field test\n1:30 Wrap-up/);
+    const still = { id: randomUUID(), kind: "image", mime: "image/png", width: 1920, height: 1080 } as Asset;
+    const crop = renderToStaticMarkup(createElement(CropPreview, { still, focusX: 0 }));
+    assert.match(crop, /left:0%;width:31\.64/);
+    assert.match(crop, /Vertical crop at 0% across/);
+    assert.equal(
+      summarizeTool("derive_short", { title: "Ridgeline in 30 s" }, { content: { title: "Ridgeline in 30 s", shots: [{}, {}, {}] }, upscaleProposals: [{}] }, "ok").title,
+      "Cut the Short Ridgeline in 30 s from the Video, 3 beats, 1 upscale to approve",
+    );
+    assert.equal(summarizeTool("set_reframe", { beatIndex: 2, focusX: 0.4 }, {}, "ok").title, "Moved the vertical crop for beat 2");
+  });
+
+  test("a 64-beat Video's Shots tab groups by chapter, opens the first group, and uses 16:9 tiles", () => {
+    const sections: Record<number, string> = {};
+    for (let chapter = 0; chapter < 8; chapter += 1) sections[chapter * 8 + 1] = `Chapter ${chapter + 1}`;
+    const script = createScript(randomUUID(), PROJECT, "Ridgeline long form", beats(64, 9, sections), NOW);
+    const video = planShots(randomUUID(), script, "Ridgeline long form", NOW, randomUUID, "full", "video");
+    const view = { project: { id: PROJECT, appId: "video-studio" }, scripts: [script], contents: [video], summaries: [], assets: [], characters: [], recipes: {}, exports: [] } as unknown as ProjectView;
+    const value = {
+      projectId: PROJECT,
+      view,
+      refresh: async () => undefined,
+      propose: () => undefined,
+      submitted: () => undefined,
+      notify: () => undefined,
+      jobs: { unfinished: [], recent: [] },
+      selectedContentId: null,
+      selectContent: () => undefined,
+    };
+    const html = renderToStaticMarkup(createElement(ProjectContext.Provider, { value }, createElement(ShotsTab)));
+    assert.equal(html.match(/data-testid="section-group"/g)?.length, 8);
+    assert.equal(html.match(/data-testid="shot-row"/g)?.length, 8, "only the first chapter is open");
+    assert.match(html, /Video · horizontal 16:9/);
+    assert.match(html, /576 s of 600 s · 64 of 64 beats/);
+    assert.match(html, /aspect-video/);
+    assert.match(html, /Beats 9 to 16 · 72 s · 0 of 8 clips approved/);
+  });
+
+  test("a toast's link opens the beat's chapter, anchors the row, and highlights it", () => {
+    const sections: Record<number, string> = {};
+    for (let chapter = 0; chapter < 8; chapter += 1) sections[chapter * 8 + 1] = `Chapter ${chapter + 1}`;
+    const script = createScript(randomUUID(), PROJECT, "Ridgeline long form", beats(64, 9, sections), NOW);
+    const video = planShots(randomUUID(), script, "Ridgeline long form", NOW, randomUUID, "full", "video");
+    const view = { project: { id: PROJECT, appId: "video-studio" }, scripts: [script], contents: [video], summaries: [], assets: [], characters: [], recipes: {}, exports: [] } as unknown as ProjectView;
+    const value = {
+      projectId: PROJECT,
+      view,
+      refresh: async () => undefined,
+      propose: () => undefined,
+      submitted: () => undefined,
+      notify: () => undefined,
+      jobs: { unfinished: [], recent: [] },
+      selectedContentId: video.id,
+      selectContent: () => undefined,
+      focusedBeat: { contentId: video.id, beatIndex: 20, nonce: 1 },
+    };
+    const html = renderToStaticMarkup(createElement(ProjectContext.Provider, { value }, createElement(ShotsTab)));
+    assert.equal(html.match(/data-testid="shot-row"/g)?.length, 16, "the first chapter and the beat's chapter are open");
+    assert.match(html, new RegExp(`id="beat-${video.id}-20"[^>]*data-beat="20"[^>]*ring-2`));
+    assert.equal(html.match(/ring-2 ring-primary/g)?.length, 1, "only that beat is highlighted");
+  });
+});
+
+describe("Video Studio follow-ups", () => {
+  test("the empty chat's example follows the content type; the Ad keeps its line exactly", () => {
+    const ad = "Tell the assistant what you are selling, who buys it, where the ad runs, and the tone. For example: “A 32 oz insulated bottle for commuters, for TikTok, warm and direct like Avery Lane.”";
+    assert.equal(chatHint("ad"), ad);
+    assert.equal(chatHint(undefined), ad);
+    assert.match(chatHint("video"), /YouTube/);
+    assert.match(chatHint("video"), /Avery Lane.*Ridgeline 32 oz/);
+    assert.doesNotMatch(chatHint("video"), /TikTok/);
+    assert.match(chatHint("social-post"), /Instagram post of Avery Lane with the Ridgeline 32 oz/);
+  });
+
+  test("an upscale's reference reads as a clip whatever its role, and is not counted as an image", () => {
+    assert.equal(describeReferences([{ role: "image1" }], "video_upscale"), "1 clip");
+    assert.equal(describeReferences([{ role: "video" }], "video_upscale"), "1 clip");
+    assert.equal(describeReferences([{ role: "image1" }, { role: "image2" }], "image_edit"), "2 images");
+    assert.equal(imageReferences({ capability: "video_upscale", references: [{ role: "image1", assetId: randomUUID() }] }), 0);
+    assert.equal(imageReferences({ capability: "image_edit", references: [{ role: "image1", assetId: randomUUID() }, { role: "voice", assetId: randomUUID() }] }), 1);
+  });
+
+  test("Upscale this crop shows only while the clip slot holds just the crop, and rebuilds the derive_short proposal", () => {
+    const crop = { id: randomUUID(), provenance: { source: "derived", method: "crop_9x16" }, video: { durationSeconds: 5.004 } };
+    const upscaled = { id: randomUUID(), provenance: { source: "generated" } };
+    const assets = new Map<string, typeof crop | typeof upscaled>([[crop.id, crop], [upscaled.id, upscaled]]);
+    const find = (id: string) => assets.get(id);
+    const open = (ids: string[]) => ({ state: "open" as const, candidateIds: ids, selectedId: null });
+    assert.equal(cropToUpscale(open([crop.id]), find, false), crop);
+    assert.equal(cropToUpscale(open([crop.id]), find, true), null, "an upscale is already running");
+    assert.equal(cropToUpscale(open([crop.id, upscaled.id]), find, false), null, "an upscaled candidate is there");
+    assert.equal(cropToUpscale({ state: "approved", candidateIds: [crop.id], assetId: crop.id, approvedAt: 1 }, find, false), null);
+    assert.equal(cropToUpscale({ state: "empty" }, find, false), null);
+    const contentId = randomUUID();
+    assert.deepEqual(upscaleRequest("project-1", contentId, 3, crop), {
+      projectId: "project-1",
+      capability: "video_upscale",
+      prompt: "Upscale to 1080 x 1920; keep every frame as it is.",
+      referenceAssetIds: [crop.id],
+      count: 1,
+      target: { kind: "shot", contentId, beatIndex: 3, slot: "clip" },
+      aspectRatio: "9:16",
+      durationSeconds: 5,
+    });
+    assert.equal(UPSCALE_PROMPT, SERVER_UPSCALE_PROMPT, "the same fixed prompt as derive_short");
   });
 });

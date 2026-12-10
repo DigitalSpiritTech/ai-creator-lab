@@ -9,10 +9,10 @@ import { afterEach, describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { APPROVE_AND_GENERATE, createMcpServer, mcpPermissions } from "@/server/mcp/server";
-import { INTERNAL_TOOLS, TOOLS, type ToolContext, createGenerationContext } from "@/server/tools";
+import { INTERNAL_TOOLS, ROSTER_TOOLS, TOOLS, type ToolContext, createGenerationContext } from "@/server/tools";
 import { clock, generateAssets, seedProject, tempStore } from "./support/domain-fixtures";
 
-const workflowsDir = fileURLToPath(new URL("../workflows", import.meta.url));
+const workflowsDir = fileURLToPath(new URL("../packages/recipes/workflows", import.meta.url));
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
@@ -46,7 +46,9 @@ describe("MCP server", () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     assert.ok(TOOLS.length >= 22);
-    const expected = TOOLS.filter((tool) => tool.name !== "delete_asset_everywhere").map((tool) => tool.name);
+    // The 39 core tools first, then the installed plugins' tools.
+    const expected = ROSTER_TOOLS.filter((tool) => tool.name !== "delete_asset_everywhere").map((tool) => tool.name);
+    assert.deepEqual(expected.slice(0, TOOLS.length - 1), TOOLS.filter((tool) => tool.name !== "delete_asset_everywhere").map((tool) => tool.name));
     assert.equal(tools.length, expected.length + 1);
     assert.deepEqual(tools.map((tool) => tool.name), [...expected, APPROVE_AND_GENERATE]);
     for (const internal of INTERNAL_TOOLS) assert.equal(tools.some((tool) => tool.name === internal.name), false);
@@ -95,6 +97,36 @@ describe("MCP server", () => {
     assert.equal(unknown.isError, true, "the internal name is not callable over MCP");
     assert.deepEqual(lines.slice(0, 3), ["[mcp] get_project_state: ok", "[mcp] propose_candidates: ok", `[mcp] ${APPROVE_AND_GENERATE}: ok`]);
     assert.ok(lines.every((line) => !line.includes("Avery")), "logs carry no inputs");
+  });
+
+  test("the Quick Ad over MCP, as in docs/MCP.md: start_quick_ad, two approve_and_generate calls, two approvals, and the export", async () => {
+    const { client, project, lines } = await connect();
+    const { tools } = await client.listTools();
+    assert.ok(tools.some((tool) => tool.name === "start_quick_ad"), "the Quick Ad tool is offered with or without spending");
+    const call = async <T,>(name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.notEqual(result.isError, true, `${name}: ${JSON.stringify(result.content)}`);
+      return json(result) as T;
+    };
+    const started = await call<{ content: { id: string } }>("start_quick_ad", {
+      projectId: project.id,
+      brief: { productSummary: "Ridgeline 32 oz insulated bottle, keeps drinks cold 24 hours", audience: "Commuters who leave a drink in the car, on TikTok" },
+    });
+    const contentId = started.content.id;
+    const frame = await call<{ count: number }>("compose_still", { contentId, beatIndex: 1 });
+    assert.equal(frame.count, 1);
+    const frames = await call<{ results: { assetIds: string[] }[] }>(APPROVE_AND_GENERATE, { proposal: frame, wait: true });
+    await call("approve", { kind: "still", contentId, beatIndex: 1, assetId: frames.results[0].assetIds[0] });
+    const clip = await call<object>("generate_clip", { contentId, beatIndex: 1 });
+    const clips = await call<{ results: { assetIds: string[] }[] }>(APPROVE_AND_GENERATE, { proposal: clip, wait: true });
+    await call("approve", { kind: "clip", contentId, beatIndex: 1, assetId: clips.results[0].assetIds[0] });
+    const exported = await call<{ export: { status: string }; asset: { width: number; height: number } }>("assemble_ad", { contentId, captions: true });
+    assert.equal(exported.export.status, "completed");
+    assert.deepEqual([exported.asset.width, exported.asset.height], [1080, 1920]);
+    assert.deepEqual(
+      lines.map((line) => line.replace("[mcp] ", "").replace(": ok", "")),
+      ["start_quick_ad", "compose_still", APPROVE_AND_GENERATE, "approve", "generate_clip", APPROVE_AND_GENERATE, "approve", "assemble_ad"],
+    );
   });
 
   test("project state and asset files are readable as resources", async () => {

@@ -1,0 +1,337 @@
+/**
+ * Shots tab: one row per beat with its still and clip candidates, the approved still and clip,
+ * status, and actions that ask for proposals (compose stills, make clip) through the gate. Each row
+ * carries a `data-beat` anchor (and the id `beat-<piece>-<n>`); a finished-generation toast's link
+ * scrolls its beat into view and highlights it.
+ * @packageDocumentation
+ */
+"use client";
+
+import { ChevronDown, ChevronRight, Clapperboard, ImagePlus, Mic } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CandidateGrid } from "@/components/cards/candidate-grid";
+import { AssetMedia } from "@/components/media/asset-media";
+import { pendingTiles, selectedContent, useProject } from "@/components/project/project-context";
+import { EmptyState, Notice } from "@/components/shell/page-header";
+import { Badge } from "@creator-lab/ui/badge";
+import { Button } from "@creator-lab/ui/button";
+import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
+import { callTool, errorMessage } from "@/lib/client/api";
+import { assetKindInfo } from "@/lib/client/format";
+import type { Asset, GenerationProposal } from "@/lib/client/types";
+import { type ContentPiece, PIECE_LABELS, type Shot, type ShortPath, type Slot } from "@creator-lab/core/domain/content";
+import type { ContentFormat } from "@creator-lab/core/domain/format";
+import { GROUP_SHOTS_ABOVE, PATH_HINTS, aspectClass, formatSeconds, groupBySection, pieceTotals } from "@/lib/client/video";
+import { cn } from "@creator-lab/ui/utils";
+
+export function slotStatus(slot: Slot, noun: string): string {
+  if (slot.state === "approved") return `${noun} approved`;
+  if (slot.state === "open") return `${slot.candidateIds.length} ${noun} candidate${slot.candidateIds.length === 1 ? "" : "s"}`;
+  return `No ${noun} yet`;
+}
+
+/** Whether a beat's line is read as a voice-over (b-roll and text cards with a line). */
+export function hasVoiceOver(beat?: { type: string; spokenLine: string }): boolean {
+  return !!beat && beat.type !== "talking" && beat.spokenLine.trim().length > 0;
+}
+
+/** How a Short's beat is made (reframe, upscale, regenerate), or null for a beat of an Ad or a Video. */
+export function shortPathOf(content: Pick<ContentPiece, "derivedFrom">, beatIndex: number): ShortPath | null {
+  return content.derivedFrom?.paths[beatIndex - 1] ?? null;
+}
+
+export function shotStatus(shot: Shot, beat?: { type: string; spokenLine: string }): string {
+  if (shot.clip.state === "approved") {
+    if (hasVoiceOver(beat) && shot.voice.state !== "approved") return shot.voice.state === "open" ? "Choose a voice-over" : "Needs a voice-over";
+    return "Ready";
+  }
+  if (shot.still.state === "approved") return shot.clip.state === "open" ? "Choose a clip" : "Needs a clip";
+  return shot.still.state === "open" ? "Choose a still" : "Needs a still";
+}
+
+/** The anchor id of a beat's row in the Shots tab. */
+export function beatAnchorId(contentId: string, beatIndex: number): string {
+  return `beat-${contentId}-${beatIndex}`;
+}
+
+export function ShotsTab() {
+  const { view, selectedContentId, selectContent, focusedBeat } = useProject();
+  const [localId, setLocalId] = useState<string | null>(null);
+  const content = selectedContent(view.contents, selectContent ? selectedContentId : localId);
+  if (!content) {
+    return <EmptyState title="No shots planned">Save a script, then choose Plan shots on the Script tab (or ask the assistant).</EmptyState>;
+  }
+  const choose = (id: string) => (selectContent ? selectContent(id) : setLocalId(id));
+  const script = view.scripts.find((entry) => entry.id === content.scriptId);
+  const beats = script?.beats ?? [];
+  const assets = new Map(view.assets.map((asset) => [asset.id, asset]));
+  const totals = pieceTotals(content.type, content.shots.map((shot) => ({ durationSeconds: beats[shot.beatIndex - 1]?.durationSeconds ?? 0 })));
+  const focus = focusedBeat?.contentId === content.id ? focusedBeat : null;
+  const rows = (shots: Shot[]) =>
+    shots.map((shot) => <ShotRow key={shot.id} shot={shot} content={content} beat={beats[shot.beatIndex - 1]} assets={assets} focusNonce={focus?.beatIndex === shot.beatIndex ? focus.nonce : undefined} />);
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {view.contents.length > 1 ? (
+          <NativeSelect value={content.id} onChange={(event) => choose(event.target.value)} aria-label="Content piece">
+            {view.contents.map((entry) => <NativeSelectOption key={entry.id} value={entry.id}>{pieceOptionLabel(entry)}</NativeSelectOption>)}
+          </NativeSelect>
+        ) : <h2 className="text-sm font-medium">{content.title}</h2>}
+        <Badge variant="outline">{PIECE_LABELS[content.type]} · {formatLabel(content.format)}</Badge>
+        <span className="text-xs text-muted-foreground">Script version {content.scriptVersion} · {totals.text}</span>
+      </div>
+      {script && script.version !== content.scriptVersion ? (
+        <Notice tone="warn">The script has a newer version ({script.version}). Update the shots from the Script tab.</Notice>
+      ) : null}
+      {content.shots.length > GROUP_SHOTS_ABOVE ? <SectionGroups key={content.id} content={content} beats={beats} render={rows} focusBeat={focus?.beatIndex} /> : rows(content.shots)}
+    </div>
+  );
+}
+
+/** "Spring kitchen video (Video)" in the piece selectors. */
+export function pieceOptionLabel(content: Pick<ContentPiece, "title" | "type">): string {
+  return `${content.title} (${PIECE_LABELS[content.type]})`;
+}
+
+/** "horizontal 16:9" or "vertical 9:16". */
+export function formatLabel(format: ContentFormat): string {
+  return format === "16:9" ? "horizontal 16:9" : "vertical 9:16";
+}
+
+/** A long piece's shots in collapsible groups, one per section (chapter); the first group starts open. */
+function SectionGroups({
+  content,
+  beats,
+  render,
+  focusBeat,
+}: {
+  content: ContentPiece;
+  beats: readonly { section?: string; durationSeconds: number }[];
+  render: (shots: Shot[]) => React.ReactNode;
+  /** A beat a toast linked to: its group opens so the row can scroll into view. */
+  focusBeat?: number;
+}) {
+  const groups = groupBySection(content.shots, beats);
+  const [open, setOpen] = useState<ReadonlySet<number>>(() => new Set([groups[0]?.first ?? 1]));
+  const [opened, setOpened] = useState<number | undefined>(undefined);
+  if (focusBeat !== opened) {
+    setOpened(focusBeat);
+    const group = focusBeat ? groups.find((entry) => focusBeat >= entry.first && focusBeat <= entry.last) : undefined;
+    if (group && !open.has(group.first)) setOpen(new Set([...open, group.first]));
+  }
+  const toggle = (first: number) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (next.has(first)) next.delete(first);
+      else next.add(first);
+      return next;
+    });
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-2 text-xs">
+        <Button size="xs" variant="ghost" onClick={() => setOpen(new Set(groups.map((group) => group.first)))}>Expand all</Button>
+        <Button size="xs" variant="ghost" onClick={() => setOpen(new Set())}>Collapse all</Button>
+      </div>
+      {groups.map((group) => {
+        const expanded = open.has(group.first);
+        const ready = group.items.filter((shot) => shot.clip.state === "approved").length;
+        return (
+          <section key={group.first} className="rounded-xl border" data-testid="section-group">
+            <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm" onClick={() => toggle(group.first)} aria-expanded={expanded}>
+              {expanded ? <ChevronDown className="size-4 shrink-0" aria-hidden /> : <ChevronRight className="size-4 shrink-0" aria-hidden />}
+              <span className="min-w-0 truncate font-medium">{group.title ?? "Before the first chapter"}</span>
+              <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                {group.last !== group.first ? `Beats ${group.first} to ${group.last}` : `Beat ${group.first}`} · {formatSeconds(group.seconds)} · {ready} of {group.items.length} clips approved
+              </span>
+            </button>
+            {expanded ? <div className="space-y-3 border-t p-3">{render(group.items)}</div> : null}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function slotAssets(slot: Slot, assets: Map<string, Asset>): Asset[] {
+  if (slot.state === "empty") return [];
+  return slot.candidateIds.map((id) => assets.get(id)).filter((asset): asset is Asset => !!asset);
+}
+
+function ShotRow({
+  shot,
+  content,
+  beat,
+  assets,
+  focusNonce,
+}: {
+  shot: Shot;
+  content: ContentPiece;
+  beat?: { type: string; purpose: string; spokenLine: string; visual: string; onScreenText: string; section?: string };
+  assets: Map<string, Asset>;
+  /** Set while a toast's link points at this beat: the row scrolls into view and is highlighted. */
+  focusNonce?: number;
+}) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusNonce === undefined) return;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    row.current?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
+  }, [focusNonce]);
+  const contentId = content.id;
+  const format = content.format;
+  const path = shortPathOf(content, shot.beatIndex);
+  const { projectId, view, jobs, propose, notify } = useProject();
+  const [busy, setBusy] = useState(false);
+  const stills = slotAssets(shot.still, assets);
+  const clips = slotAssets(shot.clip, assets);
+  const title = (id: string) => view.recipes[id] ?? id;
+  const voices = slotAssets(shot.voice, assets);
+  const forSlot = (slot: "still" | "clip" | "voice") =>
+    pendingTiles(jobs, (target) => target.kind === "shot" && target.contentId === contentId && target.beatIndex === shot.beatIndex && target.slot === slot, title);
+  const stillPending = forSlot("still");
+  const clipPending = forSlot("clip");
+  const voicePending = forSlot("voice");
+  const approvedStill = shot.still.state === "approved" ? shot.still.assetId : null;
+  const approvedClip = shot.clip.state === "approved" ? shot.clip.assetId : null;
+  const approvedVoice = shot.voice.state === "approved" ? shot.voice.assetId : null;
+  const voiceOver = hasVoiceOver(beat);
+  const hasVoiceSample = view.characters.some(({ item }) => !!item.bible.references.voiceAssetId);
+  // A talking beat can take the cloned voice too; its clip is then lip-synced to the take.
+  const talkingTake = beat?.type === "talking" && beat.spokenLine.trim().length > 0 && (hasVoiceSample || voices.length > 0 || voicePending.length > 0);
+  const lipSync = beat?.type === "talking" && !!approvedVoice;
+
+  async function ask(tool: "compose_still" | "generate_clip" | "generate_voice_over") {
+    setBusy(true);
+    try {
+      const input =
+        tool === "generate_voice_over"
+          ? { projectId, contentId, beatIndex: shot.beatIndex }
+          : tool === "generate_clip" && lipSync
+            ? { contentId, beatIndex: shot.beatIndex, mode: "speech" }
+            : { contentId, beatIndex: shot.beatIndex };
+      propose(await callTool<GenerationProposal>(tool, input, projectId), "workspace");
+    } catch (cause) {
+      notify("error", errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approve(kind: "still" | "clip" | "voice", asset: Asset) {
+    await callTool("approve", { kind, assetId: asset.id, contentId, beatIndex: shot.beatIndex }, projectId);
+  }
+
+  return (
+    <div
+      ref={row}
+      id={beatAnchorId(contentId, shot.beatIndex)}
+      data-beat={shot.beatIndex}
+      className={cn("scroll-mt-4 rounded-xl border p-3 motion-safe:transition-all motion-safe:duration-500", focusNonce !== undefined && "bg-primary/5 ring-2 ring-primary")}
+      data-testid="shot-row"
+    >
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            Beat {shot.beatIndex}
+            {beat ? <Badge variant="outline">{beat.type === "broll" ? "b-roll" : beat.type}</Badge> : null}
+            {beat ? <Badge variant="secondary">{beat.purpose}</Badge> : null}
+            {path ? <Badge variant="outline">{PATH_HINTS[path].label}</Badge> : null}
+            <span className="text-xs font-normal text-muted-foreground">{shotStatus(shot, beat)}</span>
+          </div>
+          {beat ? (
+            <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
+              {beat.spokenLine ? `${beat.type === "talking" ? "" : "Voice-over: "}“${beat.spokenLine}” · ` : ""}{beat.visual}
+            </p>
+          ) : null}
+          {shot.reframe ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Plays the Video&apos;s horizontal clip, reframed to vertical at export around {Math.round(shot.reframe.focusX * 100)}% across. Move the crop on the Shorts tab.
+            </p>
+          ) : null}
+          {shot.brokenAssetIds.length ? <p className="mt-1 text-xs text-destructive">An approved file was deleted; choose again.</p> : null}
+        </div>
+        <div className="flex gap-2">
+          <Button size="sm" variant={!approvedStill && !stills.length && !stillPending.length ? "default" : "outline"} disabled={busy} onClick={() => void ask("compose_still")}>
+            <ImagePlus /> {stills.length || stillPending.length ? "More stills" : "Compose stills"}
+          </Button>
+          <Button
+            size="sm"
+            variant={approvedStill && !approvedClip && !clips.length && !clipPending.length ? "default" : "outline"}
+            disabled={busy || !approvedStill}
+            onClick={() => void ask("generate_clip")}
+            title={approvedStill ? (lipSync ? "Lip-synced to the approved voice recording (Wan 2.2 S2V, 4.8 s at most)" : undefined) : "Approve a still first"}
+          >
+            <Clapperboard /> {clips.length || clipPending.length ? "Another clip" : lipSync ? "Lip-sync clip" : "Make clip"}
+          </Button>
+          {voiceOver || talkingTake ? (
+            <Button
+              size="sm"
+              variant={voiceOver && approvedClip && !approvedVoice && !voices.length && !voicePending.length ? "default" : "outline"}
+              disabled={busy}
+              onClick={() => void ask("generate_voice_over")}
+              title={
+                voiceOver
+                  ? "Read the line in the creator's voice, cloned from the first approved talking clip or the character's voice recording"
+                  : "Read this line in the cloned voice; the clip is then lip-synced to it, so every talking beat shares one voice"
+              }
+            >
+              <Mic /> {voices.length || voicePending.length ? "Another recording" : voiceOver ? "Voice-over" : "Voice recording"}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      <div className={cn("grid gap-4", format === "16:9" ? "grid-cols-[200px_200px_minmax(0,1fr)]" : "grid-cols-[160px_160px_minmax(0,1fr)]")}>
+        <ApprovedSlot label="Approved still" asset={approvedStill ? assets.get(approvedStill) : undefined} format={format} />
+        <div className="space-y-2">
+          <ApprovedSlot label="Approved clip" asset={approvedClip ? assets.get(approvedClip) : undefined} format={format} />
+          {voiceOver || approvedVoice ? (
+            <div>
+              <div className="mb-1 text-xs text-muted-foreground">{voiceOver ? "Approved voice-over" : "Approved voice recording"}</div>
+              {approvedVoice && assets.get(approvedVoice) ? (
+                <AssetMedia asset={assets.get(approvedVoice)!} />
+              ) : (
+                <div className="rounded-lg border border-dashed p-2 text-xs text-muted-foreground">None</div>
+              )}
+            </div>
+          ) : null}
+        </div>
+        <div className="min-w-0 space-y-3">
+          {stills.length || stillPending.length ? (
+            <div>
+              <div className="mb-1 text-xs text-muted-foreground">{slotStatus(shot.still, "still")}</div>
+              <CandidateGrid assets={stills} pending={stillPending} approvedId={approvedStill} onApprove={(asset) => approve("still", asset)} format={format} className="lg:grid-cols-3" />
+            </div>
+          ) : null}
+          {clips.length || clipPending.length ? (
+            <div>
+              <div className="mb-1 text-xs text-muted-foreground">{slotStatus(shot.clip, "clip")}</div>
+              <CandidateGrid assets={clips} pending={clipPending} approvedId={approvedClip} onApprove={(asset) => approve("clip", asset)} format={format} className="lg:grid-cols-3" />
+            </div>
+          ) : null}
+          {voices.length || voicePending.length ? (
+            <div>
+              <div className="mb-1 text-xs text-muted-foreground">{slotStatus(shot.voice, voiceOver ? "voice-over" : "voice recording")}</div>
+              <CandidateGrid assets={voices} pending={voicePending} approvedId={approvedVoice} onApprove={(asset) => approve("voice", asset)} compact className="lg:grid-cols-2" />
+            </div>
+          ) : null}
+          {!stills.length && !clips.length && !voices.length && !stillPending.length && !clipPending.length && !voicePending.length ? <p className="text-xs text-muted-foreground">No candidates yet.</p> : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** An approved still or clip in its own shape (a Short's reframed beat shows the horizontal source), else the piece's. */
+function ApprovedSlot({ label, asset, format = "9:16" }: { label: string; asset?: Asset; format?: ContentFormat }) {
+  const shape: ContentFormat = asset && asset.width > 0 ? (asset.width > asset.height ? "16:9" : "9:16") : format;
+  return (
+    <div>
+      <div className="mb-1 text-xs text-muted-foreground">{label}</div>
+      {asset ? (
+        <AssetMedia asset={asset} controls={assetKindInfo(asset.kind).playable} className={cn("w-full rounded-lg", aspectClass(shape))} />
+      ) : (
+        <div className={cn("flex w-full items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground", aspectClass(format))}>None</div>
+      )}
+    </div>
+  );
+}

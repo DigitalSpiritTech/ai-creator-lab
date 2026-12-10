@@ -12,6 +12,14 @@ import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createSseParser } from "@/lib/client/sse";
+import type { Asset } from "@creator-lab/core/domain/asset";
+import { addCandidates, approveCandidate, planShots } from "@creator-lab/core/domain/content";
+import { createScript } from "@creator-lab/core/domain/script";
+import { deriveShort } from "@creator-lab/core/domain/short";
+import type { SpendPolicy } from "@creator-lab/core/domain/spend";
+import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
+import { candidateRequestId } from "@/server/tools/proposals";
+import { ridgelineBeats } from "./support/domain-fixtures";
 
 // Route modules import `server-only`; outside the React server build it would throw on import.
 const empty = pathToFileURL(resolve("node_modules/server-only/empty.js")).href;
@@ -35,6 +43,8 @@ const json = (path: string, body: unknown, method = "POST") =>
 
 let routes: Awaited<ReturnType<typeof loadRoutes>>;
 
+type SettingsBody = { workspace: { autoApprove: boolean }; spend: SpendPolicy; creditsPerUsd: number };
+
 async function loadRoutes() {
   return {
     projects: await import("@/app/api/projects/route"),
@@ -42,12 +52,15 @@ async function loadRoutes() {
     tools: await import("@/app/api/projects/[id]/tools/[name]/route"),
     workspaceTools: await import("@/app/api/tools/[name]/route"),
     submit: await import("@/app/api/projects/[id]/proposals/submit/route"),
+    rerender: await import("@/app/api/projects/[id]/proposals/rerender/route"),
+    recipeOptions: await import("@/app/api/projects/[id]/recipe-options/route"),
     jobs: await import("@/app/api/projects/[id]/jobs/route"),
     asset: await import("@/app/api/assets/[id]/route"),
     usage: await import("@/app/api/assets/[id]/usage/route"),
     assets: await import("@/app/api/assets/route"),
     settings: await import("@/app/api/settings/route"),
     keys: await import("@/app/api/settings/keys/route"),
+    budget: await import("@/app/api/settings/budget/route"),
     recipes: await import("@/app/api/recipes/route"),
     library: await import("@/app/api/library/route"),
     chat: await import("@/app/api/projects/[id]/chat/route"),
@@ -94,13 +107,16 @@ describe("settings", () => {
     assert.equal(body.keys.anthropicApiKey.present, true);
     assert.equal(body.keys.llmModel.value, "claude-opus-5-5");
 
-    const updated = await routes.settings.PUT(json("/api/settings", { autoApprove: true, allowanceUsd: 2 }, "PUT"));
+    const updated = await routes.settings.PUT(json("/api/settings", { autoApprove: true, monthlyBudgetUsd: 2, budgetResetDay: 15 }, "PUT"));
     const updatedText = await updated.text();
     assert.equal(updated.status, 200);
     assert.ok(!updatedText.includes(FAKE_COMFY) && !updatedText.includes(FAKE_ANTHROPIC));
-    const settings = JSON.parse(updatedText) as { workspace: { autoApprove: boolean }; allowance: { effectiveUsd: number } };
+    const settings = JSON.parse(updatedText) as SettingsBody;
     assert.equal(settings.workspace.autoApprove, true);
-    assert.equal(settings.allowance.effectiveUsd, 0, "no operator allowance means no paid runs");
+    assert.equal(settings.spend.limitUsd, 2);
+    assert.equal(settings.spend.period.resetDay, 15);
+    assert.equal(settings.spend.effectiveLimitUsd, 0, "no operator ceiling means no paid runs");
+    assert.equal(settings.creditsPerUsd, 210);
 
     // Clear the keys so the rest of the suite runs offline on the mock executor.
     const cleared = await routes.keys.POST(json("/api/settings/keys", { comfyApiKey: null, anthropicApiKey: "" }));
@@ -114,6 +130,52 @@ describe("settings", () => {
     assert.equal(plain.status, 415);
     const extra = await routes.settings.PUT(json("/api/settings", { theme: "dark" }, "PUT"));
     assert.equal(extra.status, 400);
+    const ceiling = await routes.settings.PUT(json("/api/settings", { budgetResetDay: 31 }, "PUT"));
+    assert.equal(ceiling.status, 400, "the reset day is 1 to 28");
+    const operator = await routes.settings.PUT(json("/api/settings", { ceilingUsd: 100 }, "PUT"));
+    assert.equal(operator.status, 400, "the operator ceiling is not a setting");
+  });
+
+  test("add to this month raises only this period, once per id, never past the operator ceiling", async () => {
+    const before = (await (await routes.settings.GET()).json()) as SettingsBody;
+    const periodKey = before.spend.period.key;
+    const off = await routes.budget.POST(json("/api/settings/budget", { id: randomUUID(), periodKey, amountUsd: 1 }));
+    assert.equal(off.status, 400, "a zero operator ceiling refuses every extension");
+    process.env.GENERATION_ALLOWANCE_USD = "3";
+    try {
+      const id = randomUUID();
+      const added = await routes.budget.POST(json("/api/settings/budget", { id, periodKey, amountUsd: 0.5 }));
+      assert.equal(added.status, 201);
+      const view = (await added.json()) as SettingsBody;
+      assert.equal(view.spend.extensionUsd, 0.5);
+      assert.equal(view.spend.effectiveLimitUsd, 2.5);
+      assert.equal(view.spend.ceilingUsd, 3);
+      const again = await routes.budget.POST(json("/api/settings/budget", { id, periodKey, amountUsd: 0.5 }));
+      assert.equal(again.status, 200);
+      assert.equal(((await again.json()) as SettingsBody).spend.extensionUsd, 0.5, "a repeated click adds once");
+      const over = await routes.budget.POST(json("/api/settings/budget", { id: randomUUID(), periodKey, amountUsd: 1 }));
+      assert.equal(over.status, 400);
+      assert.match(((await over.json()) as { error: string }).error, /At most \$0\.50/);
+      const stale = await routes.budget.POST(json("/api/settings/budget", { id: randomUUID(), periodKey: "2001-01-01", amountUsd: 0.1 }));
+      assert.equal(stale.status, 409);
+      const tiny = await routes.budget.POST(json("/api/settings/budget", { id: randomUUID(), periodKey, amountUsd: 1e-9 }));
+      assert.equal(tiny.status, 400);
+      assert.deepEqual(await tiny.json(), { error: "Enter at least $0.01 to add to this month." });
+      const crossSite = await routes.budget.POST(
+        new Request(url("/api/settings/budget"), {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: "https://example.com", "sec-fetch-site": "cross-site" },
+          body: JSON.stringify({ id: randomUUID(), periodKey, amountUsd: 0.1 }),
+        }),
+      );
+      assert.equal(crossSite.status, 403);
+    } finally {
+      delete process.env.GENERATION_ALLOWANCE_USD;
+    }
+    const ceilingOff = (await (await routes.settings.GET()).json()) as SettingsBody;
+    assert.equal(ceilingOff.spend.effectiveLimitUsd, 0, "the extension never outlives a zero ceiling");
+    const tool = await routes.workspaceTools.POST(json("/api/tools/extend_budget", {}), params({ name: "extend_budget" }));
+    assert.equal(tool.status, 404, "extending is not a tool");
   });
 });
 
@@ -135,6 +197,62 @@ describe("projects and tools", () => {
     assert.equal((await routes.project.GET(new Request(url(`/api/projects/${unknown}`)), params({ id: unknown }))).status, 404);
     const invalid = await routes.projects.POST(json("/api/projects", { name: "" }));
     assert.equal(invalid.status, 400);
+  });
+
+  test("creates projects only in an installed App, under a valid parent, and seeds one from an inbound context", async () => {
+    const unknownApp = await routes.projects.POST(json("/api/projects", { name: "Jingle", appId: "jingle-maker" }));
+    assert.equal(unknownApp.status, 400);
+    assert.match(((await unknownApp.json()) as { error: string }).error, /no installed App "jingle-maker"/);
+
+    const parentId = await createProject("Autumn campaign");
+    const child = await routes.projects.POST(json("/api/projects", { name: "Cup holder ad", parentProjectId: parentId }));
+    assert.equal(child.status, 201);
+    const { project } = (await child.json()) as { project: { id: string; ownerId: string; parentProjectId: string } };
+    assert.equal(project.parentProjectId, parentId);
+    assert.equal(project.ownerId, "local");
+    const orphan = await routes.projects.POST(json("/api/projects", { name: "Orphan", parentProjectId: randomUUID() }));
+    assert.equal(orphan.status, 404);
+
+    const cycle = await routes.project.PATCH(json(`/api/projects/${parentId}`, { parentProjectId: project.id }, "PATCH"), params({ id: parentId }));
+    assert.equal(cycle.status, 400);
+    const moved = await routes.project.PATCH(json(`/api/projects/${project.id}`, { parentProjectId: null }, "PATCH"), params({ id: project.id }));
+    assert.equal(moved.status, 200);
+    assert.equal(((await moved.json()) as { project: { parentProjectId: string | null } }).project.parentProjectId, null);
+
+    const brief = { productSummary: "Ridgeline 32 oz insulated bottle", audience: "Commuters", platforms: ["TikTok"], tone: "Warm and direct" };
+    const seeded = await routes.projects.POST(json("/api/projects", { name: "From example", inbound: { brief, source: { kind: "gallery", ref: "ridgeline-bottle-launch" } } }));
+    assert.equal(seeded.status, 201);
+    const body = (await seeded.json()) as { project: { brief: { tone: string }; origin: { kind: string } }; links: unknown[] };
+    assert.equal(body.project.brief.tone, "Warm and direct");
+    assert.equal(body.project.origin.kind, "gallery");
+    assert.deepEqual(body.links, []);
+  });
+
+  test("a tool that names only a content piece is held to the piece's project on a project route", async () => {
+    const post = async (name: string) => {
+      const response = await routes.projects.POST(json("/api/projects", { name, appId: "social-post" }));
+      assert.equal(response.status, 201);
+      return ((await response.json()) as { project: { id: string } }).project.id;
+    };
+    const mine = await post("My post");
+    const theirs = await post("Another post");
+    const tool = (projectId: string, name: string, input: Record<string, unknown>) =>
+      routes.tools.POST(json(`/api/projects/${projectId}/tools/${name}`, input), params({ id: projectId, name }));
+    const saved = await tool(theirs, "social_post_save_copy", { projectId: theirs, copy: { caption: "Cold at five.", visual: "A bottle on a desk." } });
+    assert.equal(saved.status, 200);
+    const contentId = ((await saved.json()) as { post: { id: string } }).post.id;
+    for (const [name, input] of [
+      ["social_post_export", { contentId }],
+      ["social_post_propose_still", { contentId, aspectRatio: "4:5" }],
+      ["approve", { kind: "slot", contentId, slot: "4:5", assetId: randomUUID() }],
+      ["list_document_versions", { kind: "piece", subjectId: contentId }],
+    ] as const) {
+      const refused = await tool(mine, name, input);
+      assert.equal(refused.status, 400, name);
+      assert.match(((await refused.json()) as { error: string }).error, /belongs to another project/, name);
+    }
+    const own = await tool(theirs, "list_document_versions", { kind: "piece", subjectId: contentId });
+    assert.equal(own.status, 200);
   });
 
   test("runs roster tools, refuses the gate tool and other projects' input", async () => {
@@ -161,6 +279,85 @@ describe("projects and tools", () => {
 });
 
 describe("generation gate, jobs, and assets", () => {
+  test("the card's recipe selector: options, a server re-render, and the project preference over HTTP", async () => {
+    const id = await createProject("Selector check");
+    const proposed = await routes.tools.POST(
+      json(`/api/projects/${id}/tools/propose_candidates`, { projectId: id, capability: "text_to_image", prompt: "A bottle on a gym bench", count: 1 }),
+      params({ id, name: "propose_candidates" }),
+    );
+    const proposal = (await proposed.json()) as { id: string; recipeId: string; spec: { kind: string }; prompt: string };
+    assert.equal(proposal.spec.kind, "free");
+
+    const listed = await routes.recipeOptions.GET(new Request(url(`/api/projects/${id}/recipe-options?capability=text_to_image&references=0`)), params({ id }));
+    assert.equal(listed.status, 200);
+    const options = (await listed.json()) as { options: { id: string; fits: boolean }[]; preference: string | null };
+    assert.ok(options.options.some((option) => option.id === "mock-text-to-image" && option.fits), "no key: only the mock is offered");
+    assert.ok(options.options.every((option) => option.id.startsWith("mock-")), "nothing needing a key is offered");
+    assert.equal(options.preference, null);
+
+    const rerendered = await routes.rerender.POST(json(`/api/projects/${id}/proposals/rerender`, { proposal, recipeId: "mock-text-to-image", count: 2 }), params({ id }));
+    assert.equal(rerendered.status, 200);
+    const next = (await rerendered.json()) as { id: string; count: number; prompt: string };
+    assert.notEqual(next.id, proposal.id);
+    assert.equal(next.count, 2);
+    assert.equal(next.prompt, proposal.prompt);
+    const wrongProject = await routes.rerender.POST(json(`/api/projects/${randomUUID()}/proposals/rerender`, { proposal, recipeId: "mock-text-to-image" }), params({ id: randomUUID() }));
+    assert.equal(wrongProject.status, 400);
+    const keyed = await routes.rerender.POST(json(`/api/projects/${id}/proposals/rerender`, { proposal, recipeId: "z-image-turbo-t2i" }), params({ id }));
+    assert.equal(keyed.status, 400, "a recipe that needs a key is refused");
+    assert.equal((await routes.tools.POST(json(`/api/projects/${id}/tools/rerender_proposal`, { proposal, recipeId: "mock-text-to-image" }), params({ id, name: "rerender_proposal" }))).status, 404, "internal tools have their own routes");
+
+    const preferred = await routes.tools.POST(
+      json(`/api/projects/${id}/tools/set_recipe_preference`, { projectId: id, capability: "text_to_image", recipeId: "mock-text-to-image" }),
+      params({ id, name: "set_recipe_preference" }),
+    );
+    assert.equal(preferred.status, 200);
+    const after = (await (await routes.recipeOptions.GET(new Request(url(`/api/projects/${id}/recipe-options?capability=text_to_image`)), params({ id }))).json()) as { preference: string | null };
+    assert.equal(after.preference, "mock-text-to-image");
+  });
+
+  test("cancel on the gate refuses a proposal moved to another project: a chain in project A is not reachable from B", async () => {
+    const victim = await createProject("Chain owner");
+    const attacker = await createProject("Other project");
+    const proposed = await routes.tools.POST(
+      json(`/api/projects/${attacker}/tools/propose_candidates`, { projectId: attacker, capability: "text_to_image", recipeId: "mock-text-to-image", prompt: "A bottle on a counter.", count: 1 }),
+      params({ id: attacker, name: "propose_candidates" }),
+    );
+    const proposal = (await proposed.json()) as { id: string; projectId: string };
+    // A's chain was started by a candidate of this proposal id (the body is what an attacker copies).
+    const store = routes.runtime.getStore();
+    const now = Date.now();
+    const segment = (index: number) => ({ index, requestId: randomUUID(), retryRequestId: randomUUID(), startSeconds: (index - 1) * 4.917, durationSeconds: 5, line: "", prompt: "A bottle on a counter.", reserveUsd: 0 });
+    const chain = store.chains.add({
+      id: randomUUID(),
+      requestId: candidateRequestId(proposal.id, 0),
+      projectId: victim,
+      ownerId: "local",
+      recipe: MOCK_RECIPES.find((recipe) => recipe.capability === "image_to_video")!,
+      drive: "first_frame",
+      totalSeconds: 9.92,
+      overlapSeconds: 0.083,
+      inputs: [{ role: "image1", assetId: randomUUID(), sha256: "a".repeat(64) }],
+      images: ["media/missing.png"],
+      spine: null,
+      target: { kind: "loose" },
+      spec: { kind: "free", prompt: "A bottle on a counter." },
+      segments: [segment(1), segment(2)],
+      status: "paused",
+      notice: "Paused before segment 1 of 2.",
+      error: null,
+      outputAssetId: null,
+      revision: 0,
+      createdAt: now,
+      updatedAt: now,
+    }).chain;
+    const refused = await routes.submit.POST(json(`/api/projects/${attacker}/proposals/submit`, { proposal, cancel: true }), params({ id: attacker }));
+    assert.equal(refused.status, 409, await refused.clone().text());
+    const after = store.chains.getRequired(chain.id);
+    assert.equal(after.status, "paused", "A's chain was not canceled");
+    assert.equal(after.error, null);
+  });
+
   test("a mock proposal goes through the gate, jobs finish, and the asset streams with ranges", async () => {
     const id = await createProject("Gate check");
     const proposed = await routes.tools.POST(
@@ -201,6 +398,15 @@ describe("generation gate, jobs, and assets", () => {
       await new Promise((done) => setTimeout(done, 250));
     }
     assert.equal(assetIds.length, 2, "mock jobs did not finish");
+
+    // Regenerate with (F3) finds its project from the asset: another project's route refuses it.
+    const regenerate = (project: string, input: Record<string, unknown>) =>
+      routes.tools.POST(json(`/api/projects/${project}/tools/regenerate_with`, { assetId: assetIds[0], recipeId: "mock-text-to-image", ...input }), params({ id: project, name: "regenerate_with" }));
+    assert.equal((await regenerate(otherProject, {})).status, 400, "no projectId in the input: the output's project is checked");
+    assert.equal((await regenerate(otherProject, { projectId: otherProject })).status, 400, "a projectId that is not the asset's is refused");
+    const own = await regenerate(id, { projectId: id });
+    assert.equal(own.status, 200);
+    assert.equal(((await own.json()) as { projectId: string }).projectId, id);
 
     // Submitting the same proposal again never runs it twice.
     const again = await routes.submit.POST(json(`/api/projects/${id}/proposals/submit`, { proposal }), params({ id }));
@@ -337,6 +543,54 @@ describe("cut order", () => {
     assert.equal(foreign.status, 400);
     const partial = await routes.tools.POST(json(`/api/projects/${id}/tools/set_cut_order`, { contentId: content.id, shotIds: reversed.slice(1) }), params({ id, name: "set_cut_order" }));
     assert.equal(partial.status, 400);
+  });
+});
+
+describe("partial script saves", () => {
+  test("save_script appends over the route and refuses append without a scriptId as a 400", async () => {
+    const id = await createProject("Append check");
+    const beat = (visual: string) => ({ type: "broll", purpose: "proof", visual });
+    const save = (input: Record<string, unknown>) => routes.tools.POST(json(`/api/projects/${id}/tools/save_script`, { projectId: id, title: "Ridgeline chapters", ...input }), params({ id, name: "save_script" }));
+    const first = (await (await save({ beats: [beat("Bottle on the counter")] })).json()) as { script: { id: string; version: number } };
+    const appended = await save({ mode: "append", scriptId: first.script.id, baseVersion: first.script.version, beats: [beat("Bottle in a cup holder")] });
+    assert.equal(appended.status, 200);
+    const body = (await appended.json()) as { script: { version: number; beats: { index: number; visual: string }[] } };
+    assert.deepEqual([body.script.version, body.script.beats.map((entry) => entry.visual)], [2, ["Bottle on the counter", "Bottle in a cup holder"]]);
+    const orphan = await save({ mode: "append", beats: [beat("Bottle on a gym bench")] });
+    assert.equal(orphan.status, 400);
+    assert.match(((await orphan.json()) as { error: string }).error, /^Mode "append" changes a saved script/);
+  });
+});
+
+describe("a Short's script", () => {
+  test("adding a beat to a derived Short's script is a 400 with a clear message, not a 500", async () => {
+    const id = await createProject("Short script check");
+    const store = routes.runtime.getStore();
+    const now = Date.now();
+    const beats = ridgelineBeats().slice(0, 3).map((beat) => ({ ...beat, durationSeconds: 5 }));
+    const videoScript = store.scripts.create(createScript(randomUUID(), id, "Carry-on", beats, now));
+    let video = planShots(randomUUID(), videoScript, videoScript.title, now, randomUUID, "full", "video");
+    for (const beat of videoScript.beats) {
+      const stillId = randomUUID();
+      video = approveCandidate(addCandidates(video, beat.index, "still", [stillId], now), beat.index, "still", stillId, now).content;
+    }
+    store.content.create(video);
+    // A regenerate pick only needs the Video's approved still to be active.
+    const findAsset = () => ({ state: { state: "active" } }) as Asset;
+    const derived = deriveShort({ id: randomUUID(), scriptId: randomUUID(), source: video, sourceScript: videoScript, picks: [{ beatIndex: 2, path: "regenerate" }], title: "Hook", now, newId: randomUUID, findAsset });
+    const script = store.scripts.create(derived.script);
+    store.content.create(derived.content);
+
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const shortBeats = script.beats.map(({ index, ...beat }) => beat);
+    const save = (next: unknown[]) =>
+      routes.tools.POST(json(`/api/projects/${id}/tools/save_script`, { projectId: id, scriptId: script.id, baseVersion: script.version, title: script.title, beats: next }), params({ id, name: "save_script" }));
+    const added = await save([...shortBeats, shortBeats[0]]);
+    assert.equal(added.status, 400);
+    assert.deepEqual(await added.json(), { error: "A Short's beats come from its Video; derive a new Short to change which beats it has." });
+    const kept = await save(shortBeats.map((beat) => ({ ...beat, onScreenText: "Pack it once" })));
+    assert.equal(kept.status, 200);
+    assert.deepEqual(((await kept.json()) as { updatedContentIds: string[] }).updatedContentIds, [derived.content.id]);
   });
 });
 
