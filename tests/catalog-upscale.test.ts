@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { capabilityMedia, CapabilitySchema, PlannedRecipeSchema, recipeAspectRatios } from "@creator-lab/core/catalog";
+import { capabilityMedia, CapabilitySchema, PlannedRecipeSchema, RecipeSchema, recipeAspectRatios, RouterRecipeSchema } from "@creator-lab/core/catalog";
 import { ceilingFor } from "@creator-lab/executors/router";
 import { defaultRecipes, recipesFor } from "@creator-lab/recipes/defaults";
 import { PLANNED_UPSCALE_RECIPES, plannedUpscaleRecipe } from "@creator-lab/recipes/upscale";
@@ -71,4 +71,26 @@ test("Pruna P-Video Upscale is the one runnable upscaler: queued on Router, unve
   const short = ceilingFor(pruna, { prompt: "p", images: [], durationSeconds: 5.04 })!;
   assert.equal(short, 0.26);
   assert.ok(short * 210 >= 6 * 6.03);
+});
+
+test("a Router recipe that sends its clip by URL must be queued, so a resend never rebuilds the body (QA L2)", async () => {
+  const catalog = await defaultRecipes(workflowsDir, { mocks: true });
+  const pruna = catalog.find((recipe) => recipe.id === "router-pruna-p-video-upscale");
+  assert.ok(pruna?.kind === "router");
+  assert.doesNotThrow(() => RouterRecipeSchema.parse(pruna), "Pruna is queued and takes the clip by URL");
+  for (const delivery of [undefined, "sync"] as const) {
+    const sync = RouterRecipeSchema.safeParse({ ...pruna, delivery });
+    assert.equal(sync.success, false, `delivery ${delivery} with a URL clip is refused`);
+    assert.deepEqual(sync.error!.issues.map((issue) => issue.path), [["delivery"]]);
+    assert.match(sync.error!.issues[0].message, /sends its clip by URL .* must use delivery "queued"/);
+    assert.equal(RecipeSchema.safeParse({ ...pruna, delivery }).success, false, "the catalog union refuses it too");
+  }
+  // An inline clip carries the same bytes on every replay, so a sync recipe may take one.
+  for (const encoding of ["data_url", "base64"] as const) {
+    const inline: unknown = { ...pruna, delivery: "sync", fieldMap: { ...pruna.fieldMap, video: { path: "input.video", encoding } } };
+    assert.equal(RouterRecipeSchema.safeParse(inline).success, true, encoding);
+  }
+  for (const recipe of catalog) {
+    if (recipe.kind === "router" && recipe.fieldMap.video?.encoding === "url") assert.equal(recipe.delivery, "queued", recipe.id);
+  }
 });

@@ -140,6 +140,12 @@ export const RouterRecipeSchema = z.object({
    * by polling (https://docs.comfy.org/development/comfy-router/queue).
    */
   delivery: z.enum(["sync", "queued"]).optional(),
+}).refine((recipe) => recipe.fieldMap.video?.encoding !== "url" || recipe.delivery === "queued", {
+  // A sync replay rebuilds the body, and a new upload is a new signed URL under the same idempotency
+  // key, which Router refuses (409), so a lost response would never converge. Only the queued path
+  // resends the body it saved.
+  message: 'A Router recipe that sends its clip by URL (fieldMap.video.encoding "url") must use delivery "queued", so a resend reuses the saved body and its signed URL.',
+  path: ["delivery"],
 });
 
 export const WorkflowRecipeSchema = z.object({
