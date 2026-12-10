@@ -1,12 +1,14 @@
 /**
- * Video upscaling (PRD F14 addendum): `video_upscale` is a capability whose output is video, and
- * every upscaler Comfy documents today is listed as planned, never in the runnable catalog.
+ * Video upscaling (PRD F14 addendum): `video_upscale` is a capability whose output is video. Pruna
+ * P-Video Upscale on Router is runnable and unverified (TASKS B30); every other upscaler Comfy
+ * documents today is listed as planned, never in the runnable catalog.
  */
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { capabilityMedia, CapabilitySchema, PlannedRecipeSchema } from "@creator-lab/core/catalog";
-import { defaultRecipes } from "@creator-lab/recipes/defaults";
+import { capabilityMedia, CapabilitySchema, PlannedRecipeSchema, recipeAspectRatios } from "@creator-lab/core/catalog";
+import { ceilingFor } from "@creator-lab/executors/router";
+import { defaultRecipes, recipesFor } from "@creator-lab/recipes/defaults";
 import { PLANNED_UPSCALE_RECIPES, plannedUpscaleRecipe } from "@creator-lab/recipes/upscale";
 
 const workflowsDir = fileURLToPath(new URL("../packages/recipes/workflows", import.meta.url));
@@ -19,7 +21,6 @@ test("video_upscale is a capability whose output is a video", () => {
 test("the documented upscalers are planned, unverified, with a ceiling and what is pending", async () => {
   const ids = PLANNED_UPSCALE_RECIPES.map((recipe) => recipe.id);
   assert.deepEqual(ids, [
-    "router-pruna-p-video-upscale",
     "router-bfl-video-upscale-v1",
     "router-ltx-video-upscale",
     "router-fal-crystal-video-upscaler",
@@ -34,12 +35,40 @@ test("the documented upscalers are planned, unverified, with a ceiling and what 
     assert.ok(recipe.ceilingUsd > 0, `${recipe.id} has a ceiling`);
     assert.match(recipe.pending, /docs\/VERIFICATION\.md/, `${recipe.id} names the run that makes it real`);
   }
-  assert.equal(plannedUpscaleRecipe("router-pruna-p-video-upscale")?.kind, "router");
+  assert.equal(plannedUpscaleRecipe("router-bfl-video-upscale-v1")?.kind, "router");
+  assert.equal(plannedUpscaleRecipe("router-pruna-p-video-upscale"), undefined, "Pruna is a recipe now, not a plan");
   assert.equal(plannedUpscaleRecipe("nope"), undefined);
   const catalog = await defaultRecipes(workflowsDir, { mocks: true });
   assert.deepEqual(
-    catalog.filter((recipe) => recipe.kind !== "mock" && (recipe.capability === "video_upscale" || ids.includes(recipe.id))),
+    catalog.filter((recipe) => ids.includes(recipe.id)),
     [],
     "nothing planned is proposed or run",
   );
+});
+
+test("Pruna P-Video Upscale is the one runnable upscaler: queued on Router, unverified, a 9:16 clip by URL, a ceiling by whole seconds", async () => {
+  const catalog = await defaultRecipes(workflowsDir, { mocks: true });
+  const upscalers = recipesFor(catalog, "video_upscale");
+  assert.deepEqual(upscalers.map((recipe) => recipe.id), ["router-pruna-p-video-upscale", "mock-video-upscale"]);
+  const pruna = upscalers[0];
+  assert.ok(pruna.kind === "router");
+  assert.equal(pruna.model, "pruna/p-video-upscale");
+  assert.equal(pruna.delivery, "queued");
+  assert.equal(pruna.verified, null, "unverified until B29 logs a real run");
+  assert.equal(pruna.verifiedAspectRatios, undefined);
+  assert.deepEqual(pruna.fieldMap.video, { path: "input.video", encoding: "url" });
+  assert.equal(pruna.fieldMap.prompt, undefined, "an upscaler takes no prompt");
+  assert.equal(pruna.fieldMap.images, undefined);
+  assert.deepEqual(pruna.fieldMap.template, { input: { target: "1080p" } });
+  assert.deepEqual(recipeAspectRatios(pruna), ["9:16"]);
+  assert.deepEqual(pruna.limits.sizes, [[1080, 1920]]);
+  // 6.03 credits a second at 1080p (the pricing page), 15 s, 210 credits per USD, then 1.5 times.
+  const documented = (6.03 * 15) / 210;
+  assert.ok(Math.abs(pruna.ceilingUsd! / documented - 1.5) < 0.02, `ceiling ${pruna.ceilingUsd} is about 1.5 times ${documented.toFixed(3)}`);
+  assert.equal(ceilingFor(pruna, { prompt: "p", images: [] }), 0.65, "no length: the 15 s ceiling");
+  assert.equal(ceilingFor(pruna, { prompt: "p", images: [], durationSeconds: 15 }), 0.65);
+  // Billed in whole seconds of output: a 5.04 s crop reserves for 6 s, which covers 6 x 6.03 credits.
+  const short = ceilingFor(pruna, { prompt: "p", images: [], durationSeconds: 5.04 })!;
+  assert.equal(short, 0.26);
+  assert.ok(short * 210 >= 6 * 6.03);
 });

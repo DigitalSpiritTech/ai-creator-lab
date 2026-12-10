@@ -1,0 +1,47 @@
+{
+  "note": "Router's queued delivery for pruna/p-video-upscale and Comfy's upload storage, in the shapes the docs publish. Nothing here is from a real run: ids, URLs and signatures are placeholders.",
+  "sources": {
+    "queue": "https://docs.comfy.org/development/comfy-router/queue.md",
+    "model": "https://docs.comfy.org/development/comfy-router/models/pruna/p-video-upscale/code.md",
+    "schema": "https://docs.comfy.org/router-schemas/pruna/p-video-upscale.json",
+    "storage": "https://api.comfy.org/openapi (operation CreateCustomerStorageResource, POST /customers/storage)",
+    "pricing": "https://docs.comfy.org/tutorials/partner-nodes/pricing.md (Pruna, Video: P-Video Upscale)"
+  },
+  "request": {
+    "input": {
+      "target": "1080p",
+      "video": "https://storage.googleapis.com/comfy-customer-storage/fixture-customer/crop.mp4?X-Goog-Signature=opaque"
+    }
+  },
+  "submitted": {
+    "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+    "status": "IN_QUEUE",
+    "queue_position": 3,
+    "status_url": "https://api.comfy.org/v2/models/pruna/p-video-upscale/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21/status",
+    "response_url": "https://api.comfy.org/v2/models/pruna/p-video-upscale/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21",
+    "cancel_url": "https://api.comfy.org/v2/models/pruna/p-video-upscale/requests/6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21/cancel"
+  },
+  "status_note": "Status bodies; Router's pacing arrives as a Retry-After header (seconds) beside them, which the SDK reports as retryAfterMs.",
+  "status_in_queue": { "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21", "status": "IN_QUEUE", "queue_position": 2 },
+  "status_in_progress": { "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21", "status": "IN_PROGRESS", "queue_position": 0 },
+  "status_completed": { "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21", "status": "COMPLETED" },
+  "status_completed_refused": { "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21", "status": "COMPLETED", "error_type": "content_policy_violation" },
+  "status_completed_cancelled": { "request_id": "6f1a1a6e-6a53-4a5f-9d3a-2b3b0a1f9c21", "status": "COMPLETED", "error_type": "cancelled" },
+  "result_succeeded": {
+    "status": "succeeded",
+    "generation_url": "https://storage.googleapis.com/comfy-router-output/pruna/p-video-upscale/output.mp4"
+  },
+  "result_failed_moderation": {
+    "status": "failed",
+    "error": "The prediction was blocked by the safety checker.",
+    "moderation": { "blocked": true, "can_disable": false, "categories": ["sexual"], "phase": "output", "reason": "Output flagged by the safety checker.", "message": "Blocked." }
+  },
+  "result_failed": { "status": "failed", "error": "The source video could not be decoded." },
+  "result_canceled": { "status": "canceled", "message": "The prediction was canceled." },
+  "storage_created": {
+    "upload_url": "https://comfy-customer-storage.storage.googleapis.com/fixture-customer/crop.mp4?X-Goog-Signature=opaque-put",
+    "download_url": "https://storage.googleapis.com/comfy-customer-storage/fixture-customer/crop.mp4?X-Goog-Signature=opaque",
+    "expires_at": "2026-12-11T18:00:00Z",
+    "required_headers": { "Content-Type": "video/mp4" }
+  }
+}

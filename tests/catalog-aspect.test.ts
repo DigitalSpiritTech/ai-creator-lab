@@ -73,6 +73,8 @@ const EXPECTED: Record<string, string[]> = {
   "router-ltx-2.5-fast": ["9:16", "16:9"],
   "router-wan-3-i2v": ["9:16", "16:9", "1:1"],
   "router-wan-3-flf2v": ["9:16", "16:9", "1:1"],
+  // An upscaler keeps its clip's shape; this one takes the Short's 9:16 crop only.
+  "router-pruna-p-video-upscale": ["9:16"],
 };
 
 /** The ratios docs/VERIFICATION.md records a passing run at, per verified starter recipe. */
@@ -125,7 +127,8 @@ function workflowInput(recipe: WorkflowRecipe, ratio: AspectRatio) {
 function routerBody(recipe: RouterRecipe, ratio: AspectRatio) {
   const count = recipe.fieldMap.images?.min ?? 0;
   const png = { base64: "AAAA", mime: "image/png" };
-  return buildRouterBody(recipe, { prompt: "p", images: Array(count).fill("a.png"), aspectRatio: ratio }, Array(count).fill(png));
+  const clip = recipe.fieldMap.video ? { mime: "video/mp4" as const, url: "https://storage.googleapis.com/fixture/crop.mp4", base64: "AAAA" } : undefined;
+  return buildRouterBody(recipe, { prompt: "p", images: Array(count).fill("a.png"), aspectRatio: ratio, ...(clip ? { video: "crop.mp4" } : {}) }, Array(count).fill(png), "this beat", clip);
 }
 
 test("a width and height count as a named ratio only within 2 percent, the workflow executor's rule", () => {
@@ -206,12 +209,13 @@ test("the OpenAI image adapter offers only the ratios its three sizes are, so no
   }
 });
 
-test("a recipe without 16:9 is identified, and every starter picture recipe makes 16:9", async () => {
+test("a recipe without 16:9 is identified, and every starter picture recipe but the 9:16 upscaler makes 16:9", async () => {
   const recipes = await starterCatalog();
   const pictures = recipes.filter((recipe) => ["image", "video"].includes(capabilityMedia(recipe.capability)));
+  // An upscaler is never chosen by ratio (it keeps the shape of the clip it enlarges); the Shorts one takes 9:16 crops.
   assert.deepEqual(
     pictures.filter((recipe) => !supportsAspectRatio(recipe, "16:9")).map((recipe) => recipe.id),
-    [],
+    ["router-pruna-p-video-upscale"],
   );
   const portraitOnly = workflowRecipe({ sizes: [[576, 1024], [720, 1280]] });
   assert.equal(supportsAspectRatio(portraitOnly, "16:9"), false);

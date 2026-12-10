@@ -475,6 +475,40 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
       output: "wan",
     },
   }),
+  // The Shorts upscale path (F14). Request and result, from the schema Router validates against,
+  // https://docs.comfy.org/router-schemas/pruna/p-video-upscale.json: the body is `{ input: { video,
+  // target, fps?, turbo? } }`; `video` is a publicly readable http(s) URL (required when `fps` is
+  // omitted, at most 512 MiB), uploaded first (`./router-upload` in the executors); `target` sets the
+  // pixel area and keeps the clip's shape, so a 9:16 crop at "1080p" comes back 1080x1920; the result
+  // is `{ status: "succeeded", generation_url }`, an H.264 MP4 with the source's sound copied
+  // (https://docs.pruna.ai/en/stable/docs_pruna_endpoints/performance_models/p-video-upscale.html).
+  // Queued-only: https://docs.comfy.org/development/comfy-router/models/pruna/p-video-upscale/code.
+  // Price: 6.03 credits per second of returned video at 1080p up to 30 fps, rounded up to a whole
+  // second, and no pre-flight estimate (https://docs.comfy.org/tutorials/partner-nodes/pricing, Pruna,
+  // "Video: P-Video Upscale", read December 10, 2026). A 15 s beat is 90.45 credits (0.43 USD); the
+  // ceiling is 1.5 times that, scaled by the clip's length in whole seconds.
+  RouterRecipeSchema.parse({
+    id: "router-pruna-p-video-upscale",
+    kind: "router",
+    title: "Pruna P-Video Upscale on Comfy Router",
+    capability: "video_upscale",
+    openWeights: false,
+    verified: null,
+    costHint: "About 6 credits a second at 1080p (about 30 for 5 s, 90 for 15 s). No price before the run, so the ceiling for the clip's length is reserved. Not yet measured.",
+    ceilingUsd: 0.65,
+    limits: { aspectRatios: ["9:16"], sizes: [[1080, 1920]] },
+    defaults: { aspectRatio: "9:16", durationSeconds: 15 },
+    notes:
+      "Takes a Short's 9:16 crop of a horizontal clip and returns about 1080x1920 at the crop's own length and frame rate, with its sound. Pruna states no smallest input (its examples upscale 320x240 to 1080p), so the 324x576 LTX crop is within what it documents; unverified until a logged run. At most 1,200 frames at 1080p (50 s at 24 fps).",
+    provider: "pruna",
+    model: "pruna/p-video-upscale",
+    delivery: "queued",
+    fieldMap: {
+      template: { input: { target: "1080p" } },
+      video: { path: "input.video", encoding: "url" },
+      output: "pruna",
+    },
+  }),
 ];
 
 const MOCK_CAPABILITIES: Capability[] = ["text_to_image", "image_edit", "image_to_video", "first_last_to_video", "text_to_video", "speech_to_video", "text_to_speech", "speech_to_text", "video_upscale"];
