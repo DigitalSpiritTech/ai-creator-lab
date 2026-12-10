@@ -26,6 +26,7 @@ import { Textarea } from "@creator-lab/ui/textarea";
 import { callTool, errorMessage, rerenderProposal, submitProposal } from "@/lib/client/api";
 import { CAPABILITY_LABELS, budgetBlock, describeBudgetBlock, describeEstimate, describeSpendWarning, describeTarget, summarizeSubmit } from "@/lib/client/format";
 import type { GenerationProposal, SubmitResult } from "@/lib/client/types";
+import { ratioNote } from "@/lib/client/video";
 import { EDITED_PROMPT_LIMIT } from "@creator-lab/core/domain/shot-spec";
 import type { BudgetCrossing, SpendWarning } from "@creator-lab/core/domain/spend";
 
@@ -48,6 +49,15 @@ export interface ProposalCardProps {
   onSubmitted?: (results: SubmitResult[]) => void;
   /** Initial state, for rendering a decided card again. */
   initial?: GateState;
+}
+
+/** "2 images, 1 clip": a proposal's references by kind (a clip to upscale, a voice recording, images). */
+export function describeReferences(references: readonly { role: string }[]): string {
+  const clips = references.filter((reference) => reference.role === "video").length;
+  const voices = references.filter((reference) => reference.role === "voice").length;
+  const images = references.length - clips - voices;
+  const part = (count: number, noun: string) => (count ? `${count} ${noun}${count === 1 ? "" : "s"}` : "");
+  return [part(images, "image"), part(clips, "clip"), part(voices, "voice recording")].filter(Boolean).join(", ");
 }
 
 /** Image references the recipe must take (a voice recording is not one). */
@@ -73,7 +83,13 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
   const draftTooLong = draft.trim().length > EDITED_PROMPT_LIMIT;
   const draftEmpty = draft.trim().length === 0;
   const optionsWanted = !autoApprove && !initial && (pending || gate.state === "submitted");
-  const { view: options, error: optionsError } = useRecipeOptions(project ? proposal.projectId : undefined, { capability: proposal.capability, references: imageReferences(proposal) }, optionsWanted);
+  const { view: options, error: optionsError } = useRecipeOptions(
+    project ? proposal.projectId : undefined,
+    { capability: proposal.capability, references: imageReferences(proposal), ...(proposal.aspectRatio ? { aspectRatio: proposal.aspectRatio } : {}) },
+    optionsWanted,
+  );
+  const current = options?.options.find((option) => option.id === proposal.recipeId);
+  const unverifiedRatio = current ? ratioNote(current, options?.aspectRatio ?? proposal.aspectRatio) : null;
 
   function submit(confirmUnquoted = false) {
     setGate({ state: "submitting" });
@@ -194,6 +210,15 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
             proposal.recipeTitle
           )}
         </dd>
+        {proposal.aspectRatio ? (
+          <>
+            <dt className="text-muted-foreground">Shape</dt>
+            <dd className="flex flex-wrap items-center gap-2">
+              {proposal.aspectRatio}
+              {unverifiedRatio ? <Badge variant="outline" className="border-amber-500/60 text-amber-700 dark:text-amber-400">{unverifiedRatio}</Badge> : null}
+            </dd>
+          </>
+        ) : null}
         <dt className="text-muted-foreground">Candidates</dt>
         <dd>{proposal.count}</dd>
         <dt className="text-muted-foreground">Estimated cost</dt>
@@ -201,7 +226,7 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
         {proposal.references.length ? (
           <>
             <dt className="text-muted-foreground">References</dt>
-            <dd>{proposal.references.length} image{proposal.references.length === 1 ? "" : "s"}</dd>
+            <dd>{describeReferences(proposal.references)}</dd>
           </>
         ) : null}
       </dl>

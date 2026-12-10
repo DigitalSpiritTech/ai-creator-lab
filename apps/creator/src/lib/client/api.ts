@@ -107,8 +107,17 @@ export function rerenderProposal(proposal: GenerationProposal, recipeId: string,
   return sendJson(`/api/projects/${proposal.projectId}/proposals/rerender`, { proposal, recipeId, ...(count ? { count } : {}) });
 }
 
-/** What the recipe selector lists: for a capability and reference count, or for a candidate's own job. */
-export function getRecipeOptions(projectId: string, query: { capability: string; references: number } | { assetId: string }): Promise<RecipeOptionsView> {
-  const params = new URLSearchParams("assetId" in query ? { assetId: query.assetId } : { capability: query.capability, references: String(query.references) });
-  return getJson(`/api/projects/${projectId}/recipe-options?${params.toString()}`);
+/** A recipe selector query: a capability, reference count, and (optionally) the aspect ratio, or a candidate's own job. */
+export type RecipeOptionsQuery = { capability: string; references: number; aspectRatio?: string } | { assetId: string };
+
+/** The query string for `getRecipeOptions`. */
+export function recipeOptionsParams(query: RecipeOptionsQuery): string {
+  if ("assetId" in query) return new URLSearchParams({ assetId: query.assetId }).toString();
+  return new URLSearchParams({ capability: query.capability, references: String(query.references), ...(query.aspectRatio ? { aspectRatio: query.aspectRatio } : {}) }).toString();
+}
+
+/** What the recipe selector lists: for a capability, reference count, and ratio, or for a candidate's own job. */
+export function getRecipeOptions(projectId: string, query: RecipeOptionsQuery): Promise<RecipeOptionsView> {
+  const params = recipeOptionsParams(query);
+  return getJson(`/api/projects/${projectId}/recipe-options?${params}`);
 }

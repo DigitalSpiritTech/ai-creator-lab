@@ -1,9 +1,11 @@
 /**
  * What the proposal card's recipe selector lists (`recipe_options`): recipes available on the
- * configured backends for a capability and reference count, or for the job behind a candidate.
+ * configured backends for a capability, reference count, and aspect ratio, or for the job behind a
+ * candidate.
  * @packageDocumentation
  */
 import { z } from "zod";
+import { AspectRatioSchema } from "@creator-lab/core/catalog";
 import { CapabilitySchema } from "@creator-lab/core/domain/capability";
 import { IdSchema } from "@creator-lab/core/domain/common";
 import { callTool } from "@/server/tools";
@@ -14,6 +16,7 @@ export const dynamic = "force-dynamic";
 const QuerySchema = z.object({
   capability: CapabilitySchema.optional(),
   references: z.coerce.number().int().min(0).max(16).optional(),
+  aspectRatio: AspectRatioSchema.optional(),
   assetId: IdSchema.optional(),
 });
 
