@@ -1,7 +1,8 @@
 /**
  * The project as the creative director sees it each turn: a compact snapshot read from the store,
- * the next step in the 13-step UGC Creator flow, and guidance for that step (including the exact
- * face and body prompts, so the model never writes its own identity prompt).
+ * the next step in the 13-step UGC Creator flow, and guidance for that step (the tools to call with
+ * their ids, so the model never writes its own identity prompt). A Video Studio project (content
+ * type `video`) follows the Video's flow in `video-stage.ts`.
  * @packageDocumentation
  */
 import type { ContentPiece } from "@creator-lab/core/domain/content";
@@ -12,21 +13,27 @@ import type { Project } from "@creator-lab/core/domain/project";
 import { QUICK_AD, quickAdProgress } from "@creator-lab/core/domain/quick-ad";
 import type { Script } from "@creator-lab/core/domain/script";
 import { UGC_AD_STEPS, type UgcAdStepId } from "@creator-lab/content-ugc-ad";
+import type { PluginRegistry } from "@creator-lab/core/registry";
+import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
-import { checklistText } from "@/server/agent/prompts/checklists";
-import { BACKDROP_NAMES, BODY_REFERENCE, FACE_LOCK, backdropFor } from "@creator-lab/recipes/prompts";
+import { beatStage, referenceStage, running, short, waiting } from "@/server/agent/stage-shared";
+import { VIDEO_CONTENT_TYPE, type VideoStepId, isShort, nextVideoStage, videoStateLines } from "@/server/agent/video-stage";
 
 export interface ProjectSnapshot {
   project: Project;
   character?: { item: CharacterItem; link: CharacterLink };
   product?: ProductItem;
   sets: SetItem[];
-  /** The newest script, at its newest version. */
+  /** The newest script, at its newest version (in a Video Studio project, the newest one no Short uses). */
   script?: Script;
-  /** The newest Ad. */
+  /** The newest Ad (in a Video Studio project, the newest Video). */
   content?: ContentPiece;
   /** Finished exports of the newest Ad. */
   completedExports: number;
+  /** The project's content type, from its App through the plugin registry ("ad", "video", ...). */
+  contentType?: string;
+  /** A Video Studio project's Shorts, newest first, each with its own script and finished exports. */
+  shorts?: { piece: ContentPiece; script?: Script; completedExports: number }[];
   /** Which locked references are uploaded photos rather than generated images. */
   uploads: { face: boolean; body: boolean; sheet: boolean };
   /** Active candidates still waiting for a decision. */
@@ -40,8 +47,8 @@ export interface ProjectSnapshot {
   preferences: ProjectPreferences;
 }
 
-/** Reads the snapshot. Returns undefined when the project does not exist. */
-export function loadSnapshot(store: Store, projectId: string): ProjectSnapshot | undefined {
+/** Reads the snapshot. Returns undefined when the project does not exist. The content type comes from the project's App through `registry`. */
+export function loadSnapshot(store: Store, projectId: string, registry: Pick<PluginRegistry, "contentTypeForApp"> = serverPlugins): ProjectSnapshot | undefined {
   const project = store.projects.get(projectId);
   if (!project) return undefined;
   let character: ProjectSnapshot["character"];
@@ -56,10 +63,16 @@ export function loadSnapshot(store: Store, projectId: string): ProjectSnapshot |
     if (!product && item.kind === "product") product = item;
     if (item.kind === "set") sets.push(item);
   }
-  const scripts = store.scripts.listByProject(projectId);
-  const script = scripts.sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  const contents = store.content.listByProject(projectId);
-  const content = contents.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const contentType = registry.contentTypeForApp(project.appId)?.id;
+  const scripts = store.scripts.listByProject(projectId).sort((a, b) => b.updatedAt - a.updatedAt);
+  const contents = store.content.listByProject(projectId).sort((a, b) => b.updatedAt - a.updatedAt);
+  // A Video Studio project holds the Video and the Shorts cut from it, each with its own script.
+  const video = contentType === VIDEO_CONTENT_TYPE;
+  const shortPieces = video ? contents.filter(isShort) : [];
+  const shortScripts = new Set(shortPieces.map((piece) => piece.scriptId));
+  const script = video ? scripts.find((entry) => !shortScripts.has(entry.id)) : scripts[0];
+  const content = video ? contents.find((piece) => !isShort(piece)) : contents[0];
+  const completed = (piece: ContentPiece) => store.content.listExports(piece.id).filter((record) => record.status === "completed").length;
   const jobs = store.jobs.listByProject(projectId);
   const targetOf = new Map(jobs.map((job) => [job.id, job.request.target]));
   const candidates: ProjectSnapshot["candidates"] = { face: [], body: [], sheet: [] };
@@ -90,7 +103,17 @@ export function loadSnapshot(store: Store, projectId: string): ProjectSnapshot |
       body: uploaded(character?.item.bible.references.bodyAssetId),
       sheet: uploaded(character?.link.sheetAssetId),
     },
-    completedExports: content ? store.content.listExports(content.id).filter((record) => record.status === "completed").length : 0,
+    completedExports: content ? completed(content) : 0,
+    ...(contentType ? { contentType } : {}),
+    ...(video
+      ? {
+          shorts: shortPieces.map((piece) => ({
+            piece,
+            script: scripts.find((entry) => entry.id === piece.scriptId),
+            completedExports: completed(piece),
+          })),
+        }
+      : {}),
     candidates,
     runningJobs: jobs.filter((job) => job.status !== "completed" && job.status !== "failed").map((job) => ({ id: job.id, target: job.request.target })),
     libraryCharacters: library.filter((item): item is CharacterItem => item.kind === "character"),
@@ -99,12 +122,15 @@ export function loadSnapshot(store: Store, projectId: string): ProjectSnapshot |
   };
 }
 
-/** The UGC Ad plugin's steps (`@creator-lab/content-ugc-ad`); a test checks the numbers and titles match. */
-export type StageId = UgcAdStepId;
+/**
+ * The UGC Ad plugin's steps (`@creator-lab/content-ugc-ad`; a test checks the numbers and titles
+ * match), and the Video's (brief to assemble, then shorts).
+ */
+export type StageId = UgcAdStepId | VideoStepId;
 
 export interface Stage {
   id: StageId;
-  /** The step number in the UGC Creator flow of docs/PRODUCT.md. */
+  /** The step number in the project's flow (docs/PRODUCT.md). */
   step: number;
   title: string;
   guidance: string;
@@ -118,29 +144,6 @@ export function stepOf(id: StageId): Pick<Stage, "id" | "step" | "title"> {
   if (!step) throw new Error(`The UGC Ad plugin has no step ${id}.`);
   return { id, step: step.number, title: step.title };
 }
-
-function running(snapshot: ProjectSnapshot, matches: (target: GenerationTarget) => boolean): number {
-  return snapshot.runningJobs.filter((job) => matches(job.target)).length;
-}
-
-function waiting(what: string, ids: string[], checklist: Parameters<typeof checklistText>[0], then: string): string {
-  return [
-    `${ids.length} ${what} candidate${ids.length === 1 ? " is" : "s are"} waiting for the user in the workspace: ${ids.join(", ")}.`,
-    `Tell the user what to look for, briefly:\n${checklistText(checklist)}`,
-    then,
-  ].join("\n");
-}
-
-function bibleFields(item: CharacterItem): Record<string, unknown> {
-  const { references, version, ...fields } = item.bible;
-  void references;
-  void version;
-  return fields;
-}
-
-/** The first unfinished step of the flow, with what to do there. */
-const UPLOAD_FACE =
-  "If this character is a real person the user has photos of, do not generate a face: ask them to upload a clear face photo to the face slot on the Assets tab (the chat is text only) and continue once it is locked.";
 
 /**
  * The Quick Ad's next step (an Ad in quick mode): the frame, the clip, then the export, each an
@@ -189,8 +192,13 @@ function quickStage(snapshot: ProjectSnapshot, content: ContentPiece): Stage {
   return { ...stepOf("next"), guidance: "The Quick Ad is exported. Offer another Quick Ad (start_quick_ad), or the full flow with a locked character for a longer ad." };
 }
 
+/**
+ * The first unfinished step of the project's flow, with what to do there: the Ad's flow, or the
+ * Video's ({@link nextVideoStage}) when the project's content type is `video`.
+ */
 export function nextStage(snapshot: ProjectSnapshot): Stage {
-  const { project, character, product, script, content, candidates } = snapshot;
+  if (snapshot.contentType === VIDEO_CONTENT_TYPE) return nextVideoStage(snapshot);
+  const { project, character, product, script, content } = snapshot;
   if (content?.mode === "quick") return quickStage(snapshot, content);
   if (!project.brief) {
     return {
@@ -199,76 +207,8 @@ export function nextStage(snapshot: ProjectSnapshot): Stage {
         "Find out what they are selling, who buys it, where the ad will run, and the tone. Take what they already said, ask for the rest one question at a time with a default, then call save_brief. If they want a Quick Ad (two lines, one frame, one talking clip), call start_quick_ad with projectId and the two lines instead.",
     };
   }
-  if (!character) {
-    const library = snapshot.libraryCharacters.slice(0, 3);
-    const reuse = library.length
-      ? [
-          `The Library already has ${library.map((item) => `${item.bible.name} (characterId ${item.id}, face ${item.bible.references.faceAssetId ? "locked" : "not locked"}, body ${item.bible.references.bodyAssetId ? "locked" : "not locked"})`).join("; ")}.`,
-          "Offer to reuse one (default: the first) or build someone new. To reuse, call save_character_bible with characterId, this projectId, and the bible below copied exactly. Change nothing about identity unless the user asks.",
-          ...library.map((item) => `Bible of ${item.bible.name}: ${JSON.stringify(bibleFields(item))}`),
-        ].join("\n")
-      : "";
-    return {
-      ...stepOf("character"),
-      guidance: [
-        reuse,
-        "To build a new character, ask at most eight short questions with defaults (who would the buyer trust, age range, look, hair, style of dress, how they talk, one memorable detail, anything they must never do). Show the draft bible as a short list, then save_character_bible with projectId. The visualCore is one sentence under 60 words; boundaries always include no health-outcome claims and no competitor names unless the user says otherwise.",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    };
-  }
-  const { item, link } = character;
-  const { faceAssetId, bodyAssetId } = item.bible.references;
-  if (!faceAssetId) {
-    if (candidates.face.length) {
-      return { ...stepOf("face"), guidance: waiting("face", candidates.face, "face", 'When the user picks one, call select_reference with slot "face" and confirm the name.') };
-    }
-    if (running(snapshot, (target) => target.kind === "character_reference" && target.slot === "face")) {
-      return { ...stepOf("face"), guidance: "Face candidates are generating. Say they will appear in the workspace and what to look for." };
-    }
-    return {
-      ...stepOf("face"),
-      guidance: `${UPLOAD_FACE} Otherwise propose the face lock: generate_face_candidates with projectId ${project.id} and characterId ${item.id} (${FACE_LOCK.count} ${FACE_LOCK.aspectRatio} candidates; the tool writes the face prompt from the bible in the chosen model's style).`,
-    };
-  }
-  if (!bodyAssetId) {
-    if (candidates.body.length) {
-      return { ...stepOf("body"), guidance: waiting("body", candidates.body, "body", 'When the user picks one, call select_reference with slot "body".') };
-    }
-    if (running(snapshot, (target) => target.kind === "character_reference" && target.slot === "body")) {
-      return { ...stepOf("body"), guidance: "Body candidates are generating. Say they will appear in the workspace and what to look for." };
-    }
-    const fromPhoto = snapshot.uploads.face;
-    return {
-      ...stepOf("body"),
-      guidance: `${fromPhoto ? "The face is an uploaded photo of a real person. Suggest uploading a full-body photo to the body slot on the Assets tab; or, if they prefer," : "Propose the body reference:"} generate_body_reference with projectId ${project.id} and characterId ${item.id} (${BODY_REFERENCE.count} ${BODY_REFERENCE.aspectRatio} candidates from the locked face ${faceAssetId}; the tool writes the athleticwear prompt).`,
-    };
-  }
-  if (!link.sheetAssetId) {
-    const photoNote = snapshot.uploads.face
-      ? "\nThe face is a real person's uploaded photo: say the sheet can still be generated from the photos and recommend it, so every shot matches; or they can upload their own sheet on the Assets tab."
-      : "";
-    if (!link.wardrobe) {
-      return {
-        ...stepOf("sheet"),
-        guidance: `Pick this project's outfit. Suggest the one from the bible's wardrobe defaults that suits the brief and has a clear tone difference from gray (${item.bible.wardrobeDefaults.map((outfit) => `"${outfit}" (${BACKDROP_NAMES[backdropFor(outfit)]} background)`).join(", ")}) as the default, or the user names one. Then call generate_reference_sheet with projectId, characterId ${item.id}, and that wardrobe, and say which background the sheet uses.${photoNote}`,
-      };
-    }
-    if (candidates.sheet.length) {
-      return {
-        ...stepOf("sheet"),
-        guidance: waiting("reference sheet", candidates.sheet, "sheet", "Ask them to inspect at full size. When they choose, call approve with kind sheet. Small flaws: refine_still on that sheet instead of regenerating."),
-      };
-    }
-    if (running(snapshot, (target) => target.kind === "reference_sheet")) {
-      return { ...stepOf("sheet"), guidance: "Reference sheets are generating. Say they will appear in the workspace and what to look for." };
-    }
-    return {
-      ...stepOf("sheet"),
-      guidance: `Propose the reference sheet in "${link.wardrobe}": generate_reference_sheet with projectId ${project.id} and characterId ${item.id}.${photoNote}`,
-    };
-  }
+  const reference = referenceStage(snapshot, stepOf);
+  if (reference || !character) return reference ?? { ...stepOf("character"), guidance: "" };
   if (!product) {
     const library = snapshot.libraryProducts.slice(0, 3);
     return {
@@ -294,58 +234,12 @@ export function nextStage(snapshot: ProjectSnapshot): Stage {
   if (content.scriptVersion !== script.version) {
     return { ...stepOf("shots"), guidance: `The script is at version ${script.version} but the Ad uses ${content.scriptVersion}: call plan_shots with contentId ${content.id} to bring it up to date.` };
   }
-  const stillBeat = content.shots.find((shot) => shot.still.state !== "approved");
-  if (stillBeat) {
-    const slot = stillBeat.still;
-    if (slot.state === "open") {
-      return {
-        ...stepOf("stills"),
-        guidance: waiting(`beat ${stillBeat.beatIndex} still`, slot.candidateIds, "still", `When the user chooses, call approve with kind still, contentId ${content.id}, beatIndex ${stillBeat.beatIndex}. Close but not right: refine_still.`),
-      };
-    }
-    return { ...stepOf("stills"), guidance: `Propose the start frame for beat ${stillBeat.beatIndex}: compose_still with contentId ${content.id} and beatIndex ${stillBeat.beatIndex}.` };
-  }
-  const clipBeat = content.shots.find((shot) => shot.clip.state !== "approved");
-  if (clipBeat) {
-    const slot = clipBeat.clip;
-    if (slot.state === "open") {
-      return {
-        ...stepOf("clips"),
-        guidance: waiting(`beat ${clipBeat.beatIndex} clip`, slot.candidateIds, "clip", `When the user chooses, call approve with kind clip, contentId ${content.id}, beatIndex ${clipBeat.beatIndex}.`),
-      };
-    }
-    return { ...stepOf("clips"), guidance: `Propose the clip for beat ${clipBeat.beatIndex}: generate_clip with contentId ${content.id} and beatIndex ${clipBeat.beatIndex}.` };
-  }
-  const voiceBeat = content.shots.find((shot) => {
-    const beat = script.beats[shot.beatIndex - 1];
-    return beat && beat.type !== "talking" && beat.spokenLine.trim().length > 0 && shot.voice.state !== "approved";
-  });
-  if (voiceBeat) {
-    const slot = voiceBeat.voice;
-    if (slot.state === "open") {
-      return {
-        ...stepOf("voice"),
-        guidance: waiting(`beat ${voiceBeat.beatIndex} voice-over`, slot.candidateIds, "voice", `When the user chooses, call approve with kind voice, contentId ${content.id}, beatIndex ${voiceBeat.beatIndex}. Say the recording plays on the Shots tab.`),
-      };
-    }
-    if (running(snapshot, (target) => target.kind === "shot" && target.slot === "voice" && target.beatIndex === voiceBeat.beatIndex)) {
-      return { ...stepOf("voice"), guidance: `Beat ${voiceBeat.beatIndex}'s voice-over is generating. Say it will appear on the Shots tab.` };
-    }
-    const sample = item.bible.references.voiceAssetId ? "the character's voice sample" : "the first approved talking clip's voice";
-    return {
-      ...stepOf("voice"),
-      guidance: `Beat ${voiceBeat.beatIndex} is ${script.beats[voiceBeat.beatIndex - 1]?.type === "broll" ? "b-roll" : "a text card"} with a line and no approved voice-over. Propose it: generate_voice_over with projectId ${project.id} and beatIndex ${voiceBeat.beatIndex} (cloned from ${sample}). If the user would rather skip voice-overs, go on to assembling; those beats keep ambient sound only.`,
-    };
-  }
+  const beat = beatStage(snapshot, content, script, character.item, stepOf);
+  if (beat) return beat;
   if (snapshot.completedExports === 0) {
     return { ...stepOf("assemble"), guidance: `Every beat has an approved clip${content.shots.some((shot) => shot.voice.state === "approved") ? " and the voice-overs are approved" : ""}. Offer to assemble: assemble_ad with contentId ${content.id} (captions on by default).` };
   }
   return { ...stepOf("next"), guidance: "Offer another ad in this project, or a new project with the same character." };
-}
-
-function short(value: string, max = 120): string {
-  const flat = value.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
 /** The snapshot as compact text for the system prompt, ids included so tools can be called. */
@@ -354,7 +248,7 @@ export function renderSnapshot(snapshot: ProjectSnapshot): string {
   const lines = [`Project "${project.name}" (projectId ${project.id}).`];
   lines.push(
     project.brief
-      ? `Brief: selling ${short(project.brief.productSummary)}; audience ${short(project.brief.audience)}; platforms ${project.brief.platforms.join(", ")}; tone ${short(project.brief.tone)}.`
+      ? `Brief: ${snapshot.contentType === VIDEO_CONTENT_TYPE ? "about" : "selling"} ${short(project.brief.productSummary)}; audience ${short(project.brief.audience)}; platforms ${project.brief.platforms.join(", ")}; tone ${short(project.brief.tone)}.`
       : "Brief: not saved yet.",
   );
   if (character) {
@@ -380,7 +274,9 @@ export function renderSnapshot(snapshot: ProjectSnapshot): string {
   if (snapshot.sets.length) {
     lines.push(`Sets: ${snapshot.sets.map((set) => `${set.name} (setId ${set.id}, ${set.imageAssetIds.length} photo${set.imageAssetIds.length === 1 ? "" : "s"})`).join("; ")}. A beat whose setting names a set uses its photo.`);
   }
-  if (script) {
+  if (snapshot.contentType === VIDEO_CONTENT_TYPE) {
+    lines.push(...videoStateLines(snapshot));
+  } else if (script) {
     lines.push(`Script: "${script.title}" (scriptId ${script.id}, version ${script.version}), ${script.beats.length} beats:`);
     for (const beat of script.beats) {
       const spoken = beat.spokenLine ? ` ${beat.type === "talking" ? "says" : "voice-over"} "${beat.spokenLine}"` : " (silent)";
@@ -390,7 +286,7 @@ export function renderSnapshot(snapshot: ProjectSnapshot): string {
   } else {
     lines.push("Script: none yet.");
   }
-  if (content) {
+  if (content && snapshot.contentType !== VIDEO_CONTENT_TYPE) {
     const shots = content.shots.map((shot) => {
       const describe = (slot: typeof shot.still) => (slot.state === "approved" ? "approved" : slot.state === "open" ? `${slot.candidateIds.length} candidates` : "empty");
       const beat = script?.beats[shot.beatIndex - 1];

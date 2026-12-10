@@ -235,7 +235,7 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
   let messages: ApiMessage[] = toApiMessages(window.messages);
   const last = messages.at(-1)!;
   messages = [...messages.slice(0, -1), { role: last.role, content: [...last.content.slice(0, -1), lastState, last.content.at(-1)!] }];
-  const system: StreamParams["system"] = plugin ? [{ text: plugin.assistant.systemPrompt, cache: true }] : systemPrompt();
+  const system: StreamParams["system"] = plugin ? [{ text: plugin.assistant.systemPrompt, cache: true }] : systemPrompt(contentTypeId);
   let usage: Usage = emptyUsage();
   const budget: TurnBudget = { toolCalls: 0, invalid: new Map() };
   const tools = agentTools(contentTypeId);

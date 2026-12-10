@@ -87,17 +87,44 @@ export function gptProductPhotoPrompt(spec: ProductPhotoSpec): string {
   );
 }
 
-const ACTIONS: Record<StillSpec["beat"]["type"], string> = {
-  talking: "mid-sentence, talking to a phone camera held at arm's length, relaxed natural expression, mouth slightly open as if speaking",
-  broll: "a close detail shot",
-  textcard: "a simple, uncluttered composition with calm empty space in the upper third for a caption added later",
+type Format = StillSpec["format"];
+
+/** The spec's format; a spec built without one is the vertical default. */
+function formatOf(spec: Pick<StillSpec, "format">): Format {
+  return spec.format === "16:9" ? "16:9" : "9:16";
+}
+
+const ACTIONS: Record<Format, Record<StillSpec["beat"]["type"], string>> = {
+  "9:16": {
+    talking: "mid-sentence, talking to a phone camera held at arm's length, relaxed natural expression, mouth slightly open as if speaking",
+    broll: "a close detail shot",
+    textcard: "a simple, uncluttered composition with calm empty space in the upper third for a caption added later",
+  },
+  "16:9": {
+    talking: "mid-sentence, talking to a camera at eye level, framed from the chest up near the center of the frame, relaxed natural expression, mouth slightly open as if speaking",
+    broll: "a close detail shot",
+    textcard: "a simple, uncluttered composition with calm empty space across the lower third for a caption added later",
+  },
 };
 
-export function gptStillPrompt(spec: StillSpec): string {
+/** What the frame is for, how it looks, and the interface it must not show, per format. */
+const FRAME: Record<Format, { use: string; style: string; chrome: string }> = {
+  "9:16": {
+    use: "Intended use: the start frame of one beat in a vertical 9:16 UGC video ad, a candid phone photo rather than a studio shot.",
+    style: "Style: photorealistic phone photo, natural light, real-world textures, candid UGC look, the photo itself filling the frame.",
+    chrome: "no camera app interface, buttons, icons, or phone frame",
+  },
+  "16:9": {
+    use: "Intended use: the start frame of one beat in a horizontal 16:9 creator video, a candid frame rather than a studio shot.",
+    style: "Style: photorealistic horizontal video frame, natural light, real-world textures, candid creator look, the photo itself filling the frame.",
+    chrome: "no camera app or video player interface, buttons, icons, or screen frame",
+  },
+};
+
+function identityRefs(spec: StillSpec): [number, string][] {
   const { beat, character, product, set } = spec;
   const refs: [number, string][] = [];
-  const inFrame = !!(spec.visualCore && character);
-  if (inFrame && character) {
+  if (spec.visualCore && character) {
     if (character.mode === "sheet") refs.push([character.image, "character reference sheet of the person (face, hair, build, outfit)"]);
     else {
       refs.push([character.face, "the person's face (identity)"]);
@@ -106,28 +133,67 @@ export function gptStillPrompt(spec: StillSpec): string {
   }
   if (product?.image) refs.push([product.image, beat.productVisible ? "product photo; reproduce this exact product" : "product photo, for reference only; the product is not in this shot"]);
   if (set?.image) refs.push([set.image, set.photo ? `photo of the real place (${inline(set.name)}); match its layout, furniture, and lighting` : `the location, ${inline(set.name)}`]);
+  return refs;
+}
 
+function who(character: NonNullable<StillSpec["character"]>): string {
+  return character.mode === "sheet" ? `the person in Image ${character.image}` : `the person in Image ${character.face}${character.body ? ` with the build of Image ${character.body}` : ""}`;
+}
+
+function keepIdentity(spec: StillSpec): string {
+  const { character } = spec;
+  if (!spec.visualCore || !character) return "";
+  const photographed = character.photographed ? ", matching the real person exactly as photographed" : "";
+  return character.mode === "sheet"
+    ? `keep the person's face, hair, build, and outfit exactly as in Image ${character.image}${photographed}; `
+    : `keep the person's face and hair exactly as in Image ${character.face}${photographed}; `;
+}
+
+function productLine({ beat, product }: StillSpec): string | undefined {
+  return product && beat.productVisible ? `Product: ${productAppearance(product)}${product.image ? `, the product from Image ${product.image}` : ""}, clearly visible, true to its shape, color, and materials.` : undefined;
+}
+
+export function gptStillPrompt(spec: StillSpec): string {
+  if (spec.recompose) return gptRecomposePrompt(spec);
+  const { beat, character, product, set } = spec;
+  const format = formatOf(spec);
+  const inFrame = !!(spec.visualCore && character);
   const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
   const scene = set?.image ? `the place in Image ${set.image}` : set ? clause(set.name) : beat.setting ? clause(beat.setting) : undefined;
   let subject: string | undefined;
   if (inFrame && character) {
-    const who = character.mode === "sheet" ? `the person in Image ${character.image}` : `the person in Image ${character.face}${character.body ? ` with the build of Image ${character.body}` : ""}`;
-    subject = `Subject: ${sentence(spec.visualCore!)} This is ${who}${spec.wardrobe ? `, wearing ${inline(spec.wardrobe)}` : ""}; ${ACTIONS[beat.type]}.`;
+    subject = `Subject: ${sentence(spec.visualCore!)} This is ${who(character)}${spec.wardrobe ? `, wearing ${inline(spec.wardrobe)}` : ""}; ${ACTIONS[format][beat.type]}.`;
   }
-  const keep = inFrame && character
-    ? character.mode === "sheet"
-      ? `keep the person's face, hair, build, and outfit exactly as in Image ${character.image}${character.photographed ? ", matching the real person exactly as photographed" : ""}; `
-      : `keep the person's face and hair exactly as in Image ${character.face}${character.photographed ? ", matching the real person exactly as photographed" : ""}; `
-    : "";
   return lines(
-    "Intended use: the start frame of one beat in a vertical 9:16 UGC video ad, a candid phone photo rather than a studio shot.",
-    images(refs),
+    FRAME[format].use,
+    images(identityRefs(spec)),
     scene ? `Scene: ${scene}.` : undefined,
     subject,
-    `Action: ${inFrame ? "" : `${ACTIONS[beat.type]}. `}${sentence(visual)}`,
-    product && beat.productVisible ? `Product: ${productAppearance(product)}${product.image ? `, the product from Image ${product.image}` : ""}, clearly visible, true to its shape, color, and materials.` : undefined,
-    "Style: photorealistic phone photo, natural light, real-world textures, candid UGC look, the photo itself filling the frame.",
-    `Constraints: ${keep}${inline(onlyDescribedObjects(visual))}${inFrame || beat.type === "talking" ? "" : "; no faces in frame"}; ${NO_PRODUCT_TEXT}; ${NO_TEXT}; no camera app interface, buttons, icons, or phone frame.`,
+    `Action: ${inFrame ? "" : `${ACTIONS[format][beat.type]}. `}${sentence(visual)}`,
+    productLine(spec),
+    FRAME[format].style,
+    `Constraints: ${keepIdentity(spec)}${inline(onlyDescribedObjects(visual))}${inFrame || beat.type === "talking" ? "" : "; no faces in frame"}; ${NO_PRODUCT_TEXT}; ${NO_TEXT}; ${FRAME[format].chrome}.`,
+  );
+}
+
+/**
+ * A Short's still from the source video's horizontal still (Image 1): an edit that recomposes the
+ * same moment as a vertical frame, extending the scene rather than stretching it.
+ */
+export function gptRecomposePrompt(spec: StillSpec): string {
+  const { beat, character, product } = spec;
+  const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
+  const subject =
+    spec.visualCore && character ? `Subject: ${sentence(spec.visualCore)} This is ${who(character)}${spec.wardrobe ? `, wearing ${inline(spec.wardrobe)}` : ""}.` : undefined;
+  return lines(
+    "Intended use: a vertical 9:16 version of one moment of a creator's horizontal video, for a Short: the same frame recomposed, not a new scene.",
+    images([[1, "the source frame (horizontal); keep this moment, person, product, set, and light"], ...identityRefs(spec)]),
+    "Edit: recompose Image 1 as a vertical 9:16 photo with the same person, product, set, light, and moment, reframed with the subject centered and nothing cut off at the head. Extend the scene above and below to fill the taller frame.",
+    subject,
+    `Moment: ${sentence(visual)}`,
+    productLine(spec),
+    FRAME["9:16"].style,
+    `Constraints: ${keepIdentity(spec)}do not stretch or squash the scene or the person${character || beat.type === "talking" ? "" : "; no faces in frame"}; ${NO_PRODUCT_TEXT}; ${NO_TEXT}; ${FRAME["9:16"].chrome}.`,
   );
 }
 

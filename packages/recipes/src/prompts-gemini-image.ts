@@ -70,26 +70,89 @@ export function geminiProductPhotoPrompt(spec: ProductPhotoSpec): string {
   ].join(" ");
 }
 
-const OPENINGS: Record<StillSpec["beat"]["type"], string> = {
-  talking: "A candid vertical phone photo for a UGC video ad, the start frame of a talking moment.",
-  broll: "A candid vertical close-up phone photo for a UGC video ad, a detail shot framed on hands and objects.",
-  textcard: "A calm, uncluttered vertical phone photo for a UGC video ad, with open, empty space in the upper third where a caption will be added later.",
+type Format = StillSpec["format"];
+
+const OPENINGS: Record<Format, Record<StillSpec["beat"]["type"], string>> = {
+  "9:16": {
+    talking: "A candid vertical phone photo for a UGC video ad, the start frame of a talking moment.",
+    broll: "A candid vertical close-up phone photo for a UGC video ad, a detail shot framed on hands and objects.",
+    textcard: "A calm, uncluttered vertical phone photo for a UGC video ad, with open, empty space in the upper third where a caption will be added later.",
+  },
+  "16:9": {
+    talking: "A candid horizontal 16:9 frame from a creator's video, the start frame of a talking moment.",
+    broll: "A candid horizontal 16:9 close-up frame from a creator's video, a detail shot framed on hands and objects.",
+    textcard: "A calm, uncluttered horizontal 16:9 frame from a creator's video, with open, empty space across the lower third where a caption will be added later.",
+  },
 };
 
+/** How the talking creator faces the camera, and what the photo looks like, per format. */
+const LOOK: Record<Format, { talking: string; real: string; whole: string }> = {
+  "9:16": {
+    talking: "They are mid-sentence, talking to a phone camera held at arm's length, with a relaxed, natural expression and lips slightly parted as if speaking.",
+    real: "like an unedited photo taken on a phone",
+    whole: "with no camera app interface or phone border",
+  },
+  "16:9": {
+    talking: "They are mid-sentence, talking to a camera at eye level, framed from the chest up near the center of the frame, with a relaxed, natural expression and lips slightly parted as if speaking.",
+    real: "like an unedited frame from a creator's video",
+    whole: "with no camera app or video player interface and no screen border",
+  },
+};
+
+/** The spec's format; a spec built without one is the vertical default. */
+function formatOf(spec: Pick<StillSpec, "format">): Format {
+  return spec.format === "16:9" ? "16:9" : "9:16";
+}
+
 export function geminiStillPrompt(spec: StillSpec): string {
-  const { beat, character, product, set } = spec;
-  const lines: string[] = [OPENINGS[beat.type]];
-  const wearing = spec.wardrobe ? `, wearing ${inline(spec.wardrobe)}` : "";
-  if (spec.visualCore && character) {
-    if (character.mode === "sheet") {
-      lines.push(`The person is the one in ${nthImage(character.image)}, the character reference sheet${wearing}. ${sentence(spec.visualCore)}`);
-    } else {
-      const body = character.body ? `, with the build of the person in ${nthImage(character.body)}` : "";
-      lines.push(`The person is the one in ${nthImage(character.face)}${body}${wearing}. ${sentence(spec.visualCore)}`);
-    }
-    if (beat.type === "talking") lines.push("They are mid-sentence, talking to a phone camera held at arm's length, with a relaxed, natural expression and lips slightly parted as if speaking.");
+  if (spec.recompose) return geminiRecomposePrompt(spec);
+  const { beat, character, product } = spec;
+  const look = LOOK[formatOf(spec)];
+  const lines: string[] = [OPENINGS[formatOf(spec)][beat.type]];
+  const identity = geminiIdentity(spec);
+  if (identity) {
+    lines.push(identity);
+    if (beat.type === "talking") lines.push(look.talking);
   }
   lines.push(sentence(product ? withoutProductName(beat.visual, product) : beat.visual));
+  lines.push(...geminiSettingAndProduct(spec));
+  lines.push(`The frame holds only the objects described here, in natural light with real-world textures, ${look.real}.`);
+  lines.push(`The photo itself fills the whole frame, ${look.whole}.`, CLEAN);
+  if (spec.visualCore && character) lines.push(...geminiKeep(character));
+  return lines.join(" ");
+}
+
+/**
+ * A Short's still from the source video's horizontal still (the first image): the same moment
+ * recomposed as a vertical frame, the scene extended rather than stretched.
+ */
+export function geminiRecomposePrompt(spec: StillSpec): string {
+  const { beat, character, product } = spec;
+  const lines: string[] = [
+    "Using the first image as the moment to keep, recompose it as a candid vertical 9:16 phone photo for a short video.",
+    "Keep the same person, product, set, light, and moment as the first image, reframed with the subject centered and nothing cut off at the head.",
+    "Extend the scene above and below to fill the taller frame, keeping every proportion true rather than stretching it.",
+  ];
+  const identity = geminiIdentity(spec);
+  if (identity) lines.push(identity);
+  lines.push(`The moment: ${sentence(product ? withoutProductName(beat.visual, product) : beat.visual)}`);
+  lines.push(...geminiSettingAndProduct(spec));
+  lines.push(`The photo itself fills the whole frame, ${LOOK["9:16"].whole}.`, CLEAN);
+  if (spec.visualCore && character) lines.push(...geminiKeep(character));
+  return lines.join(" ");
+}
+
+function geminiIdentity(spec: StillSpec): string | undefined {
+  const { character } = spec;
+  if (!spec.visualCore || !character) return undefined;
+  const wearing = spec.wardrobe ? `, wearing ${inline(spec.wardrobe)}` : "";
+  if (character.mode === "sheet") return `The person is the one in ${nthImage(character.image)}, the character reference sheet${wearing}. ${sentence(spec.visualCore)}`;
+  const body = character.body ? `, with the build of the person in ${nthImage(character.body)}` : "";
+  return `The person is the one in ${nthImage(character.face)}${body}${wearing}. ${sentence(spec.visualCore)}`;
+}
+
+function geminiSettingAndProduct({ beat, product, set }: StillSpec): string[] {
+  const lines: string[] = [];
   if (set?.image && set.photo) lines.push(`The setting is the place in ${nthImage(set.image)} (${inline(set.name)}), with the same layout, furniture, and light.`);
   else if (set?.image) lines.push(`The setting is the location in ${nthImage(set.image)}, ${inline(set.name)}.`);
   else if (set) lines.push(`The setting is ${inline(set.name)}.`);
@@ -100,17 +163,15 @@ export function geminiStillPrompt(spec: StillSpec): string {
   } else if (product?.image) {
     lines.push(`The product from ${nthImage(product.image)} stays out of this shot.`);
   }
-  lines.push("The frame holds only the objects described here, in natural light with real-world textures, like an unedited photo taken on a phone.");
-  lines.push("The photo itself fills the whole frame, with no camera app interface or phone border.", CLEAN);
-  if (spec.visualCore && character) {
-    lines.push(
-      character.mode === "sheet"
-        ? `Keep the person's face, hair, build, and outfit exactly as in ${nthImage(character.image)}.`
-        : `Keep the person's face and hair exactly as in ${nthImage(character.face)}.`,
-    );
-    if (character.photographed) lines.push(PHOTO_MATCH);
-  }
-  return lines.join(" ");
+  return lines;
+}
+
+function geminiKeep(character: NonNullable<StillSpec["character"]>): string[] {
+  const keep =
+    character.mode === "sheet"
+      ? `Keep the person's face, hair, build, and outfit exactly as in ${nthImage(character.image)}.`
+      : `Keep the person's face and hair exactly as in ${nthImage(character.face)}.`;
+  return character.photographed ? [keep, PHOTO_MATCH] : [keep];
 }
 
 export function geminiRefinePrompt(spec: RefineSpec): string {

@@ -8,6 +8,7 @@
  * script: a model that reads a brand name prints it on the product.
  * @packageDocumentation
  */
+import type { ContentFormat, Recompose } from "@creator-lab/core/domain/format";
 import type { CharacterBible } from "@creator-lab/core/domain/library";
 import type { Beat } from "@creator-lab/core/domain/script";
 
@@ -257,33 +258,88 @@ export interface StillPromptParts {
   product?: ProductLook & { image?: number };
   /** A Library set, referenced by image number when it has one; `photo` marks a real place's photo. */
   set?: { name: string; image?: number; photo?: boolean };
+  /** The content piece's shape: a vertical Ad or Short (the default) or a horizontal Video. */
+  format?: ContentFormat;
+  /** A Short's still remade from the source video's approved horizontal still, which is reference image 1. */
+  recompose?: Recompose;
 }
 
-const STILL_FRAMING: Record<Beat["type"], string> = {
-  talking: "Mid-sentence, talking to a phone camera held at arm's length, relaxed natural expression, mouth slightly open as if speaking.",
-  broll: "Close detail shot.",
-  textcard: "Simple uncluttered composition with calm empty space in the upper third for a caption added later.",
+const STILL_FRAMING: Record<ContentFormat, Record<Beat["type"], string>> = {
+  "9:16": {
+    talking: "Mid-sentence, talking to a phone camera held at arm's length, relaxed natural expression, mouth slightly open as if speaking.",
+    broll: "Close detail shot.",
+    textcard: "Simple uncluttered composition with calm empty space in the upper third for a caption added later.",
+  },
+  "16:9": {
+    talking: "Mid-sentence, talking to a camera at eye level, framed from the chest up near the center of the frame, relaxed natural expression, mouth slightly open as if speaking.",
+    broll: "Close detail shot.",
+    textcard: "Simple uncluttered composition with calm empty space across the lower third for a caption added later.",
+  },
+};
+
+/** The frame's shape and look: the same candid creator look in both formats. */
+const STILL_LOOK: Record<ContentFormat, string> = {
+  "9:16": "Vertical 9:16 phone photo, natural light, candid UGC look. The photo itself, full frame, not a screenshot: no camera app interface, buttons, icons, or phone frame.",
+  "16:9": "Horizontal 16:9 video frame, natural light, candid creator look. The photo itself, full frame, not a screenshot: no camera app or video player interface, buttons, icons, or screen frame.",
 };
 
 /**
+ * The recompose instruction for a Short's still (PRD F14): the moment in reference image 1, the
+ * source video's approved horizontal still, made vertical by extending the scene, never by
+ * stretching it or cropping the person.
+ */
+export const RECOMPOSE = [
+  "Recompose reference image 1 as a vertical 9:16 photo of the same moment.",
+  "Keep the same person, product, set, light, and moment as image 1, reframed with the subject centered and nothing cut off at the head.",
+  "Extend the scene above and below to fill the taller frame; do not stretch or squash it.",
+].join(" ");
+
+/**
  * A start-frame prompt for one beat. Reference images are numbered as the tool attaches them: the
- * approved sheet as image 1 (or the face, then the body), then the product, then the set.
+ * approved sheet as image 1 (or the face, then the body), then the product, then the set. The
+ * framing and the look follow the format (vertical by default); a recompose renders
+ * {@link recomposePrompt} instead.
  */
 export function stillPrompt(parts: StillPromptParts): string {
-  const { beat, bible, character, product, set } = parts;
-  const wearing = parts.wardrobe ? `, wearing ${inline(parts.wardrobe)}` : "";
-  const lines: string[] = [];
-  if (bible && character) {
-    lines.push(sentence(bible.visualCore));
-    if (character.mode === "sheet") {
-      lines.push(`The person shown in the character reference sheet, reference image ${character.image}${wearing}.`);
-    } else {
-      const body = character.body ? ` with the build of reference image ${character.body}` : "";
-      lines.push(`The person in reference image ${character.face}${body}${wearing}.`);
-    }
-  }
+  if (parts.recompose) return recomposePrompt(parts);
+  const { beat, bible, character, product } = parts;
+  const format = parts.format ?? "9:16";
+  const lines: string[] = [...stillIdentity(parts)];
   const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
-  lines.push(STILL_FRAMING[beat.type], sentence(visual));
+  lines.push(STILL_FRAMING[format][beat.type], sentence(visual));
+  lines.push(...stillSettingAndProduct(parts));
+  lines.push(onlyDescribedObjects(visual));
+  if (!character && beat.type !== "talking") lines.push("No faces in frame.");
+  lines.push(STILL_LOOK[format], NO_TEXT);
+  if (bible && character) lines.push(...stillPreserve(character));
+  return lines.join(" ");
+}
+
+/**
+ * A Short's still regenerated from the source video's approved horizontal still (reference image 1):
+ * the same moment recomposed as a vertical frame. The other references (sheet or face and body,
+ * product, set) follow it and keep identity and product exact while the scene is extended.
+ */
+export function recomposePrompt(parts: StillPromptParts): string {
+  const { beat, bible, character, product } = parts;
+  const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
+  const lines: string[] = [RECOMPOSE, ...stillIdentity(parts), `The moment: ${sentence(visual)}`, ...stillSettingAndProduct(parts)];
+  if (!character && beat.type !== "talking") lines.push("No faces in frame.");
+  lines.push(STILL_LOOK["9:16"], NO_TEXT);
+  if (bible && character) lines.push(...stillPreserve(character));
+  return lines.join(" ");
+}
+
+function stillIdentity({ bible, character, wardrobe }: StillPromptParts): string[] {
+  if (!bible || !character) return [];
+  const wearing = wardrobe ? `, wearing ${inline(wardrobe)}` : "";
+  if (character.mode === "sheet") return [sentence(bible.visualCore), `The person shown in the character reference sheet, reference image ${character.image}${wearing}.`];
+  const body = character.body ? ` with the build of reference image ${character.body}` : "";
+  return [sentence(bible.visualCore), `The person in reference image ${character.face}${body}${wearing}.`];
+}
+
+function stillSettingAndProduct({ beat, product, set }: StillPromptParts): string[] {
+  const lines: string[] = [];
   if (set?.image && set.photo) lines.push(`Setting: the place in reference image ${set.image} (${inline(set.name)}), matching its layout, furniture, and lighting.`);
   else if (set?.image) lines.push(`Setting: the location in reference image ${set.image}, ${inline(set.name)}.`);
   else if (set) lines.push(`Setting: ${clause(set.name)}.`);
@@ -294,18 +350,15 @@ export function stillPrompt(parts: StillPromptParts): string {
   } else if (product?.image) {
     lines.push(`The product in reference image ${product.image} stays out of this shot.`);
   }
-  lines.push(onlyDescribedObjects(visual));
-  if (!character && beat.type !== "talking") lines.push("No faces in frame.");
-  lines.push("Vertical 9:16 phone photo, natural light, candid UGC look. The photo itself, full frame, not a screenshot: no camera app interface, buttons, icons, or phone frame.", NO_TEXT);
-  if (bible && character) {
-    lines.push(
-      character.mode === "sheet"
-        ? "Preserve the person's identity, face, hair, build, and wardrobe exactly as in the sheet."
-        : `Preserve the person's identity, face, and hair exactly as in reference image ${character.face}.`,
-    );
-    if (character.photographed) lines.push(PHOTO_MATCH);
-  }
-  return lines.join(" ");
+  return lines;
+}
+
+function stillPreserve(character: NonNullable<StillPromptParts["character"]>): string[] {
+  const keep =
+    character.mode === "sheet"
+      ? "Preserve the person's identity, face, hair, build, and wardrobe exactly as in the sheet."
+      : `Preserve the person's identity, face, and hair exactly as in reference image ${character.face}.`;
+  return character.photographed ? [keep, PHOTO_MATCH] : [keep];
 }
 
 export interface ClipPromptParts {
@@ -313,7 +366,18 @@ export interface ClipPromptParts {
   product?: ProductLook;
   /** The speech comes from a recording (speech to video), so the prompt describes the delivery and never quotes the line. */
   speech?: boolean;
+  /** The content piece's shape: a vertical Ad or Short (the default) or a horizontal Video. */
+  format?: ContentFormat;
 }
+
+/**
+ * How a talking clip is filmed in each format, in the same candid creator look: a phone at arm's
+ * length for a vertical piece, a steady camera at eye level for a horizontal one.
+ */
+const TALKING_CAMERA: Record<ContentFormat, { lens: string; framing: string }> = {
+  "9:16": { lens: "the phone camera", framing: "Handheld phone framing with a subtle natural sway" },
+  "16:9": { lens: "the camera", framing: "A steady eye-level camera on a tripod keeps the framing of the start image" },
+};
 
 /**
  * Opens every LTX image-to-video prompt. The still carries the person, wardrobe, product, set, and
@@ -330,6 +394,7 @@ const REAL_TIME = "no cuts, natural real-time speed";
  * anchor, one action, the camera once, the spoken line in quotes after a delivery cue on talking
  * beats, then ambience and music. It names no traits, wardrobe, or product look (the still shows
  * them) and no negatives: the distilled graph samples at CFG 1, where a negative prompt does nothing.
+ * The talking camera follows the format; b-roll and text cards read the same in both.
  */
 export function clipPrompt(beat: Beat, parts: ClipPromptParts = {}): string {
   const ambient = beat.setting ? clause(beat.setting) : "the room";
@@ -338,13 +403,14 @@ export function clipPrompt(beat: Beat, parts: ClipPromptParts = {}): string {
   const hold = product && beat.productVisible ? "The product keeps the shape and proportions it has in the start image, its front toward the camera." : "";
   if (beat.type === "talking") {
     const line = /[.!?]$/.test(beat.spokenLine.trim()) ? beat.spokenLine.trim() : `${beat.spokenLine.trim()}.`;
+    const camera = TALKING_CAMERA[parts.format ?? "9:16"];
     return [
       START_IMAGE,
       parts.speech
-        ? "The person in the start image looks into the phone camera and talks naturally, mouth and expression following the voice, with small natural head movement."
-        : `The person in the start image looks into the phone camera, smiles easily, and says in a relaxed, natural voice, "${line}" A small nod follows the last word.`,
+        ? `The person in the start image looks into ${camera.lens} and talks naturally, mouth and expression following the voice, with small natural head movement.`
+        : `The person in the start image looks into ${camera.lens}, smiles easily, and says in a relaxed, natural voice, "${line}" A small nod follows the last word.`,
       hold,
-      `Handheld phone framing with a subtle natural sway, ${REAL_TIME}.`,
+      `${camera.framing}, ${REAL_TIME}.`,
       parts.speech ? "" : `Quiet ambient sound of ${ambient}, no music.`,
     ]
       .filter(Boolean)
