@@ -24,6 +24,7 @@ export function routerFamily(recipe: Pick<RouterRecipe, "model" | "fieldMap">): 
     byteplus: "seedance",
     ltx: "ltx",
     openai: "openai",
+    pruna: "pruna",
     elevenlabs: "binary",
   };
   return byProvider[provider];
@@ -175,7 +176,33 @@ function openai(data: unknown): RouterMedia {
   throw unreadable();
 }
 
-const PARSERS: Record<Exclude<RouterOutputFamily, "binary">, (data: unknown) => RouterMedia> = { gemini, flux, minimax, wan, kling, seedance, ltx, openai };
+/**
+ * Pruna predictions (P-Video Upscale): the terminal status document Router forwards unchanged, per the
+ * output schema at https://docs.comfy.org/router-schemas/pruna/p-video-upscale.json
+ * (`PrunaPredictionStatusResponse`): `status` is starting, processing, succeeded, failed or canceled;
+ * the video is at `generation_url` when it succeeded; a failure carries `error`, plus `moderation`
+ * (`blocked`, `reason`, `message`) when Pruna's safety checker blocked it.
+ */
+function pruna(data: unknown): RouterMedia {
+  const parsed = pick(
+    z
+      .object({
+        status: z.string().optional(),
+        generation_url: z.string().optional(),
+        error: z.string().optional(),
+        message: z.string().optional(),
+        moderation: z.object({ blocked: z.boolean().optional(), reason: z.string().optional(), message: z.string().optional() }).passthrough().optional(),
+      })
+      .passthrough(),
+    data,
+  );
+  if (parsed.status === "succeeded" && parsed.generation_url) return { kind: "url", url: parsed.generation_url };
+  if (parsed.moderation?.blocked) refusedThrow(parsed.moderation.reason ?? parsed.moderation.message ?? "content policy");
+  if (!parsed.status && !parsed.error) throw unreadable();
+  throw failedUpstream(parsed.error ?? parsed.message ?? parsed.status);
+}
+
+const PARSERS: Record<Exclude<RouterOutputFamily, "binary">, (data: unknown) => RouterMedia> = { gemini, flux, minimax, wan, kling, seedance, ltx, openai, pruna };
 
 /** Finds the generated media in a Router result, or throws a typed failure (refusal or upstream failure). */
 export function extractRouterMedia(

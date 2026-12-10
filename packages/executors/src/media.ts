@@ -326,6 +326,15 @@ export interface OutputExpectation {
   ratio?: number;
   frames?: number;
   fps?: number;
+  /** Video length in seconds, within half a second or 5 percent, whichever is larger (an upscale keeps its clip's length). */
+  durationSeconds?: number;
+  /** The video must carry a sound track (an upscale of a clip that had one). */
+  requireAudio?: boolean;
+}
+
+/** How far a video's length may drift from the expected length and still count as the same length. */
+export function durationTolerance(seconds: number): number {
+  return Math.max(0.5, seconds * 0.05);
 }
 
 /**
@@ -360,6 +369,12 @@ export async function commitOutput(temporary: string, absolute: string, relative
       }
       if (expected.fps !== undefined && Math.abs(info.fps - expected.fps) > 0.05) {
         throw new ExecutorFailure(jobError("provider", `The video plays at ${info.fps.toFixed(2)} fps; ${expected.fps} was requested.`, false));
+      }
+      if (expected.durationSeconds !== undefined && Math.abs(info.durationSeconds - expected.durationSeconds) > durationTolerance(expected.durationSeconds)) {
+        throw new ExecutorFailure(jobError("provider", `The video is ${info.durationSeconds.toFixed(2)} s long; the clip sent was ${expected.durationSeconds.toFixed(2)} s.`, false));
+      }
+      if (expected.requireAudio && !info.hasAudio) {
+        throw new ExecutorFailure(jobError("provider", "The video came back without its sound; the clip sent had sound.", false));
       }
       await assertNotEmpty(temporary, info.frames);
       output = {

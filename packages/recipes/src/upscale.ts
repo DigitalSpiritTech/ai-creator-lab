@@ -2,10 +2,12 @@
  * Video upscaling (`video_upscale`, PRD F14 addendum): a Short's "upscale" path crops the source
  * beat's horizontal clip to 9:16 with ffmpeg, then sends the crop through an upscaler to 1080x1920.
  *
- * Every option below is planned: listed with its ceiling and what is pending, never proposed or
- * submitted, until its request (or graph) is written and one real run passes (docs/VERIFICATION.md,
- * TASKS B29). Nothing is guessed: each candidate is a Router model with a published schema, or a node
- * Comfy documents, and the source is cited beside it.
+ * Pruna P-Video Upscale (`router-pruna-p-video-upscale`) is runnable and unverified: it is a Router
+ * recipe in `./defaults` (TASKS B30), proposed the way other unverified recipes are, and B29 logs its
+ * first real run. Every option below is planned: listed with its ceiling and what is pending, never
+ * proposed or submitted, until its request (or graph) is written and one real run passes
+ * (docs/VERIFICATION.md). Nothing is guessed: each candidate is a Router model with a published
+ * schema, or a node Comfy documents, and the source is cited beside it.
  *
  * The crop is small. A 9:16 crop of a 16:9 clip keeps the clip's height: 324x576 from LTX 2.5
  * (1024x576), 405x720 from Wan 2.2, 414x736 from MiniMax H3, 612x1088 from Kling 3.0 Omni. Reaching
@@ -15,36 +17,21 @@
  * the partner pricing page (https://docs.comfy.org/tutorials/partner-nodes/pricing, read December 10,
  * 2026) at 210 credits per USD, rounded up by about half for headroom. Nothing here is measured.
  *
- * Two things the executors do not have yet block every Router option: a video input in the Router
- * field map (it sends images only), and the queued `/requests` route some of these models require.
- * The Cloud options need a video slot kind on a `LoadVideo` node (sidecar slots take images and audio
- * today) and a Comfy Cloud plan with API access.
+ * The Router executor takes a video input (`fieldMap.video`, uploaded for a URL or sent inline) and
+ * Router's queued `/requests` route (`delivery: "queued"`) since B30, so a Router option below needs
+ * only its own recipe and output parser. The Cloud options need a video slot kind on a `LoadVideo`
+ * node (sidecar slots take images and audio today) and a Comfy Cloud plan with API access.
  * @packageDocumentation
  */
 import { type PlannedRecipe, PlannedRecipeSchema } from "@creator-lab/core/catalog";
 
 const ROUTER_PENDING =
-  "The Router executor sends images only and calls the synchronous route; this model needs a video input and the queued /requests route. To finish: save its input schema under tests/fixtures/router/, give the field map a video input and a parser for its output, then one maintainer run logged in docs/VERIFICATION.md.";
+  "The Router executor takes a clip (fieldMap.video) and the queued /requests route (delivery queued). To finish: save its schema under tests/fixtures/router/, write its recipe with the clip's field and a parser for its output, then one maintainer run logged in docs/VERIFICATION.md.";
 
 const CLOUD_PENDING =
   "Workflow sidecars take image and audio slots only. To finish: build the graph on Comfy Cloud, add a video slot kind bound to a LoadVideo node, confirm the node classes and model files in Cloud's object_info (the backend probe lists what is missing), then one maintainer run logged in docs/VERIFICATION.md.";
 
 export const PLANNED_UPSCALE_RECIPES: readonly PlannedRecipe[] = [
-  // Schema: https://docs.comfy.org/router-schemas/pruna/p-video-upscale.json (input.video URI,
-  // input.target 720p | 1080p | 2k | 4k keeping the aspect ratio, input.fps, input.turbo; output
-  // video and audio; queued route only). Pricing: 6.03 credits/s at 1080p, 2.11 with turbo.
-  PlannedRecipeSchema.parse({
-    id: "router-pruna-p-video-upscale",
-    title: "Pruna P-Video Upscale on Comfy Router",
-    capability: "video_upscale",
-    kind: "router",
-    openWeights: false,
-    verified: null,
-    costHint: "About 6 credits a second at 1080p (about 30 for a 5 s beat), about 2 a second in turbo mode; not yet measured.",
-    ceilingUsd: 0.65,
-    candidate: "pruna/p-video-upscale (target 1080p: a 9:16 crop comes back at the 1080x1920 area with its sound)",
-    pending: `${ROUTER_PENDING} The video must be a URL the provider can read (or send fps with it); the model was published after the Router catalog the repository recorded on 2026-10-26.`,
-  }),
   // Schema: https://docs.comfy.org/router-schemas/bfl/video-upscale-v1.json (input_video as a URL or
   // base64 MP4, upscale_factor 1.5 to 3, creativity 0 or 1, optional prompt; at most 20 s, 50 MB and
   // 2560x1440 in). Pricing: 10.07 credits per output megapixel-second (precise), 14.39 (creative).
