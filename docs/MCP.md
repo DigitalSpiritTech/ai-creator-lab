@@ -39,7 +39,7 @@ An MCP client has no proposal card to click, so the two actions that cannot be u
 | `MCP_ALLOW_SPEND` | `approve_and_generate` is not offered and not callable. Generation tools (`compose_still`, `generate_clip`, `propose_candidates`, `generate_take`, `transcribe_take`, `start_quick_ad`'s next steps) still return proposals with the recipe, prompt, and estimated cost; you run them from the app, where each waits for your click. | `approve_and_generate` is offered. It is the spending gate: the client should call it only after you have read a proposal and said yes. It is held to the same monthly budget as the app, capped by `GENERATION_ALLOWANCE_USD` (zero blocks every paid run). It cannot add to a month; only a click in the app does that. Submitting the same proposal twice never runs it twice. |
 | `MCP_ALLOW_DELETE` | `delete_asset_everywhere` is not offered. `archive_asset` (restorable from the Archive page) is. | `delete_asset_everywhere` is offered: it removes a file for good and breaks every reference to it. Keep it off unless you are cleaning up on purpose. |
 
-The other tools are always offered: every roster tool (37 core tools, including `start_quick_ad` and the recording-with-cutaways tools `generate_take`, `transcribe_take`, and `save_edl`) and the installed plugins' tools, under their own names. Two resources let the client look at the work: `project://{id}/state` (the whole project as JSON) and `asset://{id}` (a candidate's file).
+The other tools are always offered: every roster tool (39 core tools, including `start_quick_ad`, the recording-with-cutaways tools `generate_take`, `transcribe_take`, and `save_edl`, and the Shorts tools `derive_short` and `set_reframe`) and the installed plugins' tools, under their own names. Two resources let the client look at the work: `project://{id}/state` (the whole project as JSON) and `asset://{id}` (a candidate's file).
 
 ## Sample session: a Quick Ad
 
@@ -68,6 +68,31 @@ There is no project-creation tool over MCP; projects are made in the app (Projec
 Without `MCP_ALLOW_SPEND`, steps 3 and 5 are yours in the app: the proposals Claude made are not submitted, so open the project, press Compose the frame or Make the clip in the Quick Ad tab, and approve the card. Everything else in the session is the same.
 
 The offline test `tests/mcp-server.test.ts` runs this exact sequence against the mock executor.
+
+## Sample session: a Short from a Video
+
+`derive_short` and `set_reframe` never spend, so they work with or without `MCP_ALLOW_SPEND`. They need a Video that already has approved stills and clips (made in a Video Studio project, in the app or over MCP). A proposal that follows, such as an upscale or a regenerated frame, needs the spend flag to run, as any proposal does. The ids are shortened here.
+
+> "In the carry-on project, make a Short called Zip test from the Video: beat 1 reframed, beat 4 upscaled, and beat 9 regenerated."
+
+1. `get_project_state` with `projectId`. Its `summaries` list each piece's type, format, beat count, and length; the Video's `contentId` is there.
+2. `derive_short` with `projectId`, `sourceContentId`, `title: "Zip test"`, and `picks`:
+
+   ```json
+   [
+     { "beatIndex": 1, "path": "reframe" },
+     { "beatIndex": 4, "path": "upscale" },
+     { "beatIndex": 9, "path": "regenerate" }
+   ]
+   ```
+
+   It saves the Short (vertical, up to 12 beats and 60 s) and its own script, and returns the pick list. For the reframe and the upscale, the crop's `focusX` is found from the subject in the approved still (`fellBack` names any beat where it could not be found, and the crop is centered there). The upscale pick has its local 9:16 crop in `cropAssetId`. Nothing has been generated.
+3. The result's `upscale` says whether an upscaler can run. None is verified yet, so `available` is false, `upscaleProposals` is empty, and the crop waits in the beat's clip slot. Claude can approve it as it is (`approve` with `kind: "clip"` and the crop's asset id), which comes to the same as a reframe, or wait for an upscaler. When one is available, its proposal is run with `approve_and_generate`, after you have read it.
+4. `set_reframe` with `contentId` (the Short), `beatIndex`, and `focusX` from 0 (the clip's left edge) to 1 (its right edge) moves the crop on a reframed beat. It is refused on a beat that does not play the Video's clip as it is.
+5. The regenerate beat starts empty. `compose_still` with the Short's `contentId` and `beatIndex: 3` returns a proposal for a vertical recomposition of the Video's approved still (the Video's still is image 1). After your yes and `approve_and_generate`, `approve` the still, then `generate_clip` the same way.
+6. `assemble_ad` with the Short's `contentId` exports it at 1080 x 1920, with each reframed beat cropped at its focus.
+
+The offline test `tests/tools-shorts.test.ts` runs `derive_short` against the mock executor, and the acceptance smoke makes a Video and a Short end to end.
 
 ## Rules the server keeps
 
