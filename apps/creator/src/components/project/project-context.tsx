@@ -28,6 +28,17 @@ export interface ProjectContextValue {
   notify(tone: "error" | "warn" | "ok" | "muted", text: string): void;
   /** Jobs still running for this project, and ones that finished in the last few minutes. */
   jobs: { unfinished: Job[]; recent: Job[] };
+  /**
+   * The content piece the Shots and Export tabs show, shared so a link from the Shorts tab opens them
+   * on that piece. Null until a person chooses one (the tabs then show the newest piece).
+   */
+  selectedContentId?: string | null;
+  selectContent?(contentId: string): void;
+}
+
+/** The piece the Shots and Export tabs show: the chosen one when it still exists, else the newest. */
+export function selectedContent<T extends { id: string }>(contents: readonly T[], selectedId: string | null | undefined): T | undefined {
+  return contents.find((entry) => entry.id === selectedId) ?? contents[0];
 }
 
 /** One placeholder tile in a candidate grid: a job that is still running, or one that just failed. */

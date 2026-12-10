@@ -35,7 +35,7 @@ export function WorkspacePanels({ contentTypeId, active, onSelect, host, registr
   const current = panels.find((entry) => entry.panel.id === selected);
   const Panel = current?.component;
   return (
-    <section className="flex min-h-0 flex-col" aria-label="Workspace">
+    <section className="flex min-h-0 min-w-0 flex-col" aria-label="Workspace">
       <div className="flex gap-1 border-b p-2" role="tablist">
         {panels.map(({ panel }) => (
           <Button key={panel.id} size="sm" variant={panel.id === selected ? "secondary" : "ghost"} role="tab" aria-selected={panel.id === selected} onClick={() => onSelect(panel.id)}>

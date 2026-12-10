@@ -70,7 +70,8 @@ const TITLES: Record<string, (input: Dict, output: Dict) => string> = {
   approve: (input) => join([`Approved the ${str(input.kind) ?? "candidate"}`, beat(input)]).replace(" · ", " for "),
   archive_asset: () => "Archived an asset",
   delete_asset_everywhere: () => "Deleted an asset everywhere",
-  assemble_ad: (input, output) => `Assembled the ad${dict(output.export).status === "completed" ? "" : ` (${str(dict(output.export).status) ?? "rendering"})`}`,
+  assemble_ad: (input, output) =>
+    `Assembled the ${dict(output.export).format === "16:9" ? "Video" : "export"}${dict(output.export).status === "completed" ? "" : ` (${str(dict(output.export).status) ?? "rendering"})`}`,
   list_assets: (input, output) => `Listed ${Array.isArray(output.assets) ? `${output.assets.length} assets` : "assets"}`,
   list_recipes: (input, output) => `Listed ${Array.isArray(output.recipes) ? `${output.recipes.length} recipes` : "recipes"}`,
   link_library_item: () => "Linked a Library item",
@@ -84,6 +85,14 @@ const TITLES: Record<string, (input: Dict, output: Dict) => string> = {
       ? `Set ${str(output.recipeTitle)} for ${str(input.capability)?.replaceAll("_", " ") ?? "this step"} in this project`
       : `Cleared this project's ${str(input.capability)?.replaceAll("_", " ") ?? ""} preference`.replace("  ", " "),
   regenerate_with: () => "Proposed the same shot with another model",
+  derive_short: (input, output) => {
+    const content = dict(output.content);
+    const beats = Array.isArray(content.shots) ? content.shots.length : Array.isArray(input.picks) ? input.picks.length : undefined;
+    const upscales = Array.isArray(output.upscaleProposals) ? output.upscaleProposals.length : 0;
+    const title = str(content.title) ?? str(input.title);
+    return `Cut the Short${title ? ` ${title}` : ""} from the Video${beats ? `, ${beats} beat${beats === 1 ? "" : "s"}` : ""}${upscales ? `, ${upscales} upscale${upscales === 1 ? "" : "s"} to approve` : ""}`;
+  },
+  set_reframe: (input) => join(["Moved the vertical crop", beat(input)]).replace(" · ", " for "),
   generate_take: () => "Proposed the full talking recording",
   transcribe_take: () => "Proposed a transcription of the recording",
   save_edl: (input, output) => {

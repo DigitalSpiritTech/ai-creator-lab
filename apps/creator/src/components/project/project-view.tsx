@@ -31,6 +31,7 @@ export function ProjectView({ projectId, initialPanel = null }: { projectId: str
   const [items, setItems] = useState<ChatItem[]>([]);
   const [chosenPanel, setPanel] = useState<string | null>(initialPanel);
   const [mode, setMode] = useState<"chat" | "manual">("chat");
+  const [selectedContentId, selectContent] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -72,8 +73,10 @@ export function ProjectView({ projectId, initialPanel = null }: { projectId: str
         submitted: jobs.kick,
         notify: (tone, text) => setItems((current) => [...current, { kind: "notice", id: localId("notice"), tone, text }]),
         jobs: { unfinished: jobs.unfinished, recent: jobs.recent },
+        selectedContentId,
+        selectContent,
       },
-    [projectId, view, refresh, jobs.kick, jobs.unfinished, jobs.recent],
+    [projectId, view, refresh, jobs.kick, jobs.unfinished, jobs.recent, selectedContentId],
   );
 
   const contentTypeId = view ? appPlugins.contentTypeForApp(view.project.appId)?.id : undefined;
