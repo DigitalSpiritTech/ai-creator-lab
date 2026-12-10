@@ -1,6 +1,7 @@
 /**
  * The Video's flow as the creative director sees it (PRD F14, Video Studio): a horizontal 16:9
- * video up to about ten minutes, built a chapter at a time, and the vertical Shorts cut from it.
+ * video up to about ten minutes, outlined and then saved whole (or a chapter at a time when asked),
+ * and the vertical Shorts cut from it.
  * The character steps and per-beat steps are the Ad's (`stage-shared.ts`); what differs is the
  * long-form script, the Video's progress across many beats, and the Shorts step.
  *
@@ -205,7 +206,7 @@ export function nextVideoStage(snapshot: ProjectSnapshot): Stage {
       ...videoStepOf("script"),
       guidance: [
         productNote,
-        "Draft the outline first (see Writing a video script): the hook, the intro, each chapter's title and point with a rough length, and the outro with its call to action, with the total against 600 s. Once the user agrees, write the beats a chapter at a time and save_script with every beat so far after each chapter.",
+        "Draft the outline first (see Writing a video script): the hook, the intro, each chapter's title and point with a rough length, and the outro with its call to action, with the total against 600 s, and wait for the user's OK. Once they agree, write the whole script and save it with one save_script call in the same reply. Go a chapter at a time (mode replace, then mode append) only when the user asks or the script runs past about 30 beats.",
       ]
         .filter(Boolean)
         .join("\n"),
@@ -216,7 +217,7 @@ export function nextVideoStage(snapshot: ProjectSnapshot): Stage {
       ...videoStepOf("shots"),
       guidance: [
         scriptSummary(script),
-        `If the outline has chapters still to write, write the next one and save_script with every beat (scriptId ${script.id}, baseVersion ${script.version}). When the script is complete and the user agrees, create the Video: plan_shots with projectId ${project.id} and scriptId ${script.id}.`,
+        `If the outline has chapters still to write, write the next one and save only its beats: save_script mode append, scriptId ${script.id}, baseVersion ${script.version}. To revise from beat n on, mode replace_from with fromBeat n. When the script is complete and the user agrees, create the Video: plan_shots with projectId ${project.id} and scriptId ${script.id}.`,
       ].join("\n"),
     };
   }

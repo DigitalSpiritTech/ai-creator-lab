@@ -58,7 +58,10 @@ export interface StreamParams {
   signal?: AbortSignal;
 }
 
-/** What one model response streams: text as it arrives, each finished tool call, then the stop. */
+/**
+ * What one model response streams: text as it arrives, each tool call, then the stop. A response cut
+ * off at `max_tokens` (stopReason "max_tokens") may end with an unfinished tool call.
+ */
 export type ModelEvent =
   | { type: "text"; delta: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
@@ -130,6 +133,9 @@ export async function* translateStream(events: AsyncIterable<RawMessageStreamEve
         break;
     }
   }
+  // A tool call the stream never closed (cut off at max_tokens) still surfaces, so the loop sees it
+  // with the stop reason and does not run it.
+  for (const tool of tools.values()) yield { type: "tool_use", id: tool.id, name: tool.name, input: parseToolInput(tool.json) };
   yield { type: "stop", stopReason, usage };
 }
 
