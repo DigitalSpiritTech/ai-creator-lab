@@ -1,8 +1,8 @@
 /**
  * Owner context (F8): every record that matters says who owns it, and every server request carries
  * the owner it acts for. The core has one default owner, `local` (this install's single user); no
- * check uses it yet. An auth provider with more than one user would resolve the owner from the
- * session and enforce it, so records
+ * check uses it yet. An auth provider that identifies more than one owner would resolve the owner
+ * from the session and enforce it, so records
  * written today already carry the field they will filter on.
  *
  * Records with their own owner: projects, Library items, assets, jobs, document versions, and
