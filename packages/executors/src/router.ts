@@ -38,6 +38,7 @@ import {
   queueErrorFor,
   queueNotice,
   queuePollDelay,
+  SENT_BODY_MAX_AGE_MS,
   type RouterRequestPort,
   type SentBodyStore,
 } from "./router-queue";
@@ -55,7 +56,7 @@ import type {
   RetrieveOutcome,
   SubmitOutcome,
 } from "./types";
-import type { JobUpdate } from "@creator-lab/core/domain/job";
+import { isTerminal, type JobUpdate } from "@creator-lab/core/domain/job";
 
 /** The slice of `comfy.models` this executor uses; tests substitute a fake with recorded responses. */
 export interface RouterModelsPort {
@@ -235,6 +236,11 @@ export class RouterExecutor implements Executor {
   private readonly busyRetryMs: number;
   private readonly busyRetryWindowMs: number;
   private readonly sentBodies: SentBodyStore;
+  /**
+   * The sweep started at construction: saved bodies older than 24 hours whose job is not live (gone,
+   * completed, or failed) are removed, with the job ids it removed. It never rejects.
+   */
+  readonly sweptBodies: Promise<string[]>;
 
   constructor(options: RouterExecutorOptions) {
     this.sentBodies = options.sentBodies ?? fileSentBodies(options.mediaRoot ?? process.cwd());
@@ -249,6 +255,25 @@ export class RouterExecutor implements Executor {
     this.mediaRoot = options.mediaRoot ?? process.cwd();
     this.now = options.now ?? Date.now;
     this.staleSubmitMs = options.staleSubmitMs ?? 120_000;
+    this.sweptBodies = this.sweepBodies();
+  }
+
+  /**
+   * A body left behind (a crash before its job ended, or a job removed since) holds a signed clip URL
+   * that dies after 24 hours, and its job is then past the recovery window, so it is never resent. A
+   * job the store cannot read counts as not live: the sweep then goes by age alone.
+   */
+  private async sweepBodies(): Promise<string[]> {
+    if (!this.sentBodies.sweep) return [];
+    const isLive = (jobId: string) => {
+      try {
+        const job = this.jobs.get(jobId);
+        return job !== undefined && !isTerminal(job);
+      } catch {
+        return false;
+      }
+    };
+    return this.sentBodies.sweep({ now: this.now(), olderThanMs: SENT_BODY_MAX_AGE_MS, isLive }).catch(() => []);
   }
 
   async estimate(request: GenerationRequest): Promise<EstimateOutcome> {
@@ -307,6 +332,8 @@ export class RouterExecutor implements Executor {
     if (recipe.delivery === "queued" && job.providerRef) return this.observe(job, recipe);
     if (this.now() - job.createdAt > RECOVERY_WINDOW_MS) {
       const notice = "This request could not be confirmed within a day. It will not be sent again; check your Comfy usage before generating again.";
+      // Never resent, so its saved body (with a signed URL that is about to die) has no further use.
+      await this.forgetBody(job.id);
       const saved = job.status === "uncertain" && job.notice === notice ? job : this.save(job, { status: "uncertain", notice });
       return { kind: "uncertain", job: saved, retryAfterMs: 60 * 60_000 };
     }

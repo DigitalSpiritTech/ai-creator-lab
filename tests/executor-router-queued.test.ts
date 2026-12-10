@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -21,12 +21,21 @@ import { childEnv } from "@creator-lab/executors/process";
 import { buildRouterBody, prepareVideo } from "@creator-lab/executors/router-body";
 import type { MediaPorts } from "@creator-lab/executors/router-download";
 import { extractRouterMedia } from "@creator-lab/executors/router-output";
-import { classifyQueueError, fileSentBodies, memorySentBodies, queuePollDelay, type RouterQueueUpdate, type SentBodyStore } from "@creator-lab/executors/router-queue";
+import { failJob, jobError } from "@creator-lab/executors/jobs";
+import {
+  classifyQueueError,
+  fileSentBodies,
+  isQueueOverloaded,
+  memorySentBodies,
+  queuePollDelay,
+  type RouterQueueUpdate,
+  type SentBodyStore,
+} from "@creator-lab/executors/router-queue";
 import { comfyStorageUpload, type UploadFile } from "@creator-lab/executors/router-upload";
 import { ceilingFor, RouterExecutor, type RouterModelsPort } from "@creator-lab/executors/router";
 import { chargedUsd } from "@creator-lab/executors/spend";
 import { MockExecutor } from "@creator-lab/executors";
-import type { Job } from "@creator-lab/executors/types";
+import type { Job, JobStorePort } from "@creator-lab/executors/types";
 import { type RunDeps, runToCompletion, startGeneration } from "@/server/generation/run";
 import { MemoryJobStore, admitJob } from "./support/memory-job-store";
 import { clock, seedProject, tempStore } from "./support/domain-fixtures";
@@ -330,6 +339,53 @@ test("an uncertain submission resends the same saved body under the same key, so
     assert.equal((await restarted.retrieve(job.id, { root: directory, folder: "clips" })).kind, "completed");
   }));
 
+test("a submission still unconfirmed after a day is never resent and its saved body is removed (QA M3)", () =>
+  withTemp(async (directory) => {
+    const r = await rig(directory);
+    const bodies = fileSentBodies(directory);
+    const { models, calls } = fakeQueue({ submit: [new TypeError("fetch failed")] });
+    const executor = () => new RouterExecutor({ jobs: r.jobs, models, upload: r.upload, sentBodies: bodies, mediaRoot: directory });
+    const job = r.admit(Date.now() - 23 * 60 * 60_000 - 60_000);
+    const submitted = await executor().submit(job);
+    assert.equal(submitted.kind, "uncertain");
+    assert.deepEqual(await readdir(join(directory, "router-requests")), [`${job.id}.json`], "saved before it was sent");
+
+    const polled = await executor().poll(job.id);
+    assert.equal(polled.kind, "uncertain");
+    assert.match(polled.job.notice!, /could not be confirmed within a day/);
+    assert.equal(polled.job.providerRef, null);
+    assert.equal(calls.submit.length, 1, "past the recovery window nothing is resent");
+    assert.deepEqual(await readdir(join(directory, "router-requests")), [], "the body with its signed URL is gone");
+    assert.equal(await bodies.get(job.id), undefined);
+
+    const again = await executor().poll(job.id);
+    assert.equal(again.kind, "uncertain");
+    assert.equal(calls.submit.length, 1);
+  }));
+
+test("concurrency_limit_exceeded stays uncertain and keeps its body, even on a 429 (QA L1)", () =>
+  withTemp(async (directory) => {
+    const admitting = (httpStatus: number) => new routerErrors.ConcurrencyLimitExceeded("This key is still being admitted.", { httpStatus });
+    assert.equal(isQueueOverloaded(admitting(429)), false);
+    assert.equal(isQueueOverloaded(admitting(409)), false);
+    assert.equal(isQueueOverloaded(new routerErrors.RouterError("Slow down.", { httpStatus: 429, errorType: "concurrency_limit_exceeded" })), false);
+    assert.equal(isQueueOverloaded(new routerErrors.RateLimited("Too many requests.", { httpStatus: 429 })), true);
+    assert.equal(isQueueOverloaded(new routerErrors.RouterError("Too many requests.", { httpStatus: 429 })), true, "a bare 429 queued nothing");
+    assert.equal(isQueueOverloaded(new routerErrors.RouterError("Backlog full.", { httpStatus: 503, errorType: "queue_backlog_full" })), true);
+    assert.equal(isQueueOverloaded(new TypeError("fetch failed")), false);
+
+    // Past the waiting window, the same refusal leaves the job uncertain with its body, to be resent under its key.
+    const r = await rig(directory);
+    const { models, calls } = fakeQueue({ submit: [admitting(429)] });
+    const executor = new RouterExecutor({ jobs: r.jobs, models, upload: r.upload, sentBodies: r.bodies, mediaRoot: directory, busyRetryMs: 1, busyRetryWindowMs: 0 });
+    const job = r.admit();
+    const submitted = await executor.submit(job);
+    assert.equal(submitted.kind, "uncertain");
+    assert.equal(submitted.job?.status, "uncertain");
+    assert.ok(calls.submit.length >= 1);
+    assert.deepEqual(await r.bodies.get(job.id), calls.submit[0].body, "the saved body stays for the resend");
+  }));
+
 test("a busy or rate-limited Router waits and resends the same key; a rate-limited status read only waits", () =>
   withTemp(async (directory) => {
     const r = await rig(directory);
@@ -458,6 +514,71 @@ test("sent bodies on disk survive a new executor and are removed when the job en
     await bodies.remove(jobId);
     assert.deepEqual(await readdir(join(directory, "router-requests")), []);
     await assert.rejects(bodies.put("../escape", {}), /plain id/);
+  }));
+
+/** Sets a saved body's modification time back by `hours`. */
+async function age(directory: string, name: string, hours: number): Promise<void> {
+  const then = new Date(Date.now() - hours * 60 * 60_000);
+  await utimes(join(directory, "router-requests", name), then, then);
+}
+
+test("a new executor sweeps saved bodies older than a day whose job is not live (QA M3)", () =>
+  withTemp(async (directory) => {
+    const r = await rig(directory);
+    const bodies = fileSentBodies(directory);
+    const live = r.admit();
+    const ended = r.admit();
+    failJob(r.jobs, ended, jobError("provider", "Refused.", false), Date.now());
+    const gone = randomUUID();
+    const fresh = randomUUID();
+    for (const id of [live.id, ended.id, gone, fresh]) await bodies.put(id, queued.request);
+    const stray = `${gone}.json.${randomUUID()}.tmp`;
+    await writeFile(join(directory, "router-requests", stray), "{");
+    await writeFile(join(directory, "router-requests", "notes.txt"), "not a body");
+    for (const name of [`${live.id}.json`, `${ended.id}.json`, `${gone}.json`, stray, "notes.txt"]) await age(directory, name, 25);
+
+    const { models, calls } = fakeQueue({});
+    const executor = new RouterExecutor({ jobs: r.jobs, models, upload: r.upload, sentBodies: bodies, mediaRoot: directory });
+    assert.deepEqual((await executor.sweptBodies).sort(), [ended.id, gone, gone].sort());
+    assert.deepEqual((await readdir(join(directory, "router-requests"))).sort(), [`${fresh}.json`, `${live.id}.json`, "notes.txt"].sort());
+    assert.deepEqual(await bodies.get(live.id), queued.request, "a live job keeps its body, whatever its age");
+    assert.deepEqual([calls.submit.length, calls.status.length, r.upload.uploads.length], [0, 0, 0]);
+
+    // No folder yet (nothing was ever queued): the sweep creates nothing.
+    const empty = join(directory, "empty");
+    await mkdir(empty);
+    assert.deepEqual(await new RouterExecutor({ jobs: r.jobs, models, mediaRoot: empty }).sweptBodies, []);
+    assert.deepEqual(await readdir(empty), []);
+  }));
+
+test("without a view of the jobs, the sweep goes by age alone (QA M3)", () =>
+  withTemp(async (directory) => {
+    const r = await rig(directory);
+    const bodies = fileSentBodies(directory);
+    const [old, recent] = [r.admit(), r.admit()];
+    await bodies.put(old.id, queued.request);
+    await bodies.put(recent.id, queued.request);
+    await age(directory, `${old.id}.json`, 25);
+    await age(directory, `${recent.id}.json`, 23);
+
+    // The store's own sweep, with no job check at all.
+    assert.deepEqual(await bodies.sweep!({ now: Date.now(), olderThanMs: 24 * 60 * 60_000 }), [old.id]);
+    assert.deepEqual(await readdir(join(directory, "router-requests")), [`${recent.id}.json`]);
+
+    // An executor whose job store cannot be read: past 24 hours even a job it cannot rule out goes.
+    await age(directory, `${recent.id}.json`, 25);
+    const blind: JobStorePort = {
+      add: (job) => r.jobs.add(job),
+      get: () => {
+        throw new Error("The job store is closed.");
+      },
+      getByRequest: (requestId) => r.jobs.getByRequest(requestId),
+      listUnfinished: () => r.jobs.listUnfinished(),
+      transition: (previous, next) => r.jobs.transition(previous, next),
+    };
+    const { models } = fakeQueue({});
+    assert.deepEqual(await new RouterExecutor({ jobs: blind, models, sentBodies: bodies, mediaRoot: directory }).sweptBodies, [recent.id]);
+    assert.deepEqual(await readdir(join(directory, "router-requests")), []);
   }));
 
 test("through the run path, an unquoted upscale reserves its ceiling, completes, and settles at the reservation", async () => {
