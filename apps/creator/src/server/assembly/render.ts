@@ -1,5 +1,6 @@
 /**
- * Renders a frozen export record into a verified MP4 and poster under `exports/`.
+ * Renders a frozen export record into a verified MP4 and poster under `exports/`, sized by its
+ * format; more than eight sources render in groups joined by stream copy.
  * Sources are read once, hash-checked, and copied into a private work folder, so originals are
  * never touched. Output goes through a temp file and a rename, then ffprobe verification.
  * @packageDocumentation
@@ -10,10 +11,11 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import sharp from "sharp";
 import { type Asset, AssetSchema, extensionFor } from "@creator-lab/core/domain/asset";
-import { EXPORT_FPS, EXPORT_HEIGHT, EXPORT_WIDTH, type ExportRecord } from "@creator-lab/core/domain/content";
+import { EXPORT_FPS, type ExportRecord } from "@creator-lab/core/domain/content";
+import { exportSize } from "@creator-lab/core/domain/format";
 import { fail } from "@creator-lab/core/domain/failure";
 import { captionFontPath } from "@/server/assembly/captions";
-import { type Segment, planAssembly } from "@/server/assembly/graph";
+import { type ExportFrame, MAX_GROUP_SEGMENTS, type Segment, planAssembly, planGroupedAssembly } from "@/server/assembly/graph";
 import { ffmpegPath, probeVideo } from "@creator-lab/executors/media";
 import { readAssetBytes, removeMedia } from "@/server/media/files";
 import { resolveMediaPath, sha256 } from "@/server/media/paths";
@@ -94,13 +96,15 @@ export async function prepareSegment(store: Store, record: ExportRecord, index: 
     await writeFile(path, await readAssetBytes(store.dataDir, take), { flag: "wx" });
     voice = { path, durationSeconds: source.voice.durationSeconds };
   }
+  const reframe = source.reframe ? { reframe: { focusX: source.reframe.focusX } } : {};
   if (asset.mime === "video/mp4") {
     const path = join(work, `${index}.mp4`);
     await writeFile(path, bytes, { flag: "wx" });
     const info = await probeVideo(path).catch(() => fail("invalid", `The clip for ${beat} could not be decoded.`));
-    return { source: "video", path, hasAudio: info.hasAudio, frames, caption, width: info.width, height: info.height, speech: source.speech, voice };
+    return { source: "video", path, hasAudio: info.hasAudio, frames, caption, width: info.width, height: info.height, speech: source.speech, voice, ...reframe };
   }
-  const scale = Math.min(EXPORT_WIDTH / asset.width, EXPORT_HEIGHT / asset.height);
+  const frame = exportSize(record.format);
+  const scale = Math.min(frame.width / asset.width, frame.height / asset.height);
   const density = Math.min(2400, Math.max(1, Math.round(72 * scale)));
   const png = await sharp(bytes, { failOn: "warning", limitInputPixels: 40_000_000, ...(asset.mime === "image/svg+xml" ? { density } : {}) })
     .png()
@@ -108,7 +112,34 @@ export async function prepareSegment(store: Store, record: ExportRecord, index: 
     .catch(() => fail("invalid", `The still for ${beat} could not be decoded.`));
   const path = join(work, `${index}.png`);
   await writeFile(path, png, { flag: "wx" });
-  return { source: "still", path, hasAudio: false, frames, caption, width: asset.width, height: asset.height, voice };
+  return { source: "still", path, hasAudio: false, frames, caption, width: asset.width, height: asset.height, voice, ...reframe };
+}
+
+/** How long one render may take: ten minutes, or four times the export's length when that is longer. */
+export function renderTimeoutMs(totalSeconds: number): number {
+  return Math.max(RENDER_TIMEOUT_MS, Math.ceil(totalSeconds * 4 * 1000));
+}
+
+/**
+ * Runs the plan for a set of segments: one ffmpeg run for up to eight, else groups of up to eight
+ * rendered into intermediates in `work` (with the same encoder settings) and joined by stream copy.
+ * The intermediates live in `work`, which the caller removes on success and on failure.
+ */
+async function runPlan(
+  segments: Segment[],
+  options: { mute: boolean; fontPath?: string; output: string; frame: ExportFrame; work: string },
+): Promise<{ totalFrames: number; durationSeconds: number; summary: string }> {
+  const timeout = renderTimeoutMs(segments.reduce((sum, segment) => sum + segment.frames, 0) / EXPORT_FPS);
+  if (segments.length <= MAX_GROUP_SEGMENTS) {
+    const plan = planAssembly(segments, options);
+    await execute(ffmpegPath(), plan.args, { env: childEnv(), timeout, maxBuffer: 4_000_000 });
+    return plan;
+  }
+  const plan = planGroupedAssembly(segments, options);
+  for (const group of plan.groups) await execute(ffmpegPath(), group.args, { env: childEnv(), timeout, maxBuffer: 4_000_000 });
+  await writeFile(plan.list.path, plan.list.body);
+  await execute(ffmpegPath(), plan.joinArgs, { env: childEnv(), timeout, maxBuffer: 4_000_000 });
+  return plan;
 }
 
 export interface RenderedExport {
@@ -138,12 +169,12 @@ export async function renderExport(
     const output = join(work, "export.mp4");
     const fontPath = wantsCaptions(record) ? context.fontPath : undefined;
     if (wantsCaptions(record) && !fontPath) fail("invalid", "Captions need a font file.");
-    const plan = planAssembly(segments, { mute: record.options.mute, fontPath, output });
-    await execute(ffmpegPath(), plan.args, { env: childEnv(), timeout: RENDER_TIMEOUT_MS, maxBuffer: 4_000_000 });
+    const frame = exportSize(record.format);
+    const plan = await runPlan(segments, { mute: record.options.mute, fontPath, output, frame, work });
     const poster = join(work, "poster.png");
     const probed = await verifyVideo(output, poster, {
-      width: EXPORT_WIDTH,
-      height: EXPORT_HEIGHT,
+      width: frame.width,
+      height: frame.height,
       frameRate: EXPORT_FPS,
       frameCount: plan.totalFrames,
       durationSeconds: plan.durationSeconds,
@@ -165,8 +196,8 @@ export async function renderExport(
       kind: "export",
       mime: "video/mp4",
       relativePath,
-      width: EXPORT_WIDTH,
-      height: EXPORT_HEIGHT,
+      width: frame.width,
+      height: frame.height,
       sha256: sha256(bytes),
       provenance: { source: "export", exportId: record.id, contentId: record.contentId },
       state: { state: "active" },

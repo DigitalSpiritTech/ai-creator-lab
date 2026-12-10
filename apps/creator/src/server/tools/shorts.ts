@@ -18,7 +18,7 @@ import { buildProposal } from "@/server/tools/proposals";
 import { type ToolContext, defineTool } from "@/server/tools/registry";
 
 /** What an upscaler is asked: the crop enlarged, nothing else changed. Upscale models take no creative prompt. */
-export const UPSCALE_PROMPT = "Upscale this clip to 1080 x 1920. Keep every frame, motion, face, and sound exactly as they are; add detail only.";
+export const UPSCALE_PROMPT = "Upscale to 1080 x 1920; keep every frame as it is.";
 
 const FocusSchema = z.object({
   /** The beat's number in the Short. */

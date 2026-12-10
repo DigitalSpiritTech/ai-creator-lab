@@ -10,7 +10,8 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { AssetSchema } from "@creator-lab/core/domain/asset";
-import { EXPORT_FPS, EXPORT_HEIGHT, EXPORT_WIDTH, type ExportRecord } from "@creator-lab/core/domain/content";
+import { EXPORT_FPS, type ExportRecord } from "@creator-lab/core/domain/content";
+import { exportSize } from "@creator-lab/core/domain/format";
 import { fail } from "@creator-lab/core/domain/failure";
 import { ffmpegPath } from "@creator-lab/executors/media";
 import { childEnv } from "@creator-lab/executors/process";
@@ -81,17 +82,18 @@ export async function renderCutawayExport(
     const fontPath = cutawayCaptions(record) ? context.fontPath : undefined;
     if (cutawayCaptions(record) && !fontPath) fail("invalid", "Captions need a font file.");
     const output = join(work, "export.mp4");
+    const frame = exportSize(record.format);
     const plan = planCutaways(
       { path: takePath, frames, width: video.width, height: video.height, audio },
       windows,
       record.options.captions ? (record.captionCues ?? []) : [],
-      { fontPath, output },
+      { fontPath, output, frame },
     );
     await execute(ffmpegPath(), plan.args, { env: childEnv(), timeout: RENDER_TIMEOUT_MS, maxBuffer: 4_000_000 });
     const poster = join(work, "poster.png");
     const probed = await verifyVideo(output, poster, {
-      width: EXPORT_WIDTH,
-      height: EXPORT_HEIGHT,
+      width: frame.width,
+      height: frame.height,
       frameRate: EXPORT_FPS,
       frameCount: plan.totalFrames,
       durationSeconds: plan.durationSeconds,
@@ -113,8 +115,8 @@ export async function renderCutawayExport(
       kind: "export",
       mime: "video/mp4",
       relativePath,
-      width: EXPORT_WIDTH,
-      height: EXPORT_HEIGHT,
+      width: frame.width,
+      height: frame.height,
       sha256: sha256(bytes),
       provenance: { source: "export", exportId: record.id, contentId: record.contentId },
       state: { state: "active" },
