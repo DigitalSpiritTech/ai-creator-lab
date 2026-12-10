@@ -45,6 +45,8 @@ const ROSTER = [
   "generate_take",
   "transcribe_take",
   "save_edl",
+  "derive_short",
+  "set_reframe",
 ];
 
 const workflowsDir = fileURLToPath(new URL("../packages/recipes/workflows", import.meta.url));

@@ -1,12 +1,13 @@
 /**
- * Content pieces (the Ad), their shots, the cut, and export records.
- * A shot is one beat's production: still candidates and approval, then clip candidates and approval.
- * An Ad assembled take-then-cutaways also has a take (one continuous talking clip of the whole
- * script, with candidates and an approval like a shot's slot) and its edit decision list.
+ * Content pieces (the Ad, the Video, and Shorts cut from a Video), their shots, the cut, and export
+ * records. A shot is one beat's production: still candidates and approval, then clip candidates and
+ * approval. An Ad assembled take-then-cutaways also has a take (one continuous talking clip of the
+ * whole script, with candidates and an approval like a shot's slot) and its edit decision list.
  * @packageDocumentation
  */
 import { z } from "zod";
 import type { Asset } from "./asset";
+import { type ContentFormat, ContentFormatSchema } from "./format";
 import {
   IdSchema,
   RevisionSchema,
@@ -38,6 +39,66 @@ export const SlotSchema = z
   }, "Selections and approvals must be one of the slot's candidates.");
 export type Slot = z.infer<typeof SlotSchema>;
 
+/**
+ * The kinds of content piece: the vertical Ad (UGC Creator), the horizontal Video (Video Studio, up
+ * to about ten minutes), and the vertical Short cut from a Video in the same project.
+ */
+export const ContentPieceTypeSchema = z.enum(["ad", "video", "short"]);
+export type ContentPieceType = z.infer<typeof ContentPieceTypeSchema>;
+
+/** The most beats (and so shots) each kind of piece holds. */
+export const MAX_BEATS = { ad: 8, video: 64, short: 12 } as const satisfies Record<ContentPieceType, number>;
+/** A Video's longest total length in seconds (about ten minutes). */
+export const MAX_VIDEO_SECONDS = 600;
+/** A Short's longest total length in seconds. */
+export const MAX_SHORT_SECONDS = 60;
+/** The longest total length per kind of piece; an Ad is bounded by its eight beats of up to 15 s. */
+export const MAX_SECONDS: Record<ContentPieceType, number | null> = { ad: null, video: MAX_VIDEO_SECONDS, short: MAX_SHORT_SECONDS };
+
+/** What each kind of piece is called in messages. */
+export const PIECE_LABELS: Record<ContentPieceType, string> = { ad: "Ad", video: "Video", short: "Short" };
+
+/** The format a kind of piece is made in: a Video is horizontal, an Ad and a Short vertical. */
+export function formatFor(type: ContentPieceType): ContentFormat {
+  return type === "video" ? "16:9" : "9:16";
+}
+
+/**
+ * Refuses a script that does not fit a kind of piece: more beats than it holds, or (a Video, a
+ * Short) a longer total than it allows. Messages name the limit and the script's count.
+ */
+export function checkScriptFits(type: ContentPieceType, beats: readonly { durationSeconds: number }[]): void {
+  const label = PIECE_LABELS[type];
+  const limit = MAX_BEATS[type];
+  if (beats.length > limit) {
+    fail("invalid", `${type === "ad" ? "An" : "A"} ${label} holds at most ${limit} beats; this script has ${beats.length}.${type === "ad" ? " Cut it to eight beats, or make a Video in Video Studio for a longer piece." : ""}`);
+  }
+  const seconds = MAX_SECONDS[type];
+  const total = totalSeconds(beats);
+  if (seconds !== null && total > seconds + 1e-9) {
+    fail("invalid", `A ${label} runs at most ${seconds} s; these beats add up to ${round(total)} s. Shorten or remove beats.`);
+  }
+}
+
+function totalSeconds(beats: readonly { durationSeconds: number }[]): number {
+  return beats.reduce((sum, beat) => sum + beat.durationSeconds, 0);
+}
+
+function round(seconds: number): number {
+  return Math.round(seconds * 100) / 100;
+}
+
+/** Who set a reframed shot's focus: the attention crop on the source still, or a person. */
+export const ReframeSourceSchema = z.enum(["attention", "person"]);
+export type ReframeSource = z.infer<typeof ReframeSourceSchema>;
+
+/**
+ * A Short's shot that plays the source Video's approved horizontal clip as it is, cropped to 9:16
+ * at export around `focusX` (0 is the left edge of the clip, 1 the right).
+ */
+export const ReframeSchema = z.object({ focusX: z.number().min(0).max(1), source: ReframeSourceSchema }).strict();
+export type Reframe = z.infer<typeof ReframeSchema>;
+
 export const ShotSchema = z
   .object({
     id: IdSchema,
@@ -46,9 +107,49 @@ export const ShotSchema = z
     clip: SlotSchema,
     voice: SlotSchema.default({ state: "empty" }),
     brokenAssetIds: z.array(IdSchema).default([]),
+    /** Set only on a Short's shot whose clip is the source Video's approved clip, used as is. */
+    reframe: ReframeSchema.nullable().default(null),
   })
   .strict();
 export type Shot = z.infer<typeof ShotSchema>;
+
+/**
+ * How a Short makes one beat: `reframe` crops the source clip to 9:16 at export (free); `upscale`
+ * crops it now and sends the crop through a `video_upscale` recipe (credits); `regenerate` composes
+ * a new vertical still from the source still and makes a new clip (credits).
+ */
+export const ShortPathSchema = z.enum(["reframe", "upscale", "regenerate"]);
+export type ShortPath = z.infer<typeof ShortPathSchema>;
+
+/** Where a Short came from: its source Video, that Video's script version, and the source beats in the Short's order. */
+export const DerivedFromSchema = z
+  .object({
+    contentId: IdSchema,
+    scriptVersion: z.number().int().positive(),
+    beats: z.array(z.number().int().positive()).min(1).max(MAX_BEATS.short),
+    /** The path each beat took, in the same order as `beats`. */
+    paths: z.array(ShortPathSchema).max(MAX_BEATS.short).default([]),
+  })
+  .strict()
+  .refine((derived) => derived.paths.length === 0 || derived.paths.length === derived.beats.length, "A Short names one path per beat.");
+export type DerivedFrom = z.infer<typeof DerivedFromSchema>;
+
+/** Why a Short's script keeps its beat count: each beat is one of its Video's, named in `derivedFrom.beats`. */
+export const SHORT_BEATS_FIXED = "A Short's beats come from its Video; derive a new Short to change which beats it has.";
+
+/** Refuses a script for a Short (`content.derivedFrom`) with a different number of beats than the Short has. */
+export function checkShortBeatCount(content: { derivedFrom: DerivedFrom | null }, beatCount: number): void {
+  if (content.derivedFrom && beatCount !== content.derivedFrom.beats.length) fail("invalid", SHORT_BEATS_FIXED);
+}
+
+/**
+ * Clears a shot's reframe once its still or clip is no longer the approved source pair. A later
+ * `approveCandidate` given the Short's source puts it back when the pair is approved again.
+ */
+export function settleReframe(shot: Shot): Shot {
+  if (!shot.reframe) return shot;
+  return shot.still.state === "approved" && shot.clip.state === "approved" ? shot : { ...shot, reframe: null };
+}
 
 export const CutSchema = z
   .object({
@@ -71,13 +172,17 @@ export const ContentPieceSchema = z
   .object({
     id: IdSchema,
     projectId: IdSchema,
-    type: z.literal("ad"),
+    type: ContentPieceTypeSchema,
     /** Saved before modes existed means `full`. */
     mode: AdModeSchema.default("full"),
+    /** Saved before formats existed means vertical. A Video is 16:9; an Ad and a Short are 9:16. */
+    format: ContentFormatSchema.default("9:16"),
+    /** A Short's source Video; null on every other piece. */
+    derivedFrom: DerivedFromSchema.nullable().default(null),
     title: text(120),
     scriptId: IdSchema,
     scriptVersion: z.number().int().positive(),
-    shots: z.array(ShotSchema).max(8),
+    shots: z.array(ShotSchema).max(MAX_BEATS.video),
     cut: CutSchema,
     /** The full talking take for a take-then-cutaways export: every line of the script in one clip. */
     take: SlotSchema.default({ state: "empty" }),
@@ -95,7 +200,14 @@ export const ContentPieceSchema = z
   .refine((content) => {
     const ids = content.shots.map((shot) => shot.id);
     return content.cut.order.length === ids.length && content.cut.order.every((id) => ids.includes(id));
-  }, "The cut orders every shot exactly once.");
+  }, "The cut orders every shot exactly once.")
+  .refine((content) => content.format === formatFor(content.type), "A Video is horizontal (16:9); an Ad and a Short are vertical (9:16).")
+  .refine((content) => (content.type === "short") === (content.derivedFrom !== null), "A Short names the Video it was derived from; no other piece does.")
+  .refine((content) => content.shots.length <= MAX_BEATS[content.type], {
+    message: "This piece has more beats than its kind holds (an Ad 8, a Video 64, a Short 12).",
+  })
+  .refine((content) => content.type === "short" || content.shots.every((shot) => shot.reframe === null), "Only a Short's shots are reframed.")
+  .refine((content) => !content.derivedFrom || content.derivedFrom.beats.length === content.shots.length, "A Short names one source beat per shot.");
 export type ContentPiece = z.infer<typeof ContentPieceSchema>;
 
 export const ExportSourceSchema = z
@@ -113,9 +225,55 @@ export const ExportSourceSchema = z
     voice: z.object({ assetId: IdSchema, sha256: Sha256Schema, durationSeconds: z.number().positive() }).strict().optional(),
     /** Take-then-cutaways: where on the take this clip replaces the picture, in seconds. */
     window: z.object({ start: z.number().nonnegative(), end: z.number().positive() }).strict().optional(),
+    /** A Short's reframed beat: the horizontal clip is cropped to 9:16 around `focusX` before scaling. */
+    reframe: z.object({ focusX: z.number().min(0).max(1) }).strict().optional(),
   })
   .strict();
 export type ExportSource = z.infer<typeof ExportSourceSchema>;
+
+/** One YouTube chapter line: where it starts in the export, in seconds, and its title. */
+export const ChapterSchema = z.object({ start: z.number().nonnegative(), title: text(80) }).strict();
+export type Chapter = z.infer<typeof ChapterSchema>;
+
+/** YouTube lists chapters only when there are at least three, each at least ten seconds long. */
+export const MIN_CHAPTERS = 3;
+export const MIN_CHAPTER_SECONDS = 10;
+/** The first chapter's title when the piece opens with more than ten seconds before its first section. */
+export const INTRO_CHAPTER = "Intro";
+
+/**
+ * YouTube chapter lines for an export: each run of beats under one `section` title is a chapter
+ * starting where its first beat starts in the cut. The first chapter starts at 0:00. When the
+ * first section starts later, what comes before it becomes an "Intro" chapter if it lasts ten
+ * seconds or more, and otherwise opens the first section's chapter (a short hook). Consecutive
+ * beats with the same title stay one chapter. Empty unless YouTube's rules hold: at least three
+ * chapters, each at least ten seconds.
+ */
+export function youtubeChapters(segments: readonly { durationSeconds: number; section: string }[]): Chapter[] {
+  const marks: Chapter[] = [];
+  let start = 0;
+  for (const segment of segments) {
+    const title = segment.section.trim();
+    if (title && marks.at(-1)?.title !== title) marks.push({ start, title });
+    start += segment.durationSeconds;
+  }
+  const total = start;
+  if (marks.length === 0) return [];
+  const lead = marks[0].start;
+  const chapters = lead === 0 ? marks : lead >= MIN_CHAPTER_SECONDS ? [{ start: 0, title: INTRO_CHAPTER }, ...marks] : [{ ...marks[0], start: 0 }, ...marks.slice(1)];
+  if (chapters.length < MIN_CHAPTERS) return [];
+  const lasting = chapters.every((chapter, index) => (chapters[index + 1]?.start ?? total) - chapter.start >= MIN_CHAPTER_SECONDS - 1e-9);
+  return lasting ? chapters.map((chapter) => ({ start: Math.round(chapter.start * 1000) / 1000, title: chapter.title })) : [];
+}
+
+/** A chapter start as YouTube reads it in a description: `m:ss`, or `h:mm:ss` from an hour. */
+export function chapterTimestamp(seconds: number): string {
+  const whole = Math.floor(seconds);
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const rest = String(whole % 60).padStart(2, "0");
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`;
+}
 
 /**
  * How an export is built: `component` joins one approved clip per beat in cut order;
@@ -138,8 +296,12 @@ const exportBase = {
   contentRevision: RevisionSchema,
   scriptVersion: z.number().int().positive(),
   options: z.object({ mute: z.boolean(), captions: z.boolean() }).strict(),
+  /** The export's frame: 1080 x 1920 for 9:16, 1920 x 1080 for 16:9 (`exportSize`). */
+  format: ContentFormatSchema.default("9:16"),
   /** Component: one clip per beat. Take-then-cutaways: the windows' clips (possibly none). */
-  sources: z.array(ExportSourceSchema).max(8),
+  sources: z.array(ExportSourceSchema).max(MAX_BEATS.video),
+  /** A Video's YouTube chapters, frozen at the start of the export (`youtubeChapters`); empty otherwise. */
+  chapters: z.array(ChapterSchema).max(64).default([]),
   strategy: AssemblyStrategySchema.default("component"),
   /** Take-then-cutaways: the take, the EDL version it was cut from, and its captions as frozen. */
   take: ExportTakeSchema.optional(),
@@ -173,8 +335,9 @@ export const ExportRecordSchema = z.discriminatedUnion("status", [
 );
 export type ExportRecord = z.infer<typeof ExportRecordSchema>;
 
-/** Every export is 1080 x 1920 at this frame rate. */
+/** Every export runs at this frame rate. */
 export const EXPORT_FPS = 24;
+/** The vertical (9:16) export size, kept for callers from before formats; new code uses `exportSize(format)`. */
 export const EXPORT_WIDTH = 1080;
 export const EXPORT_HEIGHT = 1920;
 
@@ -185,7 +348,15 @@ export function wholeFrames(seconds: number): number {
 
 const EMPTY_SLOT: Slot = { state: "empty" };
 
-/** Creates the Ad for a script version with one empty shot per beat, in beat order. */
+/** A shot with nothing generated yet. */
+export function emptyShot(id: string, beatIndex: number): Shot {
+  return { id, beatIndex, still: EMPTY_SLOT, clip: EMPTY_SLOT, voice: EMPTY_SLOT, brokenAssetIds: [], reframe: null };
+}
+
+/**
+ * Creates an Ad (or, with `type` video, a Video) for a script version with one empty shot per beat,
+ * in beat order. The format follows the type. A script with more beats than the type holds is refused.
+ */
 export function planShots(
   id: string,
   script: Script,
@@ -193,20 +364,17 @@ export function planShots(
   now: number,
   newId: () => string,
   mode: AdMode = "full",
+  type: Exclude<ContentPieceType, "short"> = "ad",
 ): ContentPiece {
-  const shots = script.beats.map((beat) => ({
-    id: newId(),
-    beatIndex: beat.index,
-    still: EMPTY_SLOT,
-    clip: EMPTY_SLOT,
-    voice: EMPTY_SLOT,
-    brokenAssetIds: [],
-  }));
+  checkScriptFits(type, script.beats);
+  const shots = script.beats.map((beat) => emptyShot(newId(), beat.index));
   return ContentPieceSchema.parse({
     id,
     projectId: script.projectId,
-    type: "ad",
+    type,
     mode,
+    format: formatFor(type),
+    derivedFrom: null,
     title,
     scriptId: script.id,
     scriptVersion: script.version,
@@ -242,15 +410,14 @@ export function syncShotsToScript(
 ): ContentPiece {
   if (script.id !== content.scriptId) fail("invalid", "This script belongs to another content piece.");
   if (script.version === content.scriptVersion) return content;
+  checkShortBeatCount(content, script.beats.length);
   const shots: Shot[] = script.beats.map((beat) => {
     const existing = content.shots.find((shot) => shot.beatIndex === beat.index);
-    if (!existing) {
-      return { id: newId(), beatIndex: beat.index, still: EMPTY_SLOT, clip: EMPTY_SLOT, voice: EMPTY_SLOT, brokenAssetIds: [] };
-    }
+    if (!existing) return emptyShot(newId(), beat.index);
     const still = change.stillInvalidated.includes(beat.index) ? withdrawApproval(existing.still) : existing.still;
     const clip = change.clipInvalidated.includes(beat.index) ? withdrawApproval(existing.clip) : existing.clip;
     const voice = change.voiceInvalidated.includes(beat.index) ? withdrawApproval(existing.voice) : existing.voice;
-    return { ...existing, still, clip, voice };
+    return settleReframe({ ...existing, still, clip, voice });
   });
   const ids = shots.map((shot) => shot.id);
   const kept = content.cut.order.filter((id) => ids.includes(id));
@@ -321,9 +488,43 @@ export function selectCandidate(
 }
 
 /**
+ * A Short's source Video, for `approveCandidate` to tell whether a beat plays the Video's clip as
+ * it is, and the focus such a beat gets back when it has none (the subject in its still, found by
+ * the caller; the center when omitted).
+ */
+export interface ShortSource {
+  video: ContentPiece;
+  focus?: Reframe;
+}
+
+/**
+ * Whether a Short's shot plays its source Video's clip as it is: the shot's approved clip is one of
+ * the Video's clips. A Short's clip slot only holds one when its beat was derived as a reframe.
+ */
+export function playsSourceClip(content: ContentPiece, shot: Shot, video: ContentPiece): boolean {
+  if (!content.derivedFrom || content.derivedFrom.contentId !== video.id || shot.clip.state !== "approved") return false;
+  const clipId = shot.clip.assetId;
+  return video.shots.some((source) => source.clip.state !== "empty" && source.clip.candidateIds.includes(clipId));
+}
+
+/**
+ * A Short's shot after a still or clip approval keeps its reframe (or, given the source, gets one
+ * back) while its still and clip are approved and the clip is the Video's own, and loses it
+ * otherwise, because the slot no longer holds the horizontal source clip.
+ */
+function reframeAfterApproval(content: ContentPiece, before: Shot, after: Shot, short?: ShortSource): Reframe | null {
+  if (!short || after.still.state !== "approved" || !playsSourceClip(content, after, short.video)) return null;
+  return before.reframe ?? short.focus ?? { focusX: 0.5, source: "attention" };
+}
+
+/**
  * Approves one candidate for a beat and returns the remaining candidates so the caller can
  * archive them. A clip needs an approved still. Approving a different still withdraws the
- * clip approval, because that clip was made from the previous still.
+ * clip approval, because that clip was made from the previous still. On a Short's reframed shot,
+ * approving another still or clip clears the reframe: the slot no longer holds the source clip.
+ * Given the Short's source (`short`), a beat whose approved still and clip are again the Video's
+ * clip used as is keeps its reframe, or gets one back at `short.focus` (after a script edit or
+ * reset_shots withdrew the pair), so the export crops it instead of letterboxing it.
  */
 export function approveCandidate(
   content: ContentPiece,
@@ -331,6 +532,7 @@ export function approveCandidate(
   slot: SlotKind,
   assetId: string,
   now: number,
+  short?: ShortSource,
 ): { content: ContentPiece; siblingIds: string[] } {
   const shot = findShot(content, beatIndex);
   const current = shot[slot];
@@ -347,7 +549,8 @@ export function approveCandidate(
     slot === "still"
       ? { ...shot, still: approved, clip: current.state === "approved" ? withdrawApproval(shot.clip) : shot.clip }
       : { ...shot, [slot]: approved };
-  return { content: replaceShot(content, next, now), siblingIds };
+  const settled = slot === "voice" ? next : { ...next, reframe: reframeAfterApproval(content, shot, next, short) };
+  return { content: replaceShot(content, settled, now), siblingIds };
 }
 
 export const CutPatchSchema = z
@@ -419,8 +622,10 @@ export function beginExport(
       onScreenText: beat?.onScreenText ?? "",
       speech: beat?.type === "talking",
       ...(voice ? { voice } : {}),
+      ...(shot.reframe ? { reframe: { focusX: shot.reframe.focusX } } : {}),
     };
   });
+  const sections = sources.map((source) => ({ durationSeconds: source.durationSeconds, section: script.beats[source.beatIndex - 1]?.section ?? "" }));
   return ExportRecordSchema.parse({
     id,
     contentId: content.id,
@@ -428,11 +633,27 @@ export function beginExport(
     contentRevision: content.revision,
     scriptVersion: content.scriptVersion,
     options: { mute: content.cut.mute, captions: content.cut.captions },
+    format: content.format,
     sources,
+    chapters: content.type === "video" ? youtubeChapters(sections) : [],
     brokenAssetIds: [],
     createdAt: now,
     status: "rendering",
   });
+}
+
+/**
+ * Refuses a recording-with-cutaways export (or its recording) for a Video or Short longer than one
+ * recording covers: 60 s and eight beats. A longer one is exported one clip per beat. An Ad always
+ * fits (its eight beats; the recording is capped at 60 s as before).
+ */
+export function assertFitsRecording(content: ContentPiece, script: Script): void {
+  const seconds = totalSeconds(script.beats);
+  if (content.type === "ad" || (script.beats.length <= MAX_BEATS.ad && seconds <= MAX_TAKE_SECONDS)) return;
+  fail(
+    "invalid",
+    `A recording with cutaways covers at most ${MAX_TAKE_SECONDS} s and ${MAX_BEATS.ad} beats; this ${PIECE_LABELS[content.type]} has ${script.beats.length} beats and ${round(seconds)} s. Export it with the component export instead (assemble_ad with strategy component): one approved clip per beat, in cut order.`,
+  );
 }
 
 /** What a finished render adds to its export record. */
@@ -504,6 +725,7 @@ export function beginCutawayExport(
   if (script.id !== content.scriptId || script.version !== content.scriptVersion) {
     fail("conflict", "The script changed. Review the shots before exporting.");
   }
+  assertFitsRecording(content, script);
   if (content.take.state !== "approved") fail("invalid", "Approve a talking recording for this Ad before a recording-with-cutaways export (generate_take).");
   const edl = content.edl ?? fail("invalid", "Draft the edit decision list from the recording's transcript first (save_edl).");
   if (edlVersion < 1) fail("invalid", "Save the edit decision list first (save_edl), so the export can name its version.");
@@ -545,6 +767,7 @@ export function beginCutawayExport(
     contentRevision: content.revision,
     scriptVersion: content.scriptVersion,
     options: { mute: content.cut.mute, captions: content.cut.captions },
+    format: content.format,
     sources,
     strategy: "take_cutaways",
     take: { assetId: take.id, sha256: take.sha256, durationSeconds: take.video.durationSeconds },

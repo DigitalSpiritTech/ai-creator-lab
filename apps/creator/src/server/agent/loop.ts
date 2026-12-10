@@ -63,12 +63,31 @@ export const MAX_TOOL_CALLS = 8;
 export const MAX_MODEL_CALLS = 10;
 /** Turns of history sent to the model; older turns are summarized by the project state. */
 export const WINDOW_TURNS = 12;
-export const MAX_OUTPUT_TOKENS = 4096;
+/**
+ * Output cap of one model call. Output is billed per token generated, so a high cap costs nothing on
+ * short replies; it has to fit a long tool input such as a whole Video script.
+ */
+export const MAX_OUTPUT_TOKENS = 16_384;
+/** The largest `max_tokens` the default model accepts on the Messages API (claude-opus-5-5: 128K output). */
+export const MODEL_OUTPUT_LIMIT = 128_000;
+/** Output cap of the one retry after a reply was cut off mid tool call: double, within the model's limit. */
+export const RETRY_OUTPUT_TOKENS = Math.min(MAX_OUTPUT_TOKENS * 2, MODEL_OUTPUT_LIMIT);
 /** Longest tool result text sent back to the model. */
 export const RESULT_LIMIT = 12_000;
 export const MAX_USER_MESSAGE = 8_000;
 
 export const STOPPED_MESSAGE = "Stopped. Nothing after this point was saved.";
+export const CUT_OFF_MESSAGE = "The assistant's reply was too long and was cut off. Ask it to continue, or to save the script in smaller parts.";
+export const EMPTY_REPLY_MESSAGE = "The assistant returned an empty reply. Try again.";
+
+/**
+ * Appended for the retry of a reply that hit the output cap before its tool call was complete. Sent,
+ * never stored: the stored transcript keeps only what the user saw and what ran.
+ */
+export const CUT_OFF_NOTE = [
+  "(A note from the app, not the user.) Your last reply reached the output limit and was cut off before its tool call was complete, so no tool ran and nothing was saved.",
+  "Do not repeat text you already wrote. Make the call again with less in it: save a long script in parts, save_script mode replace for the first part and mode append (scriptId and baseVersion) for each later part, never resending beats already saved.",
+].join(" ");
 
 /** A readable message for a model failure; never includes keys or raw provider payloads. */
 export function describeModelError(error: unknown): string {
@@ -194,8 +213,24 @@ function stateBlock(context: ToolContext, projectId: string, omittedTurns: numbe
 }
 
 /**
+ * The request for the retry of a cut-off reply: the text the user already saw stays as the assistant's
+ * words, and the note follows as user content (added to the last user message when no text came).
+ */
+function retryMessages(messages: ApiMessage[], shown: ContentBlock[]): ApiMessage[] {
+  const note: ContentBlock = { type: "text", text: CUT_OFF_NOTE };
+  if (shown.length) return [...messages, { role: "assistant", content: shown }, { role: "user", content: [note] }];
+  const last = messages.at(-1)!;
+  return [...messages.slice(0, -1), { role: last.role, content: [...last.content, note] }];
+}
+
+/**
  * Runs one assistant turn and streams what happens. Never throws: failures end the stream with an
  * `error` event; a normal end is a `done` event with the last saved message id and token usage.
+ *
+ * A call that stops at `max_tokens` with an unfinished tool call (or with nothing shown) never runs
+ * its tools; it is retried once with {@link RETRY_OUTPUT_TOKENS} and {@link CUT_OFF_NOTE}. A reply
+ * cut off again, or cut off in plain text, keeps its text and ends with {@link CUT_OFF_MESSAGE}; a
+ * turn with no text and no tool call ends with {@link EMPTY_REPLY_MESSAGE}. A turn never ends silently.
  */
 export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput, options: AgentTurnOptions = {}): AsyncGenerator<AgentEvent> {
   const { signal } = options;
@@ -235,7 +270,7 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
   let messages: ApiMessage[] = toApiMessages(window.messages);
   const last = messages.at(-1)!;
   messages = [...messages.slice(0, -1), { role: last.role, content: [...last.content.slice(0, -1), lastState, last.content.at(-1)!] }];
-  const system: StreamParams["system"] = plugin ? [{ text: plugin.assistant.systemPrompt, cache: true }] : systemPrompt();
+  const system: StreamParams["system"] = plugin ? [{ text: plugin.assistant.systemPrompt, cache: true }] : systemPrompt(contentTypeId);
   let usage: Usage = emptyUsage();
   const budget: TurnBudget = { toolCalls: 0, invalid: new Map() };
   const tools = agentTools(contentTypeId);
@@ -254,6 +289,15 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
     lastMessageId = conversations.append({ ...message("assistant", kept), ...(callUsage ? { usage: callUsage } : {}) })[0].id;
   };
 
+  // The current call is the one retry of a cut-off reply.
+  let retrying = false;
+  // Usage of a cut-off call that left nothing to save; it is saved with the next message.
+  let carriedUsage: Usage | undefined;
+  // The retry's first words start a new paragraph after text the cut-off call already showed.
+  let paragraph = false;
+  // Whether this turn has shown any text or run any tool call yet.
+  let answered = false;
+
   for (let call = 0; call < MAX_MODEL_CALLS; call += 1) {
     if (signal?.aborted) {
       yield { type: "error", message: STOPPED_MESSAGE };
@@ -261,14 +305,16 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
     }
     const content: ContentBlock[] = [];
     const toolUses: ToolUseBlock[] = [];
-    let callUsage: Usage | undefined;
+    let callUsage: Usage | undefined = carriedUsage;
+    carriedUsage = undefined;
+    let stopReason: string | null = null;
     try {
       const stream = model.stream({
         system,
         messages,
         tools,
         toolChoice: budget.toolCalls >= MAX_TOOL_CALLS ? "none" : undefined,
-        maxTokens: MAX_OUTPUT_TOKENS,
+        maxTokens: retrying ? RETRY_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS,
         signal,
       });
       for await (const event of stream) {
@@ -277,12 +323,14 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
           const last = content.at(-1);
           if (last?.type === "text") last.text += event.delta;
           else content.push({ type: "text", text: event.delta });
-          yield { type: "text", delta: event.delta };
+          yield { type: "text", delta: paragraph ? `\n\n${event.delta}` : event.delta };
+          paragraph = false;
         } else if (event.type === "tool_use") {
           const block: ToolUseBlock = { type: "tool_use", id: event.id, name: event.name, input: event.input ?? {} };
           content.push(block);
           toolUses.push(block);
         } else {
+          stopReason = event.stopReason ?? stopReason;
           callUsage = callUsage ? addUsage(callUsage, event.usage) : event.usage;
           usage = addUsage(usage, event.usage);
         }
@@ -297,10 +345,37 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
       yield { type: "error", message: STOPPED_MESSAGE };
       return;
     }
+    paragraph = false;
+    const shown = cleanContent(content, false);
+    if (stopReason === "max_tokens") {
+      // Cut off at the output cap. A tool call in it is unfinished (the cut lands in its input), so none runs.
+      const unfinished = toolUses.length > 0 || shown.length === 0;
+      if (unfinished && !retrying) {
+        if (shown.length) {
+          saveText(content, callUsage);
+          answered = true;
+          paragraph = true;
+        } else {
+          carriedUsage = callUsage;
+        }
+        messages = retryMessages(messages, shown);
+        retrying = true;
+        continue;
+      }
+      saveText(content, callUsage);
+      yield { type: "error", message: CUT_OFF_MESSAGE };
+      return;
+    }
+    retrying = false;
     if (toolUses.length === 0) {
       saveText(content, callUsage);
+      if (shown.length === 0 && !answered) {
+        yield { type: "error", message: EMPTY_REPLY_MESSAGE };
+        return;
+      }
       break;
     }
+    answered = true;
 
     const results: ToolResultBlock[] = [];
     for (const use of toolUses) {

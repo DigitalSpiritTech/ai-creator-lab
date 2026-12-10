@@ -59,6 +59,11 @@ const commonFields = {
   promptStyle: PromptStyleSchema.optional(),
   /** How long one run can be and how a longer take is made (see `resolveLengthStrategy`). */
   length: RecipeLengthSchema.optional(),
+  /**
+   * The aspect ratios a logged real run has passed at (docs/VERIFICATION.md). A ratio the recipe
+   * supports but has not been verified at is offered and marked, never hidden (see `./aspect`).
+   */
+  verifiedAspectRatios: z.array(AspectRatioSchema).max(9).optional(),
 };
 
 const FieldTargetSchema = z
@@ -90,14 +95,29 @@ export const ImageFieldSchema = z
   .strict();
 export type ImageField = z.infer<typeof ImageFieldSchema>;
 
-export const RouterOutputFamilySchema = z.enum(["gemini", "flux", "minimax", "wan", "kling", "seedance", "ltx", "openai", "binary"]);
+/**
+ * Where the one input clip goes (`GenerationInput.video`, a video upscale's source). `url` uploads
+ * it to Comfy's short-lived storage first and sends the download URL; `data_url` and `base64` send
+ * the bytes inline, which counts against Router's 100 MiB body cap.
+ */
+export const VideoFieldSchema = z
+  .object({
+    path: BodyPathSchema,
+    encoding: z.enum(["url", "data_url", "base64"]),
+  })
+  .strict();
+export type VideoField = z.infer<typeof VideoFieldSchema>;
+
+export const RouterOutputFamilySchema = z.enum(["gemini", "flux", "minimax", "wan", "kling", "seedance", "ltx", "openai", "pruna", "binary"]);
 export type RouterOutputFamily = z.infer<typeof RouterOutputFamilySchema>;
 
 export const RouterFieldMapSchema = z
   .object({
     template: z.record(z.string(), z.unknown()).default({}),
-    prompt: FieldTargetsSchema,
+    /** Absent for models that take no prompt (an upscaler); the semantic prompt is then not sent. */
+    prompt: FieldTargetsSchema.optional(),
     images: ImageFieldSchema.optional(),
+    video: VideoFieldSchema.optional(),
     aspectRatio: FieldTargetsSchema.optional(),
     sizeTier: FieldTargetsSchema.optional(),
     duration: FieldTargetsSchema.optional(),
@@ -113,6 +133,19 @@ export const RouterRecipeSchema = z.object({
   provider: z.string().min(1).max(80),
   model: RouterModelIdSchema,
   fieldMap: RouterFieldMapSchema,
+  /**
+   * How Router delivers the result. Absent or `sync`: `POST /v2/models/{provider}/{model}` holds the
+   * connection until the model finishes (bounded at 10 minutes). `queued`: the model is queued-only,
+   * so the job is submitted to `POST .../requests`, its request id saved, and the result collected
+   * by polling (https://docs.comfy.org/development/comfy-router/queue).
+   */
+  delivery: z.enum(["sync", "queued"]).optional(),
+}).refine((recipe) => recipe.fieldMap.video?.encoding !== "url" || recipe.delivery === "queued", {
+  // A sync replay rebuilds the body, and a new upload is a new signed URL under the same idempotency
+  // key, which Router refuses (409), so a lost response would never converge. Only the queued path
+  // resends the body it saved.
+  message: 'A Router recipe that sends its clip by URL (fieldMap.video.encoding "url") must use delivery "queued", so a resend reuses the saved body and its signed URL.',
+  path: ["delivery"],
 });
 
 export const WorkflowRecipeSchema = z.object({

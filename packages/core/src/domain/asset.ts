@@ -63,12 +63,25 @@ export const ProvenanceSchema = z.discriminatedUnion("source", [
       contentId: IdSchema,
     })
     .strict(),
-  /** Made from another asset without a model: today, a clip's audio track as a voice sample. */
+  /**
+   * Made from another asset without a model: a clip's audio track as a voice sample, or a 9:16 crop
+   * of a horizontal clip for a Short (`crop_9x16`, with the focus and the crop box in source pixels).
+   */
   z
     .object({
       source: z.literal("derived"),
       fromAssetId: IdSchema,
-      method: z.enum(["audio_track"]),
+      method: z.enum(["audio_track", "crop_9x16"]),
+      crop: z
+        .object({
+          focusX: z.number().min(0).max(1),
+          x: z.number().int().nonnegative(),
+          y: z.number().int().nonnegative(),
+          width: z.number().int().positive(),
+          height: z.number().int().positive(),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
 ]);

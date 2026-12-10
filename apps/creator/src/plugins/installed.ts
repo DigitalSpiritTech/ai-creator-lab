@@ -10,6 +10,7 @@
  */
 import { socialPostPlugin } from "@creator-lab/content-social-post";
 import { ugcAdPlugin } from "@creator-lab/content-ugc-ad";
+import { videoPlugin } from "@creator-lab/content-video";
 import type { PluginDefinition } from "@creator-lab/core/registry";
 
-export const INSTALLED_PLUGINS: readonly PluginDefinition[] = [ugcAdPlugin, socialPostPlugin];
+export const INSTALLED_PLUGINS: readonly PluginDefinition[] = [ugcAdPlugin, socialPostPlugin, videoPlugin];

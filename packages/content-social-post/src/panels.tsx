@@ -21,7 +21,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@crea
 import { Input } from "@creator-lab/ui/input";
 import { Textarea } from "@creator-lab/ui/textarea";
 import { RATIO_LABELS, SOCIAL_POST_RATIOS, type SocialPostCopy, type SocialPostRatio, SocialPostCopySchema } from "./copy";
-import { SOCIAL_POST_PANELS, SOCIAL_POST_PIECE_TYPE, SOCIAL_POST_TOOLS } from "./index";
+import { SOCIAL_POST_CONTENT_TYPE, SOCIAL_POST_PANELS, SOCIAL_POST_PIECE_TYPE, SOCIAL_POST_TOOLS } from "./index";
 
 /** What the panels read from `get_project_state`. */
 interface PostState {
@@ -436,6 +436,37 @@ export const SOCIAL_POST_PANEL_COMPONENTS = {
   [SOCIAL_POST_PANELS.post]: PostPanel,
   [SOCIAL_POST_PANELS.stills]: StillsPanel,
   [SOCIAL_POST_PANELS.export]: ExportPanel,
+};
+
+/** The empty chat's example line in a Social Post project, keyed by content type for the app to register. */
+export const SOCIAL_POST_CHAT_HINTS: Record<string, string> = {
+  [SOCIAL_POST_CONTENT_TYPE]:
+    "Tell the assistant what the post is about, where it runs, and the tone. For example: “An Instagram post of Avery Lane with the Ridgeline 32 oz in her car's cup holder, still cold at five, warm and direct.”",
+};
+
+/**
+ * Where a finished generation's toast links, by target kind, keyed by content type for the app to
+ * register: a post's stills (target `piece`) show their placeholder tiles on the Stills panel.
+ */
+export const SOCIAL_POST_JOB_PLACES: Record<string, { piece: string }> = {
+  [SOCIAL_POST_CONTENT_TYPE]: { piece: SOCIAL_POST_PANELS.stills },
+};
+
+/**
+ * Where the assistant's tool calls in a post project show what they saved, keyed by content type
+ * for the app to register: the brief, the linked Library items, and the copy (and a restored
+ * version of it) on the Post panel, the export on the Export panel.
+ */
+export const SOCIAL_POST_TOOL_PLACES: Record<string, Record<string, string | { panel: string; title?: string }>> = {
+  [SOCIAL_POST_CONTENT_TYPE]: {
+    save_brief: SOCIAL_POST_PANELS.post,
+    link_library_item: SOCIAL_POST_PANELS.post,
+    save_product: SOCIAL_POST_PANELS.post,
+    save_character_bible: SOCIAL_POST_PANELS.post,
+    restore_document_version: SOCIAL_POST_PANELS.post,
+    [SOCIAL_POST_TOOLS.saveCopy]: { panel: SOCIAL_POST_PANELS.post, title: "Post copy saved" },
+    [SOCIAL_POST_TOOLS.export]: { panel: SOCIAL_POST_PANELS.export, title: "Post export ready" },
+  },
 };
 
 export type { SocialPostCopy };

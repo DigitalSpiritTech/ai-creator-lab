@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 import { z } from "zod";
-import { CapabilitySchema } from "./capabilities";
+import { AspectRatioSchema, CapabilitySchema } from "./capabilities";
 import { RecipeTagsSchema } from "./tags";
 
 export const SlotBindingSchema = z
@@ -38,6 +38,11 @@ export const SlotSidecarSchema = z.object({
   openWeights: z.boolean().default(true),
   /** ISO date of the last real run that passed; null or absent until one has. */
   verified: z.iso.date().nullable().optional(),
+  /**
+   * The aspect ratios a logged real run passed at, for a workflow that brings its own verification
+   * record; the curated catalog table (`WORKFLOW_META`) overrides it for the starter set.
+   */
+  verifiedAspectRatios: z.array(AspectRatioSchema).max(9).optional(),
   maxReferences: z.number().int().positive().optional(),
   outputNode: z.string().min(1),
   slots: z.record(z.string().regex(/^[A-Za-z][\w]*$/), SlotSchema),

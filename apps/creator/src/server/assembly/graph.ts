@@ -1,10 +1,26 @@
 /**
  * Builds the ffmpeg filter graph and encoder arguments that join normalized segments into one
- * 1080 x 1920, 24 fps H.264 MP4. Pure: no files, no processes.
+ * 24 fps H.264 MP4 at the export size (1080 x 1920 by default, 1920 x 1080 for a Video). A long
+ * export is planned as groups of at most eight segments, each rendered with the same graph and
+ * encoder settings, then joined with the concat demuxer. Pure: no files, no processes.
  * @packageDocumentation
  */
+import { join } from "node:path";
 import { EXPORT_FPS, EXPORT_HEIGHT, EXPORT_WIDTH } from "@creator-lab/core/domain/content";
 import { captionFilters } from "@/server/assembly/captions";
+import { reframeBox, reframeFilter } from "@/server/assembly/reframe";
+
+/** The export frame a plan renders to. */
+export interface ExportFrame {
+  width: number;
+  height: number;
+}
+
+/** The vertical frame every plan used before formats, and still the default. */
+export const VERTICAL_FRAME: ExportFrame = { width: EXPORT_WIDTH, height: EXPORT_HEIGHT };
+
+/** The most segments one ffmpeg run joins; a longer export renders groups and joins them. */
+export const MAX_GROUP_SEGMENTS = 8;
 
 export const EXPORT_CRF = 19;
 export const AUDIO_RATE = 48_000;
@@ -31,6 +47,8 @@ export interface Segment {
   /** The clip's own sound is speech (a talking beat): leveled like the voice-overs. */
   speech?: boolean;
   voice?: VoiceOver;
+  /** A Short's reframed beat: the horizontal source is cropped to 9:16 around `focusX` first. */
+  reframe?: { focusX: number };
 }
 
 /** The clip's own sound under a voice-over, as a gain (about -9 dB). */
@@ -61,12 +79,12 @@ export const FILL_TOLERANCE = 0.03;
 
 /**
  * Whether a source fills the canvas (losing a sliver at the edges) or fits inside it with black bars.
- * Every clip the app makes is composed at 9:16, so a provider's near miss (Kling returns 1088x1904)
- * fills; a genuinely different shape, or an unknown size, keeps all of its picture.
+ * Every clip the app makes is composed at its piece's format, so a provider's near miss (Kling
+ * returns 1088x1904) fills; a genuinely different shape, or an unknown size, keeps all of its picture.
  */
-export function fillsCanvas(segment: Pick<Segment, "width" | "height">): boolean {
+export function fillsCanvas(segment: Pick<Segment, "width" | "height">, frame: ExportFrame = VERTICAL_FRAME): boolean {
   if (!segment.width || !segment.height) return false;
-  return Math.abs((segment.width / segment.height) / (EXPORT_WIDTH / EXPORT_HEIGHT) - 1) <= FILL_TOLERANCE;
+  return Math.abs((segment.width / segment.height) / (frame.width / frame.height) - 1) <= FILL_TOLERANCE;
 }
 
 export interface AssemblyPlan {
@@ -91,17 +109,23 @@ function inputArgs(segment: Segment): string[] {
 }
 
 /**
- * One source onto the 1080 x 1920, 24 fps canvas, held on its last frame and cut to `frames`:
- * fill-and-crop or fit-and-pad (see `fillsCanvas`), square pixels. Also used by the cutaway plan.
+ * One source onto the 24 fps canvas (1080 x 1920 unless `frame` says otherwise), held on its last
+ * frame and cut to `frames`: fill-and-crop or fit-and-pad (see `fillsCanvas`), square pixels. A
+ * reframed source is first cropped to 9:16 around its focus (`reframeFilter`), then filled like any
+ * vertical clip. Also used by the cutaway plan.
  */
-export function canvasFilters(segment: Pick<Segment, "width" | "height" | "frames">): string[] {
+export function canvasFilters(segment: Pick<Segment, "width" | "height" | "frames" | "reframe">, frame: ExportFrame = VERTICAL_FRAME): string[] {
+  const { width: W, height: H } = frame;
+  const box = segment.reframe && segment.width && segment.height ? reframeBox(segment.width, segment.height, segment.reframe.focusX) : undefined;
+  const shape = segment.reframe ? { width: box?.width ?? 9, height: box?.height ?? 16 } : segment;
   return [
     "setpts=PTS-STARTPTS",
-    ...(fillsCanvas(segment)
-      ? [`scale=${EXPORT_WIDTH}:${EXPORT_HEIGHT}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos`, `crop=${EXPORT_WIDTH}:${EXPORT_HEIGHT}`]
+    ...(segment.reframe ? [reframeFilter(segment.reframe.focusX, segment)] : []),
+    ...(fillsCanvas(shape, frame)
+      ? [`scale=${W}:${H}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos`, `crop=${W}:${H}`]
       : [
-          `scale=${EXPORT_WIDTH}:${EXPORT_HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos`,
-          `pad=${EXPORT_WIDTH}:${EXPORT_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black`,
+          `scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos`,
+          `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`,
         ]),
     "setsar=1",
     `fps=${EXPORT_FPS}`,
@@ -111,9 +135,9 @@ export function canvasFilters(segment: Pick<Segment, "width" | "height" | "frame
   ];
 }
 
-function videoChain(index: number, input: number, segment: Segment, fontPath: string | undefined): string {
-  const filters = canvasFilters(segment);
-  const caption = fontPath ? captionFilters(segment.caption, fontPath) : "";
+function videoChain(index: number, input: number, segment: Segment, fontPath: string | undefined, frame: ExportFrame): string {
+  const filters = canvasFilters(segment, frame);
+  const caption = fontPath ? captionFilters(segment.caption, fontPath, undefined, frame) : "";
   if (caption) filters.push(caption);
   filters.push("format=yuv420p");
   return `[${input}:v:0]${filters.join(",")}[v${index}]`;
@@ -167,14 +191,15 @@ function audioChain(index: number, input: number, segment: Segment): string {
  */
 export function planAssembly(
   segments: Segment[],
-  options: { mute: boolean; fontPath?: string; output: string },
+  options: { mute: boolean; fontPath?: string; output: string; frame?: ExportFrame },
 ): AssemblyPlan {
   if (segments.length === 0) throw new Error("Nothing to assemble.");
+  const frame = options.frame ?? VERTICAL_FRAME;
   const chains: string[] = [];
   const labels: string[] = [];
   let input = 0;
   segments.forEach((segment, index) => {
-    chains.push(videoChain(index, input, segment, options.fontPath));
+    chains.push(videoChain(index, input, segment, options.fontPath, frame));
     labels.push(`[v${index}]`);
     if (!options.mute) {
       chains.push(audioChain(index, input, segment));
@@ -222,11 +247,60 @@ export function planAssembly(
   const voiced = options.mute ? 0 : segments.filter((segment) => segment.voice).length;
   const spoken = options.mute ? 0 : segments.filter((segment) => segment.speech && segment.hasAudio && !segment.voice).length;
   const summary = [
-    `${segments.length} segment${segments.length === 1 ? "" : "s"} (${segments.map((segment) => `${segment.source} ${segment.frames}f${segment.voice ? " +voice" : ""}`).join(", ")})`,
-    `video: scale to fit, pad ${EXPORT_WIDTH}x${EXPORT_HEIGHT}, setsar=1, fps=${EXPORT_FPS}${captioned ? ", drawtext captions" : ""}`,
+    `${segments.length} segment${segments.length === 1 ? "" : "s"} (${segments.map((segment) => `${segment.source} ${segment.frames}f${segment.voice ? " +voice" : ""}${segment.reframe ? ` reframed at ${segment.reframe.focusX.toFixed(2)}` : ""}`).join(", ")})`,
+    `video: scale to fit, pad ${frame.width}x${frame.height}, setsar=1, fps=${EXPORT_FPS}${captioned ? ", drawtext captions" : ""}`,
     options.mute ? "audio: none (muted)" : `audio: aresample ${AUDIO_RATE} Hz stereo, anullsrc for silent clips${spoken ? `, ${spoken} talking clip${spoken === 1 ? "" : "s"} leveled to ${VOICE_LOUDNESS} LUFS` : ""}${voiced ? `, ${voiced} voice-over${voiced === 1 ? "" : "s"} leveled to ${VOICE_LOUDNESS} LUFS and mixed over the clip at ${DUCK_GAIN} gain` : ""}`,
     `join: concat filter n=${segments.length}:v=1:a=${audio}`,
     `encode: libx264 crf ${EXPORT_CRF} yuv420p +faststart${options.mute ? "" : `, aac ${AUDIO_BITRATE}`}`,
   ].join("; ");
   return { args, filterGraph, totalFrames, durationSeconds: totalFrames / EXPORT_FPS, summary };
+}
+
+/** A long export: groups rendered with `planAssembly` into intermediates, then joined by stream copy. */
+export interface GroupedAssemblyPlan {
+  groups: AssemblyPlan[];
+  /** The concat demuxer's list file: its path and contents. */
+  list: { path: string; body: string };
+  /** The join: the concat demuxer over the intermediates, stream copied. */
+  joinArgs: string[];
+  totalFrames: number;
+  durationSeconds: number;
+  summary: string;
+}
+
+/** A path as a concat demuxer list line: single-quoted, a quote written as `'\''`. */
+function listLine(path: string): string {
+  return `file '${path.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Plans an export of more than eight segments: groups of up to eight, each rendered by its own
+ * `planAssembly` run into `<work>/group-<n>.mp4` with the same filters (captions burned in, the same
+ * leveling for every talking clip and voice-over) and the same encoder settings, then joined with
+ * the concat demuxer and `-c copy`, so nothing is encoded twice.
+ */
+export function planGroupedAssembly(
+  segments: Segment[],
+  options: { mute: boolean; fontPath?: string; output: string; frame?: ExportFrame; work: string; groupSize?: number },
+): GroupedAssemblyPlan {
+  if (segments.length === 0) throw new Error("Nothing to assemble.");
+  const size = Math.max(1, options.groupSize ?? MAX_GROUP_SEGMENTS);
+  const groups: AssemblyPlan[] = [];
+  for (let start = 0; start < segments.length; start += size) {
+    const output = join(options.work, `group-${groups.length + 1}.mp4`);
+    groups.push(planAssembly(segments.slice(start, start + size), { mute: options.mute, fontPath: options.fontPath, output, frame: options.frame }));
+  }
+  const listPath = join(options.work, "groups.txt");
+  const body = groups.map((group) => listLine(group.args.at(-1)!)).join("\n") + "\n";
+  const joinArgs = ["-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-map_metadata", "-1", "-movflags", "+faststart", options.output];
+  const totalFrames = groups.reduce((sum, group) => sum + group.totalFrames, 0);
+  const frame = options.frame ?? VERTICAL_FRAME;
+  const summary = [
+    `${segments.length} segments in ${groups.length} groups of up to ${size} (${groups.map((group) => `${group.totalFrames}f`).join(", ")})`,
+    `video: scale to fit, pad ${frame.width}x${frame.height}, setsar=1, fps=${EXPORT_FPS}${options.fontPath && segments.some((segment) => segment.caption.trim()) ? ", drawtext captions per group" : ""}`,
+    options.mute ? "audio: none (muted)" : `audio: aresample ${AUDIO_RATE} Hz stereo, the same leveling in every group`,
+    `join: concat filter within a group, concat demuxer with stream copy across groups`,
+    `encode: libx264 crf ${EXPORT_CRF} yuv420p +faststart${options.mute ? "" : `, aac ${AUDIO_BITRATE}`}, one setting for every group`,
+  ].join("; ");
+  return { groups, list: { path: listPath, body }, joinArgs, totalFrames, durationSeconds: totalFrames / EXPORT_FPS, summary };
 }

@@ -12,9 +12,14 @@ import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createSseParser } from "@/lib/client/sse";
+import type { Asset } from "@creator-lab/core/domain/asset";
+import { addCandidates, approveCandidate, planShots } from "@creator-lab/core/domain/content";
+import { createScript } from "@creator-lab/core/domain/script";
+import { deriveShort } from "@creator-lab/core/domain/short";
 import type { SpendPolicy } from "@creator-lab/core/domain/spend";
 import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
 import { candidateRequestId } from "@/server/tools/proposals";
+import { ridgelineBeats } from "./support/domain-fixtures";
 
 // Route modules import `server-only`; outside the React server build it would throw on import.
 const empty = pathToFileURL(resolve("node_modules/server-only/empty.js")).href;
@@ -538,6 +543,54 @@ describe("cut order", () => {
     assert.equal(foreign.status, 400);
     const partial = await routes.tools.POST(json(`/api/projects/${id}/tools/set_cut_order`, { contentId: content.id, shotIds: reversed.slice(1) }), params({ id, name: "set_cut_order" }));
     assert.equal(partial.status, 400);
+  });
+});
+
+describe("partial script saves", () => {
+  test("save_script appends over the route and refuses append without a scriptId as a 400", async () => {
+    const id = await createProject("Append check");
+    const beat = (visual: string) => ({ type: "broll", purpose: "proof", visual });
+    const save = (input: Record<string, unknown>) => routes.tools.POST(json(`/api/projects/${id}/tools/save_script`, { projectId: id, title: "Ridgeline chapters", ...input }), params({ id, name: "save_script" }));
+    const first = (await (await save({ beats: [beat("Bottle on the counter")] })).json()) as { script: { id: string; version: number } };
+    const appended = await save({ mode: "append", scriptId: first.script.id, baseVersion: first.script.version, beats: [beat("Bottle in a cup holder")] });
+    assert.equal(appended.status, 200);
+    const body = (await appended.json()) as { script: { version: number; beats: { index: number; visual: string }[] } };
+    assert.deepEqual([body.script.version, body.script.beats.map((entry) => entry.visual)], [2, ["Bottle on the counter", "Bottle in a cup holder"]]);
+    const orphan = await save({ mode: "append", beats: [beat("Bottle on a gym bench")] });
+    assert.equal(orphan.status, 400);
+    assert.match(((await orphan.json()) as { error: string }).error, /^Mode "append" changes a saved script/);
+  });
+});
+
+describe("a Short's script", () => {
+  test("adding a beat to a derived Short's script is a 400 with a clear message, not a 500", async () => {
+    const id = await createProject("Short script check");
+    const store = routes.runtime.getStore();
+    const now = Date.now();
+    const beats = ridgelineBeats().slice(0, 3).map((beat) => ({ ...beat, durationSeconds: 5 }));
+    const videoScript = store.scripts.create(createScript(randomUUID(), id, "Carry-on", beats, now));
+    let video = planShots(randomUUID(), videoScript, videoScript.title, now, randomUUID, "full", "video");
+    for (const beat of videoScript.beats) {
+      const stillId = randomUUID();
+      video = approveCandidate(addCandidates(video, beat.index, "still", [stillId], now), beat.index, "still", stillId, now).content;
+    }
+    store.content.create(video);
+    // A regenerate pick only needs the Video's approved still to be active.
+    const findAsset = () => ({ state: { state: "active" } }) as Asset;
+    const derived = deriveShort({ id: randomUUID(), scriptId: randomUUID(), source: video, sourceScript: videoScript, picks: [{ beatIndex: 2, path: "regenerate" }], title: "Hook", now, newId: randomUUID, findAsset });
+    const script = store.scripts.create(derived.script);
+    store.content.create(derived.content);
+
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const shortBeats = script.beats.map(({ index, ...beat }) => beat);
+    const save = (next: unknown[]) =>
+      routes.tools.POST(json(`/api/projects/${id}/tools/save_script`, { projectId: id, scriptId: script.id, baseVersion: script.version, title: script.title, beats: next }), params({ id, name: "save_script" }));
+    const added = await save([...shortBeats, shortBeats[0]]);
+    assert.equal(added.status, 400);
+    assert.deepEqual(await added.json(), { error: "A Short's beats come from its Video; derive a new Short to change which beats it has." });
+    const kept = await save(shortBeats.map((beat) => ({ ...beat, onScreenText: "Pack it once" })));
+    assert.equal(kept.status, 200);
+    assert.deepEqual(((await kept.json()) as { updatedContentIds: string[] }).updatedContentIds, [derived.content.id]);
   });
 });
 

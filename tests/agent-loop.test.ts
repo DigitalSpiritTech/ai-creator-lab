@@ -4,7 +4,15 @@ import type { RawMessageStreamEvent } from "@anthropic-ai/sdk/resources/messages
 import { toApiMessages } from "@creator-lab/core/domain/conversation";
 import { GenerationProposalSchema } from "@creator-lab/core/domain/job";
 import { type LlmModel, type ModelEvent, MAX_TOOL_CALLS, anthropicModel, buildRequest, say, scriptedModel, toolUse } from "@/server/agent";
-import { STOPPED_MESSAGE } from "@/server/agent/loop";
+import {
+  CUT_OFF_MESSAGE,
+  CUT_OFF_NOTE,
+  EMPTY_REPLY_MESSAGE,
+  MAX_OUTPUT_TOKENS,
+  MODEL_OUTPUT_LIMIT,
+  RETRY_OUTPUT_TOKENS,
+  STOPPED_MESSAGE,
+} from "@/server/agent/loop";
 import { translateStream } from "@/server/agent/model";
 import { conversationsOf } from "@/server/store/conversations";
 import { type Harness, agentHarness, latestState, runTurn, toolResultFor } from "./support/agent-harness";
@@ -240,6 +248,149 @@ describe("agent loop", () => {
   });
 });
 
+/** A scripted stop with the given reason and output tokens. */
+function stop(stopReason: string, outputTokens: number): ModelEvent {
+  return { type: "stop", stopReason, usage: { inputTokens: 1000, outputTokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 1000 } };
+}
+
+/** The text of a message's last block, when it is text. */
+function lastText(message: { content: { type: string; text?: string }[] }): string | undefined {
+  const block = message.content.at(-1);
+  return block?.type === "text" ? block.text : undefined;
+}
+
+describe("replies cut off at the output cap", () => {
+  test("the cap fits a long tool input, and its double is within the model's limit", () => {
+    assert.equal(MAX_OUTPUT_TOKENS, 16_384);
+    assert.equal(RETRY_OUTPUT_TOKENS, 32_768);
+    assert.ok(RETRY_OUTPUT_TOKENS <= MODEL_OUTPUT_LIMIT);
+  });
+
+  test("a call that stops at max_tokens mid tool call is not run; it is retried once with a bigger cap, and the retry's tool runs", async () => {
+    const harness = setup();
+    const { project } = harness;
+    const model = scriptedModel([
+      [toolUse("save_brief", { invalidJson: `{"projectId":"${project.id}","brief":{"productSummary":"Ridge` }, "toolu_cut"), stop("max_tokens", MAX_OUTPUT_TOKENS)],
+      (params) => {
+        assert.equal(params.maxTokens, RETRY_OUTPUT_TOKENS, "the retry doubles the cap");
+        assert.equal(toolResultFor(params.messages, "toolu_cut"), undefined, "the cut-off call is never answered or resent");
+        assert.equal(JSON.stringify(params.messages).includes("toolu_cut"), false);
+        const last = params.messages.at(-1)!;
+        assert.equal(last.role, "user");
+        assert.equal(lastText(last), CUT_OFF_NOTE, "the note follows the user's words");
+        assert.match(latestState(params), /Next step: 3\. Brief/, "the state is still there");
+        return [toolUse("save_brief", { projectId: project.id, brief }, "toolu_retry")];
+      },
+      (params) => {
+        assert.equal(params.maxTokens, MAX_OUTPUT_TOKENS, "the next call is back at the normal cap");
+        assert.equal(toolResultFor(params.messages, "toolu_retry")?.isError, false);
+        return say("Brief saved.");
+      },
+    ]);
+    const turn = await runTurn(harness, "ok", model);
+    assert.equal(turn.error, undefined);
+    assert.ok(turn.done);
+    assert.equal(model.calls[0].maxTokens, MAX_OUTPUT_TOKENS);
+    assert.equal(model.remaining(), 0);
+    assert.deepEqual(turn.toolCalls.map((call) => call.id), ["toolu_retry"], "only the retry's call runs");
+    assert.equal(harness.store.projects.getRequired(project.id).brief?.tone, "Warm, direct");
+
+    const saved = conversationsOf(harness.store).listByProject(project.id);
+    assert.deepEqual(saved.map((message) => message.role), ["user", "assistant", "user", "assistant"]);
+    assert.equal(JSON.stringify(saved).includes(CUT_OFF_NOTE), false, "the note is sent, never stored");
+    const assistants = saved.filter((message) => message.role === "assistant");
+    const stored = assistants.reduce((total, message) => total + message.usage!.outputTokens, 0);
+    assert.equal(stored, turn.done!.usage.outputTokens, "the cut-off call's tokens are saved with the retry's message");
+    assert.ok(turn.done!.usage.outputTokens >= MAX_OUTPUT_TOKENS);
+
+    const next = scriptedModel([say("Next, the creator.")]);
+    await runTurn(harness, "Go on", next);
+    assert.deepEqual(next.calls[0].messages.map((message) => message.role), ["user", "assistant", "user", "assistant", "user"], "the stored transcript replays");
+  });
+
+  test("a cut-off call with nothing shown (the tool never closed) is retried too", async () => {
+    const harness = setup();
+    const model = scriptedModel([[stop("max_tokens", MAX_OUTPUT_TOKENS)], (params) => (assert.equal(params.maxTokens, RETRY_OUTPUT_TOKENS), say("Here is where things stand."))]);
+    const turn = await runTurn(harness, "ok", model);
+    assert.equal(turn.error, undefined);
+    assert.match(turn.text, /where things stand/);
+  });
+
+  test("text shown before the cut stays, the retry does not repeat it, and its words start a new paragraph", async () => {
+    const harness = setup();
+    const { project } = harness;
+    const model = scriptedModel([
+      [...say("Saving your brief now."), toolUse("save_brief", { invalidJson: '{"projectId":' }, "toolu_cut"), stop("max_tokens", MAX_OUTPUT_TOKENS)],
+      (params) => {
+        const [assistant, note] = params.messages.slice(-2);
+        assert.equal(assistant.role, "assistant");
+        assert.deepEqual(assistant.content, [{ type: "text", text: "Saving your brief now." }], "the shown text, without the unfinished call");
+        assert.deepEqual(note, { role: "user", content: [{ type: "text", text: CUT_OFF_NOTE }] });
+        return [...say("Done."), toolUse("save_brief", { projectId: project.id, brief }, "toolu_retry")];
+      },
+      say("Who should the creator be?"),
+    ]);
+    const turn = await runTurn(harness, "ok", model);
+    assert.equal(turn.error, undefined);
+    const deltas = turn.events.flatMap((event) => (event.type === "text" ? [event.delta] : []));
+    assert.ok(deltas.includes("\n\nDone."), "the retry's first words start a new paragraph");
+    const saved = conversationsOf(harness.store).listByProject(project.id);
+    assert.deepEqual(saved.map((message) => message.role), ["user", "assistant", "assistant", "user", "assistant"]);
+    assert.deepEqual(saved[1].content, [{ type: "text", text: "Saving your brief now." }]);
+    const api = toApiMessages(saved);
+    assert.deepEqual(api.map((message) => message.role), ["user", "assistant", "user", "assistant"], "the stored transcript replays");
+  });
+
+  test("cut off twice: nothing runs, the text that arrived is saved, and the turn ends with an error", async () => {
+    const harness = setup();
+    const { project } = harness;
+    const model = scriptedModel([
+      [...say("Here is the whole script."), toolUse("save_brief", { invalidJson: "{" }, "toolu_1"), stop("max_tokens", MAX_OUTPUT_TOKENS)],
+      [...say("Saving it in parts."), toolUse("save_brief", { invalidJson: "{" }, "toolu_2"), stop("max_tokens", RETRY_OUTPUT_TOKENS)],
+      say("never played"),
+    ]);
+    const turn = await runTurn(harness, "ok", model);
+    assert.equal(turn.error, CUT_OFF_MESSAGE);
+    assert.equal(turn.done, undefined);
+    assert.equal(model.calls.length, 2, "one retry only");
+    assert.equal(turn.toolCalls.length, 0);
+    assert.equal(harness.store.projects.getRequired(project.id).brief, null);
+    const saved = conversationsOf(harness.store).listByProject(project.id);
+    assert.deepEqual(
+      saved.map((message) => [message.role, message.content.map((block) => (block.type === "text" ? block.text : block.type))]),
+      [
+        ["user", ["ok"]],
+        ["assistant", ["Here is the whole script."]],
+        ["assistant", ["Saving it in parts."]],
+      ],
+    );
+  });
+
+  test("cut off in plain text: no retry, the text is saved, and the turn ends with an error", async () => {
+    const harness = setup();
+    const model = scriptedModel([[...say("A very long answer that keeps going"), stop("max_tokens", MAX_OUTPUT_TOKENS)], say("never played")]);
+    const turn = await runTurn(harness, "Tell me everything", model);
+    assert.equal(turn.error, CUT_OFF_MESSAGE);
+    assert.equal(model.calls.length, 1);
+    const saved = conversationsOf(harness.store).listByProject(harness.project.id);
+    assert.deepEqual(saved.map((message) => message.role), ["user", "assistant"]);
+    assert.equal(lastText(saved[1] as never), "A very long answer that keeps going");
+  });
+
+  test("an empty reply ends with an error instead of a bare done; an empty last call after tools still finishes", async () => {
+    const harness = setup();
+    const empty = await runTurn(harness, "ok", scriptedModel([[stop("end_turn", 2)]]));
+    assert.equal(empty.error, EMPTY_REPLY_MESSAGE);
+    assert.equal(empty.done, undefined);
+    const blank = await runTurn(harness, "ok", scriptedModel([say("   ")]));
+    assert.equal(blank.error, EMPTY_REPLY_MESSAGE, "whitespace is not a reply");
+
+    const afterTools = await runTurn(harness, "status", scriptedModel([[toolUse("get_project_state", { projectId: harness.project.id })], []]));
+    assert.equal(afterTools.error, undefined);
+    assert.ok(afterTools.done);
+  });
+});
+
 /** Removes cache breakpoints, leaving the bytes the cache key is computed from. */
 function withoutMarkers(value: unknown): unknown {
   return JSON.parse(JSON.stringify(value, (key, entry) => (key === "cache_control" ? undefined : entry)));
@@ -350,6 +501,25 @@ describe("Anthropic stream translation", () => {
       { type: "tool_use", id: "toolu_1", name: "save_brief", input: { projectId: "p" } },
       { type: "tool_use", id: "toolu_2", name: "list_assets", input: {} },
       { type: "stop", stopReason: "tool_use", usage: { inputTokens: 125, outputTokens: 42, cacheReadInputTokens: 5, cacheCreationInputTokens: 20 } },
+    ]);
+  });
+
+  test("a tool call cut off at max_tokens surfaces with its partial input and the stop reason", async () => {
+    const raw = [
+      { type: "message_start", message: { usage: { input_tokens: 50000, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_cut", name: "save_script", input: {} } },
+      { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"projectId":"p","beats":[{"type":"tal' } },
+      { type: "message_delta", delta: { stop_reason: "max_tokens", stop_sequence: null }, usage: { output_tokens: 4096, input_tokens: null } },
+      { type: "message_stop" },
+    ] as unknown as RawMessageStreamEvent[];
+    async function* source() {
+      yield* raw;
+    }
+    const events: ModelEvent[] = [];
+    for await (const event of translateStream(source())) events.push(event);
+    assert.deepEqual(events, [
+      { type: "tool_use", id: "toolu_cut", name: "save_script", input: { invalidJson: '{"projectId":"p","beats":[{"type":"tal' } },
+      { type: "stop", stopReason: "max_tokens", usage: { inputTokens: 50000, outputTokens: 4096, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
     ]);
   });
 });

@@ -153,7 +153,7 @@ describe("take-then-cutaways tools", () => {
       openWeights: false,
       verified: "2026-11-10",
       costHint: "Free stand-in.",
-      limits: { durations: [5], maxReferences: 1 },
+      limits: { durations: [5], maxReferences: 1, aspectRatios: ["9:16"] },
       defaults: { durationSeconds: 5 },
       provider: "test",
       model: "test/five-seconds",

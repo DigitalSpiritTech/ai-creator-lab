@@ -20,6 +20,7 @@ COPY packages/executors/package.json packages/executors/
 COPY packages/ui/package.json packages/ui/
 COPY packages/content-ugc-ad/package.json packages/content-ugc-ad/
 COPY packages/content-social-post/package.json packages/content-social-post/
+COPY packages/content-video/package.json packages/content-video/
 COPY apps/creator/package.json apps/creator/
 RUN npm ci --ignore-scripts
 COPY . .

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import { addCandidates, approveCandidate, planShots, syncShotsToScript } from "@creator-lab/core/domain/content";
-import { BeatInputSchema, createScript, reviseScript } from "@creator-lab/core/domain/script";
+import { type BeatInput, BeatInputSchema, beatInputOf, checkScriptSaveMode, createScript, mergeScriptBeats, reviseScript } from "@creator-lab/core/domain/script";
 import { ridgelineBeats } from "./support/domain-fixtures";
 
 const NOW = 1_760_000_000_000;
@@ -85,5 +85,31 @@ describe("script revision", () => {
     assert.equal(synced.shots[1].clip.state, "approved");
     assert.deepEqual(synced.cut.order, content.cut.order.slice(0, 3));
     assert.equal(synced.shots[0].id, content.shots[0].id);
+  });
+});
+
+describe("partial saves", () => {
+  const original = createScript(randomUUID(), randomUUID(), "Cup holder", ridgelineBeats(), NOW);
+  const card = { type: "textcard" as const, purpose: "cta" as const, onScreenText: "Link in bio.", visual: "Last frame of beat four." };
+  const texts = (beats: BeatInput[]) => beats.map((beat) => beat.onScreenText);
+
+  test("append adds after the current beats; replace_from keeps the beats before fromBeat; replace is the list given", () => {
+    const current = original.beats.map(beatInputOf);
+    assert.deepEqual(mergeScriptBeats(original, "append", [card]), [...current, card]);
+    assert.deepEqual(texts(mergeScriptBeats(original, "replace_from", [card], 2)), ["Fits the cup holder.", "Link in bio."]);
+    assert.deepEqual(mergeScriptBeats(original, "replace_from", [], 3), current.slice(0, 2));
+    assert.deepEqual(mergeScriptBeats(original, "replace_from", [card], 5), [...current, card]);
+    assert.deepEqual(mergeScriptBeats(original, "replace", [card]), [card]);
+    // The merged list revises like a whole-script save.
+    assert.deepEqual(reviseScript(original, "v2", mergeScriptBeats(original, "append", [card]), NOW).change, { stillInvalidated: [], clipInvalidated: [], voiceInvalidated: [], added: [5], removed: [] });
+  });
+
+  test("refuses fromBeat out of range or with another mode, and an empty append", () => {
+    assert.throws(() => mergeScriptBeats(original, "replace_from", [card], 6), /fromBeat 6 is out of range: this script has 4 beats, so fromBeat is 1 to 5\./);
+    assert.throws(() => mergeScriptBeats(original, "replace_from", [card], 0), /out of range/);
+    assert.throws(() => mergeScriptBeats(original, "replace_from", [card]), /needs fromBeat/);
+    assert.throws(() => mergeScriptBeats(original, "append", [card], 2), /fromBeat goes with mode "replace_from" only/);
+    assert.throws(() => checkScriptSaveMode("replace", 1), /fromBeat goes with mode "replace_from" only/);
+    assert.throws(() => mergeScriptBeats(original, "append", []), /needs at least one beat to add/);
   });
 });

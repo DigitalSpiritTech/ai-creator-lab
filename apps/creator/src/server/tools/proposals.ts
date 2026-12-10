@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 import { createHash } from "node:crypto";
-import { type AspectRatio, type BackendRouting, type Capability, type Placement, type PromptStyle, type Recipe, bindRecipe, imageSlotNames, inferPromptStyle, placeRecipe, placedTitle, placementNote } from "@creator-lab/core/catalog";
+import { type AspectRatio, type BackendRouting, type Capability, type Placement, type PromptStyle, type Recipe, bindRecipe, capabilityMedia, imageSlotNames, inferPromptStyle, placeRecipe, placedTitle, placementNote, supportsAspectRatio } from "@creator-lab/core/catalog";
 import { AspectRatioSchema } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import { fail } from "@creator-lab/core/domain/failure";
@@ -66,11 +66,22 @@ function fits(recipe: Recipe, references: number): boolean {
 }
 
 /**
+ * Whether a proposal's aspect ratio decides which recipes can make it: only for image and video
+ * output, and never for an upscale (its shape comes from the clip it enlarges).
+ */
+export function ratioMatters(capability: Capability): boolean {
+  const media = capabilityMedia(capability);
+  return (media === "image" || media === "video") && capability !== "video_upscale";
+}
+
+/**
  * Picks the recipe for a step: the requested one, else the workspace default, else the starter
  * primary, then the hosted alternative, then any runnable recipe, then the mock. Only recipes whose
  * executor is configured and that take this many references qualify. With `routing`, a recipe also
  * needs a backend that can run it (the default backend or the Comfy Cloud fallback), so a workflow
  * the default backend lacks nodes for is skipped, and a requested one is refused with the reason.
+ * With `ratio` (an image or video step's aspect ratio), a recipe that cannot make that shape is
+ * skipped too, and a requested one is refused ("<recipe> does not make 16:9 output.").
  */
 export function pickRecipe(
   recipes: Recipe[],
@@ -79,11 +90,13 @@ export function pickRecipe(
   references: number,
   preferred: (string | undefined)[],
   routing?: BackendRouting,
+  ratio?: AspectRatio,
 ): Recipe {
   const placeable = (recipe: Recipe): Placement => (routing ? placeRecipe(recipe, routing) : { ok: true, backend: null });
   const canRun = (recipe: Recipe) => (routing ? placeable(recipe).ok : !!executors.forRecipe(recipe));
+  const shaped = (recipe: Recipe) => !ratio || !ratioMatters(capability) || supportsAspectRatio(recipe, ratio);
   const runnable = (recipe: Recipe | undefined): recipe is Recipe =>
-    !!recipe && recipe.capability === capability && canRun(recipe) && fits(recipe, references);
+    !!recipe && recipe.capability === capability && canRun(recipe) && fits(recipe, references) && shaped(recipe);
   const byId = (id: string | undefined) => (id ? recipes.find((recipe) => recipe.id === id) : undefined);
   const [requested, ...others] = preferred;
   if (requested) {
@@ -95,6 +108,7 @@ export function pickRecipe(
       if (!placement.ok) fail("invalid", placement.reason);
     } else if (!executors.forRecipe(recipe)) fail("invalid", `${recipe.title} needs a Comfy API key in .env.local before it can run.`);
     if (!fits(recipe, references)) fail("invalid", `${recipe.title} takes ${referenceRange(recipe).join(" to ")} reference images; this step has ${references}.`);
+    if (!shaped(recipe)) fail("invalid", `${recipe.title} does not make ${ratio} output.`);
     return recipe;
   }
   const starter = DEFAULT_RECIPE_IDS[capability];
@@ -111,12 +125,23 @@ export function pickRecipe(
   const hosted = byId(starter?.hosted);
   if (runnable(hosted)) return hosted;
   if (ranked[0]) return ranked[0];
-  return fail("invalid", `No configured recipe can do ${capability.replaceAll("_", " ")} with ${references} reference image${references === 1 ? "" : "s"}.`);
+  const shape = ratio && ratioMatters(capability) ? ` at ${ratio}` : "";
+  return fail("invalid", `No configured recipe can do ${capability.replaceAll("_", " ")}${shape} with ${references} reference image${references === 1 ? "" : "s"}.`);
 }
 
 /** A reference that is the run's one recording: a voice sample, or the take a transcription listens to. */
-function isRecording(asset: Asset): boolean {
-  return asset.kind === "audio" || asset.kind === "video";
+function isRecording(asset: Asset, capability?: Capability): boolean {
+  return asset.kind === "audio" || (asset.kind === "video" && capability !== "video_upscale");
+}
+
+/** The clip an upscale enlarges (`GenerationInput.video`, pinned with the role `video`). */
+function isUpscaleSource(asset: Asset, capability?: Capability): boolean {
+  return capability === "video_upscale" && asset.kind === "video";
+}
+
+/** The images a recipe receives: every reference that is neither the recording nor an upscale's clip. */
+function imageAssets(assets: Asset[], capability?: Capability): Asset[] {
+  return assets.filter((asset) => !isRecording(asset, capability) && !isUpscaleSource(asset, capability));
 }
 
 /**
@@ -129,22 +154,27 @@ export function referenceAssets(context: ToolContext, projectId: string, referen
     const asset = context.store.assets.getRequired(assetId);
     if (asset.state.state !== "active") fail("invalid", "Restore every reference before using it.");
     const transcribes = capability === "speech_to_text" && asset.kind === "video" && asset.video?.hasAudio === true;
-    if (asset.kind !== "image" && asset.kind !== "sheet" && asset.kind !== "audio" && !transcribes) fail("invalid", "References must be still images, reference sheets, or a voice recording.");
+    if (asset.kind !== "image" && asset.kind !== "sheet" && asset.kind !== "audio" && !transcribes && !isUpscaleSource(asset, capability)) {
+      fail("invalid", "References must be still images, reference sheets, or a voice recording.");
+    }
     if (!referenceableIn(context.store, projectId, asset, linked)) {
       fail("invalid", "References must come from this project or from a Library item linked to it. Link the item first.");
     }
     return asset;
   });
-  if (assets.filter(isRecording).length > 1) fail("invalid", "A generation takes one voice recording.");
+  if (assets.filter((asset) => isRecording(asset, capability)).length > 1) fail("invalid", "A generation takes one voice recording.");
+  if (capability === "video_upscale" && (assets.length !== 1 || !isUpscaleSource(assets[0], capability))) fail("invalid", "An upscale takes one clip as its only reference.");
   return assets;
 }
 
-function generationInput(spec: { prompt: string } & Pick<ProposalSpec, "aspectRatio" | "durationSeconds" | "slots" | "seed">, assets: Asset[]): GenerationInput {
-  const voice = assets.find(isRecording);
+function generationInput(spec: { prompt: string; capability: Capability } & Pick<ProposalSpec, "aspectRatio" | "durationSeconds" | "slots" | "seed">, assets: Asset[]): GenerationInput {
+  const voice = assets.find((asset) => isRecording(asset, spec.capability));
+  const video = assets.find((asset) => isUpscaleSource(asset, spec.capability));
   return {
     prompt: spec.prompt,
-    images: assets.filter((asset) => !isRecording(asset)).map((asset) => asset.relativePath),
+    images: imageAssets(assets, spec.capability).map((asset) => asset.relativePath),
     ...(voice ? { audio: voice.relativePath } : {}),
+    ...(video ? { video: video.relativePath } : {}),
     ...(spec.aspectRatio ? { aspectRatio: spec.aspectRatio } : {}),
     ...(spec.durationSeconds ? { durationSeconds: spec.durationSeconds } : {}),
     ...(spec.slots && Object.keys(spec.slots).length ? { slots: spec.slots } : {}),
@@ -191,7 +221,7 @@ export function isFaceLock(spec: Pick<ProposalSpec, "capability" | "target">): b
  */
 export async function proposalRecipe(
   context: ToolContext,
-  spec: Pick<ProposalSpec, "capability" | "recipeId" | "target"> & { projectId?: string },
+  spec: Pick<ProposalSpec, "capability" | "recipeId" | "target" | "aspectRatio"> & { projectId?: string },
   references: number,
 ): Promise<Recipe> {
   const generation = requireGeneration(context);
@@ -208,6 +238,7 @@ export async function proposalRecipe(
       isFaceLock(spec) ? purposeRecipe(recipes, "character_start")?.id : undefined,
     ],
     generation.routing?.(),
+    spec.aspectRatio,
   );
 }
 
@@ -258,7 +289,7 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
     if (!piece.slots[spec.target.slot]) fail("invalid", `This ${piece.type} has no ${spec.target.slot} slot. Its slots: ${Object.keys(piece.slots).join(", ")}.`);
   }
   const assets = referenceAssets(context, spec.projectId, spec.references, spec.capability);
-  const picked = await proposalRecipe(context, spec, assets.filter((asset) => !isRecording(asset)).length);
+  const picked = await proposalRecipe(context, spec, imageAssets(assets, spec.capability).length);
   const placed = placeForProposal(context, picked);
   const recipe = placed.recipe;
   const shot = shotOf(spec);
@@ -319,7 +350,7 @@ export async function proposalChain(context: ToolContext, proposal: GenerationPr
   if (!listed) fail("not_found", `There is no recipe ${proposal.recipeId}.`);
   if (listed.capability !== proposal.capability) fail("invalid", "The proposal's recipe does not match its capability.");
   const recipe = boundForSubmit(generation.routing?.(), listed, proposal.backendId);
-  const assets = referenceAssets(context, proposal.projectId, proposal.references);
+  const assets = referenceAssets(context, proposal.projectId, proposal.references, proposal.capability);
   const take = chainedTake(context, { projectId: proposal.projectId, recipe, shot: proposal.spec, durationSeconds: proposal.durationSeconds, target: proposal.target, assets });
   return take ? { recipe, take } : undefined;
 }

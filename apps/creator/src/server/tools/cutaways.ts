@@ -9,7 +9,7 @@
 import { z } from "zod";
 import { resolveLengthStrategy } from "@creator-lab/core/catalog";
 import { IdSchema, RecipeIdSchema } from "@creator-lab/core/domain/common";
-import { ContentPieceSchema, setEdl } from "@creator-lab/core/domain/content";
+import { ContentPieceSchema, assertFitsRecording, setEdl } from "@creator-lab/core/domain/content";
 import { EdlCueSchema, EdlSchema, EdlWindowSchema, MAX_TAKE_SECONDS, estimatedBeats, reviseEdl } from "@creator-lab/core/domain/edl";
 import { sameContent } from "@creator-lab/core/domain/document";
 import { ServiceError, fail } from "@creator-lab/core/domain/failure";
@@ -40,6 +40,7 @@ export const generateTake = defineTool({
     const generation = requireGeneration(context);
     const content = store.content.getRequired(input.contentId);
     const script = store.scripts.get(content.scriptId, content.scriptVersion) ?? fail("storage", "This Ad's script version is missing.");
+    assertFitsRecording(content, script);
     const opening = script.beats.find((beat) => beat.type === "talking") ?? fail("invalid", "A talking recording needs a talking beat: the creator says the script on camera, and b-roll is cut in over it.");
     const shot = content.shots[opening.index - 1];
     if (!shot || shot.still.state !== "approved") fail("invalid", `Approve a still for beat ${opening.index}, the first talking beat; the talking recording starts from it.`);
@@ -58,6 +59,7 @@ export const generateTake = defineTool({
         setting: opening.setting,
         lines,
         durationSeconds,
+        format: content.format,
         ...(person
           ? {
               character: {
@@ -73,7 +75,7 @@ export const generateTake = defineTool({
       references: [{ role: "image1", assetId: stillId }],
       count: input.count,
       target: { kind: "take", contentId: content.id, slot: "clip" },
-      aspectRatio: "9:16",
+      aspectRatio: content.format,
       durationSeconds,
     });
     try {

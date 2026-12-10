@@ -1,13 +1,16 @@
 /**
  * Builds a Router model's native request body from a recipe's semantic field map, so no model needs a
  * hand-written body type. The same inputs always produce the same body, which is what lets a lost
- * response be collected again under the same idempotency key.
+ * response be collected again under the same idempotency key. The one exception is an input uploaded
+ * for a URL (`encoding: "url"`): each upload gets a new signed URL, so the executor saves the body it
+ * sent with such an input and resends exactly that one.
  * @packageDocumentation
  */
-import { readFile } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import { extname } from "node:path";
-import type { FieldTargets, ImageField, RouterRecipe } from "@creator-lab/core/catalog";
+import type { FieldTargets, ImageField, RouterRecipe, VideoField } from "@creator-lab/core/catalog";
 import { ExecutorFailure, jobError } from "./jobs";
+import type { UploadFile } from "./router-upload";
 import type { GenerationInput } from "./types";
 
 export interface PreparedImage {
@@ -17,6 +20,18 @@ export interface PreparedImage {
   /** Short-lived fetchable URL, for models that take images by URL. */
   url?: string;
 }
+
+/** The one input clip, encoded the way the recipe's `fieldMap.video` asks. */
+export interface PreparedVideo {
+  mime: "video/mp4";
+  /** Raw base64, for inline encodings. */
+  base64?: string;
+  /** Short-lived fetchable URL, for `encoding: "url"`. */
+  url?: string;
+}
+
+/** Router refuses bodies over 100 MiB; base64 grows a file by a third, so about 75 MB goes inline. */
+export const MAX_INLINE_VIDEO_BYTES = 75 * 1000 * 1000;
 
 function invalid(message: string): ExecutorFailure {
   return new ExecutorFailure(jobError("invalid", message));
@@ -115,11 +130,21 @@ export function describeDurations(durations: number[]): string {
   return `${sorted.join(", ")} seconds`;
 }
 
+function encodeVideo(video: PreparedVideo, field: VideoField): string {
+  if (field.encoding === "url") {
+    if (!video.url) throw invalid("This model takes the clip by URL; upload it first.");
+    return video.url;
+  }
+  if (!video.base64) throw invalid("The clip was not read.");
+  return field.encoding === "data_url" ? `data:${video.mime};base64,${video.base64}` : video.base64;
+}
+
 /**
- * Builds the native body for one request. Images must already be read and encoded. `subject` names
- * what the length belongs to in a refusal ("this beat", "this recording"); see `lengthSubject`.
+ * Builds the native body for one request. Images (and the clip, for a recipe with `fieldMap.video`)
+ * must already be read and encoded. `subject` names what the length belongs to in a refusal ("this
+ * beat", "this recording"); see `lengthSubject`.
  */
-export function buildRouterBody(recipe: RouterRecipe, input: GenerationInput, images: PreparedImage[], subject = "this beat"): Record<string, unknown> {
+export function buildRouterBody(recipe: RouterRecipe, input: GenerationInput, images: PreparedImage[], subject = "this beat", video?: PreparedVideo): Record<string, unknown> {
   const map = recipe.fieldMap;
   const body = structuredClone(map.template) as Record<string, unknown>;
   const aspectRatio = input.aspectRatio ?? recipe.defaults.aspectRatio;
@@ -131,8 +156,11 @@ export function buildRouterBody(recipe: RouterRecipe, input: GenerationInput, im
     throw invalid(`${recipe.title} makes clips of ${describeDurations(recipe.limits.durations)}; ${subject} is ${duration} s.`);
   }
   if (!map.images && images.length) throw invalid(`${recipe.title} does not take reference images.`);
+  if (map.video && !video) throw invalid(`${recipe.title} needs the clip it works on.`);
+  if (!map.video && (video || input.video)) throw invalid(`${recipe.title} does not take a clip.`);
   assign(body, map.prompt, input.prompt, "prompt");
   if (map.images) placeImages(body, map.images, images);
+  if (map.video && video) setPath(body, map.video.path, encodeVideo(video, map.video));
   assign(body, map.aspectRatio, aspectRatio, "aspect ratio");
   assign(body, map.sizeTier, input.sizeTier ?? recipe.defaults.sizeTier, "size");
   assign(body, map.duration, duration, "duration");
@@ -146,6 +174,42 @@ function sniffMime(bytes: Uint8Array, path: string): string {
   if (Buffer.from(bytes.subarray(0, 4)).toString("latin1") === "RIFF" && Buffer.from(bytes.subarray(8, 12)).toString("latin1") === "WEBP") return "image/webp";
   const extension = extname(path).toLowerCase();
   throw invalid(`Reference images must be PNG, JPEG, or WebP${extension ? `, not ${extension}` : ""}.`);
+}
+
+/** Whether a file starts like an ISO media file (MP4 or MOV): a size, then the `ftyp` box type. */
+async function looksLikeMp4(path: string): Promise<boolean> {
+  const handle = await open(path, "r");
+  try {
+    const header = Buffer.alloc(12);
+    const { bytesRead } = await handle.read(header, 0, 12, 0);
+    return bytesRead === 12 && header.toString("latin1", 4, 8) === "ftyp";
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Reads the input clip for a recipe with `fieldMap.video`: an MP4, uploaded through `upload` when the
+ * recipe takes it by URL, else read as base64 within Router's body cap. Undefined when the recipe takes
+ * no clip and none was given.
+ */
+export async function prepareVideo(path: string | undefined, recipe: RouterRecipe, upload?: UploadFile): Promise<PreparedVideo | undefined> {
+  const field = recipe.fieldMap.video;
+  if (!path) return undefined;
+  if (!field) throw invalid(`${recipe.title} does not take a clip.`);
+  const size = await stat(path).then(
+    (info) => info.size,
+    () => {
+      throw invalid("The clip file is missing.");
+    },
+  );
+  if (!(await looksLikeMp4(path))) throw invalid("The clip must be an MP4.");
+  if (field.encoding === "url") {
+    if (!upload) throw invalid("This model takes the clip by URL, and no upload is configured.");
+    return { mime: "video/mp4", url: await upload(path, "video/mp4") };
+  }
+  if (size > MAX_INLINE_VIDEO_BYTES) throw invalid("The clip is too large to send inline to Router (about 75 MB at most).");
+  return { mime: "video/mp4", base64: (await readFile(path)).toString("base64") };
 }
 
 /** Reads reference files and, when the recipe takes URLs, uploads them through `assetUrl`. */

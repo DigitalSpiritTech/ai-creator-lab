@@ -5,7 +5,10 @@
  * again with no new job and the same audio), then a Quick Ad (a two-line brief, three approvals:
  * the frame, the clip, the export),
  * then a Social Post (a plugin content type: brief, copy, a 4:5 still through the gate,
- * approval, and export), then a 10 s talking clip made as a chained recording of two segments on a 5 s mock model
+ * approval, and export), then Video Studio (a 10-beat Video in three chapters exported at 1920 x 1080
+ * with its YouTube chapters, and a Short from it with a reframe, an upscale through the mock
+ * upscaler, and a regenerate pick, exported at 1080 x 1920, both checked with ffprobe),
+ * then a 10 s talking clip made as a chained recording of two segments on a 5 s mock model
  * (stitched, approved, and exported), then a restart and a relocated restore. No provider is called: every proposal names a
  * mock recipe, the operator ceiling (GENERATION_ALLOWANCE_USD) is zero, and the Comfy and Anthropic
  * keys are placeholders. A monthly budget is saved and an extension is refused at the zero ceiling.
@@ -34,7 +37,7 @@ import type { GenerationProposal, Job } from "@creator-lab/core/domain/job";
 import type { BeatInput } from "@creator-lab/core/domain/script";
 import type { SpendPolicy } from "@creator-lab/core/domain/spend";
 import type { Edl } from "@creator-lab/core/domain/edl";
-import { ffmpegPath } from "@creator-lab/executors/media";
+import { ffmpegPath, probeVideo } from "@creator-lab/executors/media";
 import { renderMockWav } from "@creator-lab/executors/mock";
 import { childEnv } from "@creator-lab/executors/process";
 import { addBudgetExtension, currentSpendPolicy } from "@creator-lab/executors/spend";
@@ -340,6 +343,121 @@ async function runQuickAd(client: Client) {
   return { projectId, contentId, exportId, assembled };
 }
 
+/** A Video's 10 beats in three chapters, 5 s each (the mock clip's one-run length). */
+const VIDEO_BEATS: BeatInput[] = [
+  { section: "Why one bag", type: "talking", purpose: "hook", spokenLine: "One carry-on, seven days, nothing forgotten.", onScreenText: "One bag. Seven days.", visual: "Avery beside an open carry-on on a bed.", setting: "a bright bedroom" },
+  { type: "talking", purpose: "intro", spokenLine: "Here is the list, the fold, and the order.", visual: "Avery sitting on the edge of the bed.", setting: "a bright bedroom" },
+  { type: "broll", purpose: "point", spokenLine: "Checked bags cost time at both ends.", visual: "Close-up of a luggage tag on a suitcase handle.", setting: "a bright bedroom" },
+  { section: "The fold", type: "talking", purpose: "point", spokenLine: "Rolling beats folding for anything soft.", visual: "Avery holding up a rolled t-shirt.", setting: "a bright bedroom" },
+  { type: "broll", purpose: "proof", spokenLine: "Roll it tight, from the hem up.", visual: "Hands rolling a t-shirt tightly on the bed.", setting: "a bright bedroom" },
+  { type: "broll", purpose: "proof", spokenLine: "Collars fold around a book.", visual: "Hands folding a collared shirt around a paperback.", setting: "a bright bedroom" },
+  { section: "Packing order", type: "talking", purpose: "point", spokenLine: "Heavy things go in first.", visual: "Avery lowering trainers into the bag.", setting: "a bright bedroom" },
+  { type: "broll", purpose: "proof", spokenLine: "Rolled clothes fill the gaps.", visual: "Overhead view of rolled clothes packed in rows.", setting: "a bright bedroom" },
+  { type: "talking", purpose: "reveal", spokenLine: "And it still closes without a fight.", visual: "Avery zipping the carry-on shut, smiling.", setting: "a bright bedroom" },
+  { type: "talking", purpose: "outro", spokenLine: "The full list is in the description.", onScreenText: "Full list below.", visual: "Avery waving next to the closed carry-on.", setting: "a bright bedroom" },
+].map((beat) => ({ ...beat, durationSeconds: 5 }) as BeatInput);
+
+/** Writes downloaded MP4 bytes to a scratch file and reads its size and frame rate with ffprobe. */
+async function probeBytes(bytes: Buffer): Promise<{ width: number; height: number; fps: number; durationSeconds: number }> {
+  const dir = await mkdtemp(join(tmpdir(), "creator-lab-acceptance-probe-"));
+  try {
+    const path = join(dir, "export.mp4");
+    await writeFile(path, bytes);
+    return await probeVideo(path);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Proposes, generates, and approves one beat's still and clip through the gate (mock recipes). */
+async function approveBeat(client: Client, projectId: string, contentId: string, beatIndex: number, stillRecipe: string): Promise<void> {
+  const still = await client.tool<GenerationProposal>("compose_still", { contentId, beatIndex, recipeId: stillRecipe, count: 1 }, projectId);
+  const [stillId] = await client.submit(projectId, still);
+  await client.tool("approve", { kind: "still", contentId, beatIndex, assetId: stillId }, projectId);
+  const clip = await client.tool<GenerationProposal>("generate_clip", { contentId, beatIndex, recipeId: "mock-image-to-video" }, projectId);
+  const [clipId] = await client.submit(projectId, clip);
+  await client.tool("approve", { kind: "clip", contentId, beatIndex, assetId: clipId }, projectId);
+}
+
+/**
+ * Video Studio (F14): a 10-beat script in three chapters, a 16:9 Video with every still and clip
+ * approved through the mock, a 1920 x 1080 export in two groups with its YouTube chapters (checked
+ * with ffprobe), then a Short with a reframe, an upscale (the mock upscaler), and a regenerate pick
+ * (a recomposed vertical still and a new clip), exported at 1080 x 1920.
+ */
+async function runVideoStudio(client: Client) {
+  const project = await client.createProject("Carry-on video", "video-studio");
+  const projectId = project.id;
+  await client.tool("save_brief", { projectId, brief: { productSummary: "how to pack a carry-on for a week", audience: "frequent travelers", platforms: ["YouTube"], tone: "calm and practical" } }, projectId);
+  const { script } = await client.tool<{ script: { id: string; beats: { section: string }[] } }>("save_script", { projectId, title: "Carry-on for a week", beats: VIDEO_BEATS }, projectId);
+  check(script.beats.filter((beat) => beat.section).length === 3, "the script keeps its three sections");
+  const video = await client.tool<{ id: string; type: string; format: string; shots: unknown[] }>("plan_shots", { projectId, scriptId: script.id }, projectId);
+  check(video.type === "video" && video.format === "16:9" && video.shots.length === 10, `a 16:9 Video with 10 shots (${video.type}, ${video.format}, ${video.shots.length})`);
+  step(client, "video studio: 10-beat script in three chapters, Video planned at 16:9");
+
+  const first = await client.tool<GenerationProposal>("compose_still", { contentId: video.id, beatIndex: 1, recipeId: "mock-text-to-image", count: 1 }, projectId);
+  check(first.aspectRatio === "16:9", "a Video's still is proposed at 16:9");
+  for (let beatIndex = 1; beatIndex <= VIDEO_BEATS.length; beatIndex++) await approveBeat(client, projectId, video.id, beatIndex, "mock-text-to-image");
+  step(client, "video studio: every still and clip approved through the mock");
+
+  const exportId = randomUUID();
+  const assembled = await client.tool<Assembled>("assemble_ad", { contentId: video.id, exportId, captions: true }, projectId);
+  check(assembled.export.status === "completed", `the Video exported (${assembled.export.status === "failed" ? assembled.export.error : assembled.export.status})`);
+  check(assembled.export.format === "16:9" && assembled.asset?.width === 1920 && assembled.asset.height === 1080, "a 1920 x 1080 export asset");
+  check(assembled.export.status === "completed" && /10 segments in 2 groups/.test(assembled.export.filterSummary), "ten beats render in two groups");
+  check(JSON.stringify(assembled.export.chapters) === JSON.stringify([{ start: 0, title: "Why one bag" }, { start: 15, title: "The fold" }, { start: 30, title: "Packing order" }]), `three YouTube chapters (${JSON.stringify(assembled.export.chapters)})`);
+  const videoBytes = await client.download(assembled.asset!.id);
+  check(hash(videoBytes) === assembled.asset!.sha256, "the Video MP4 downloads intact");
+  const wide = await probeBytes(videoBytes);
+  check(wide.width === 1920 && wide.height === 1080 && wide.fps === 24 && Math.abs(wide.durationSeconds - 50) < 0.2, `ffprobe reads 1920 x 1080, 24 fps, 50 s (${wide.width}x${wide.height}, ${wide.fps}, ${wide.durationSeconds})`);
+  step(client, `video studio: exported 1920 x 1080 (${videoBytes.length} bytes) with three chapters`);
+
+  type Derived = { content: { id: string; type: string; format: string; shots: { reframe: unknown; clip: { state: string } }[] }; picks: { path: string; cropAssetId: string | null }[]; upscaleProposals: GenerationProposal[]; upscale: { available: boolean } };
+  // derive_short takes no recipe; with a Comfy key the Router upscaler (Pruna) is the default, so pin the mock.
+  await client.tool("set_recipe_preference", { projectId, capability: "video_upscale", recipeId: "mock-video-upscale" }, projectId);
+  const derived = await client.tool<Derived>("derive_short", {
+    projectId,
+    sourceContentId: video.id,
+    title: "Zip test",
+    picks: [
+      { beatIndex: 1, path: "reframe" },
+      { beatIndex: 9, path: "regenerate" },
+      { beatIndex: 4, path: "upscale" },
+    ],
+  }, projectId);
+  const short = derived.content;
+  check(short.type === "short" && short.format === "9:16" && short.shots.length === 3, "a vertical Short of three beats");
+  check(short.shots[0].reframe !== null && short.shots[0].clip.state === "approved", "the reframe pick plays the Video's clip as is");
+  check(derived.upscale.available && derived.upscaleProposals.length === 1 && derived.picks[2].cropAssetId !== null, "the upscale pick has its 9:16 crop and an upscale proposal");
+  const [upscaledId] = await client.submit(projectId, derived.upscaleProposals[0]);
+  await client.tool("approve", { kind: "clip", contentId: short.id, beatIndex: 3, assetId: upscaledId }, projectId);
+  const recompose = await client.tool<GenerationProposal>("compose_still", { contentId: short.id, beatIndex: 2, recipeId: "mock-image-edit", count: 1 }, projectId);
+  check(recompose.aspectRatio === "9:16" && recompose.spec?.kind === "still" && recompose.spec.recompose === "16:9->9:16", "the regenerate pick's still is a 9:16 recompose of the Video's still");
+  const [stillId] = await client.submit(projectId, recompose);
+  await client.tool("approve", { kind: "still", contentId: short.id, beatIndex: 2, assetId: stillId }, projectId);
+  const clip = await client.tool<GenerationProposal>("generate_clip", { contentId: short.id, beatIndex: 2, recipeId: "mock-image-to-video" }, projectId);
+  const [clipId] = await client.submit(projectId, clip);
+  await client.tool("approve", { kind: "clip", contentId: short.id, beatIndex: 2, assetId: clipId }, projectId);
+  step(client, "video studio: Short derived (reframe, upscale through the mock, regenerate finished through the mock)");
+
+  const shortExportId = randomUUID();
+  const shortExport = await client.tool<Assembled>("assemble_ad", { contentId: short.id, exportId: shortExportId, captions: true }, projectId);
+  check(shortExport.export.status === "completed", `the Short exported (${shortExport.export.status === "failed" ? shortExport.export.error : shortExport.export.status})`);
+  check(shortExport.export.format === "9:16" && shortExport.export.sources[0].reframe !== undefined, "the Short's export crops its reframed beat");
+  const shortBytes = await client.download(shortExport.asset!.id);
+  const tall = await probeBytes(shortBytes);
+  check(tall.width === 1080 && tall.height === 1920 && tall.fps === 24, `ffprobe reads 1080 x 1920, 24 fps (${tall.width}x${tall.height}, ${tall.fps})`);
+  step(client, `video studio: Short exported at 1080 x 1920 (${shortBytes.length} bytes)`);
+  return { projectId, videoId: video.id, exportId, assembled, shortId: short.id, shortExportId, shortExport };
+}
+
+async function confirmVideoAfterRestart(client: Client, run: Awaited<ReturnType<typeof runVideoStudio>>, how: string): Promise<void> {
+  const again = await client.tool<Assembled>("assemble_ad", { contentId: run.videoId, exportId: run.exportId }, run.projectId);
+  check(JSON.stringify(again) === JSON.stringify(run.assembled), `${how}: the Video export comes back unchanged`);
+  const short = await client.tool<Assembled>("assemble_ad", { contentId: run.shortId, exportId: run.shortExportId }, run.projectId);
+  check(JSON.stringify(short) === JSON.stringify(run.shortExport), `${how}: the Short export comes back unchanged`);
+}
+
 async function confirmQuickAdAfterRestart(client: Client, quick: Awaited<ReturnType<typeof runQuickAd>>, how: string): Promise<void> {
   const again = await client.tool<Assembled>("assemble_ad", { contentId: quick.contentId, exportId: quick.exportId }, quick.projectId);
   check(JSON.stringify(again) === JSON.stringify(quick.assembled), `${how}: the Quick Ad export comes back unchanged`);
@@ -547,6 +665,7 @@ async function runLayer(client: Client): Promise<void> {
     const quick = await runQuickAd(client);
     const cutaways = await runCutaways(client, flow);
     const post = await runSocialPost(client);
+    const studio = await runVideoStudio(client);
     const take = await runChainedTake(client);
     await checkBudget(client);
     await client.restart(false);
@@ -554,6 +673,7 @@ async function runLayer(client: Client): Promise<void> {
     await confirmQuickAdAfterRestart(client, quick, "after restart");
     await confirmCutawaysAfterRestart(client, flow, cutaways, "after restart");
     await confirmPostAfterRestart(client, post, "after restart");
+    await confirmVideoAfterRestart(client, studio, "after restart");
     await confirmTakeAfterRestart(client, take, "after restart");
     await confirmBudget(client, "after restart");
     await client.restart(true);
@@ -561,6 +681,7 @@ async function runLayer(client: Client): Promise<void> {
     await confirmQuickAdAfterRestart(client, quick, "after relocating the data directory");
     await confirmCutawaysAfterRestart(client, flow, cutaways, "after relocating the data directory");
     await confirmPostAfterRestart(client, post, "after relocating the data directory");
+    await confirmVideoAfterRestart(client, studio, "after relocating the data directory");
     await confirmTakeAfterRestart(client, take, "after relocating the data directory");
     await confirmBudget(client, "after relocating the data directory");
   } finally {

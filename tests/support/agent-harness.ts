@@ -21,14 +21,15 @@ export interface Harness {
   cleanup: () => void;
 }
 
-export function agentHarness(): Harness {
+/** With `mockVideo: "mp4"` the mock makes real clips (needed to chain long beats, crop, and upscale). */
+export function agentHarness(options: { mockVideo?: "storyboard" | "mp4" } = {}): Harness {
   const { store, cleanup } = tempStore();
   const now = clock();
   const tools: ToolContext = {
     store,
     now,
     newId: randomUUID,
-    generation: { executors: createExecutors({ jobs: store.jobs, mediaRoot: store.dataDir }), recipes: async () => MOCK_RECIPES },
+    generation: { executors: createExecutors({ jobs: store.jobs, mediaRoot: store.dataDir, ...(options.mockVideo ? { mockVideo: options.mockVideo } : {}) }), recipes: async () => MOCK_RECIPES },
   };
   return { store, now, tools, project: seedProject(store, now), cleanup };
 }

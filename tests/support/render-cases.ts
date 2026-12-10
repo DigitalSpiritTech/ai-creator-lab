@@ -76,3 +76,55 @@ export function renderCases(): Record<string, string> {
   }
   return out;
 }
+
+/**
+ * The still and clip cases in horizontal 16:9 (a Video), and a Short's stills recomposed from a
+ * horizontal still (reference image 1, the other references after it), for prompts-format.test.ts.
+ */
+export function horizontalRenderSpecs(): Record<string, ShotSpec> {
+  const bible = fixtureBible();
+  const [hook, problem, proof, dishwasher, cta] = fixtureBeats();
+  const base = renderSpecs();
+  const horizontal = Object.fromEntries(
+    [...HORIZONTAL_STILL_CASES, ...HORIZONTAL_CLIP_CASES].map((name) => [name, { ...base[name], format: "16:9" }]),
+  ) as Record<string, ShotSpecInput>;
+  const recompose: Record<string, ShotSpecInput> = {
+    recomposeTalkingSheet: { kind: "still", beat: hook, visualCore: bible.visualCore, wardrobe: WARDROBE, character: { mode: "sheet", image: 2 }, product: { ...LOOK, image: 3 }, recompose: "16:9->9:16" },
+    recomposeTalkingFaceBodySetPhoto: {
+      kind: "still",
+      beat: proof,
+      visualCore: bible.visualCore,
+      wardrobe: WARDROBE,
+      character: { mode: "face", face: 2, body: 3, photographed: true },
+      product: { ...LOOK, image: 4 },
+      set: { name: "Bright kitchen counter by a window", image: 5, photo: true },
+      recompose: "16:9->9:16",
+    },
+    recomposeBrollProduct: { kind: "still", beat: dishwasher, product: { ...LOOK, image: 2 }, recompose: "16:9->9:16" },
+    recomposeBrollNoProduct: { kind: "still", beat: problem, product: { ...LOOK, image: 2 }, recompose: "16:9->9:16" },
+    recomposeTextcard: { kind: "still", beat: cta, product: { ...LOOK, image: 2 }, recompose: "16:9->9:16" },
+  };
+  return Object.fromEntries(Object.entries({ ...horizontal, ...recompose }).map(([name, spec]) => [name, ShotSpecSchema.parse(spec)]));
+}
+
+export const HORIZONTAL_STILL_CASES = ["stillTalkingSheet", "stillTalkingFaceBodySetPhoto", "stillBrollNoProduct", "stillBrollProduct", "stillTextcardSet"];
+export const HORIZONTAL_CLIP_CASES = ["clipTalking", "clipBroll", "clipFirstLast"];
+export const RECOMPOSE_CASES = ["recomposeTalkingSheet", "recomposeTalkingFaceBodySetPhoto", "recomposeBrollProduct", "recomposeBrollNoProduct", "recomposeTextcard"];
+
+/** Every family's 16:9 stills and clips and every image_edit family's recompose, rendered through the dispatcher. */
+export function horizontalRenderCases(): Record<string, string> {
+  const specs = horizontalRenderSpecs();
+  const out: Record<string, string> = {};
+  const render = (key: string, spec: ShotSpec, style: PromptStyle, capability: string) => {
+    const rendered = renderPrompt(spec, styleRecipe(style, capability));
+    out[key] = rendered.ok ? rendered.prompt : `ERROR ${rendered.error}`;
+  };
+  for (const style of ["standard", ...IMAGE_STYLES] as PromptStyle[]) {
+    for (const name of HORIZONTAL_STILL_CASES) render(`${style}:16:9:${name}`, specs[name], style, "image_edit");
+    for (const name of RECOMPOSE_CASES) render(`${style}:${name}`, specs[name], style, "image_edit");
+  }
+  for (const style of ["standard", "minimax-h3"] as PromptStyle[]) {
+    for (const name of HORIZONTAL_CLIP_CASES) render(`${style}:16:9:${name}`, specs[name], style, "image_to_video");
+  }
+  return out;
+}

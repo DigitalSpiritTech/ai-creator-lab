@@ -16,11 +16,23 @@ import { Textarea } from "@creator-lab/ui/textarea";
 import { callTool, errorMessage, getJson } from "@/lib/client/api";
 import type { GenerationProposal } from "@/lib/client/types";
 import type { BeatInput, Script } from "@creator-lab/core/domain/script";
+import { type ContentPieceType, PIECE_LABELS } from "@creator-lab/core/domain/content";
+import { pieceTotals, pieceTypeOf, totalsProblem } from "@/lib/client/video";
+import { appPlugins } from "@/plugins/registry";
+import { cn } from "@creator-lab/ui/utils";
 
 type DraftBeat = Required<Omit<BeatInput, "notes">> & { notes: string };
 
 const BEAT_TYPES = ["talking", "broll", "textcard"] as const;
-const PURPOSES = ["hook", "problem", "reveal", "proof", "cta"] as const;
+const AD_PURPOSES = ["hook", "problem", "reveal", "proof", "cta"] as const;
+/** A Video's long-form structure adds intro, point, and outro beats. */
+const VIDEO_PURPOSES = ["hook", "intro", "point", "problem", "reveal", "proof", "cta", "outro"] as const;
+
+/** The purposes offered for a beat: the Ad's five, or the long-form set, plus the beat's own if it is neither. */
+export function purposesFor(type: ContentPieceType, current: string): string[] {
+  const base: readonly string[] = type === "ad" ? AD_PURPOSES : VIDEO_PURPOSES;
+  return base.includes(current) ? [...base] : [...base, current];
+}
 
 function toDraft(script: Script): DraftBeat[] {
   return script.beats.map((beat) => ({
@@ -33,6 +45,7 @@ function toDraft(script: Script): DraftBeat[] {
     productVisible: beat.productVisible,
     durationSeconds: beat.durationSeconds,
     notes: beat.notes,
+    section: beat.section,
   }));
 }
 
@@ -47,6 +60,7 @@ function blankBeat(): DraftBeat {
     productVisible: true,
     durationSeconds: 5,
     notes: "",
+    section: "",
   };
 }
 
@@ -61,15 +75,23 @@ const STARTER: DraftBeat[] = [
     productVisible: true,
     durationSeconds: 5,
     notes: "",
+    section: "",
   },
 ];
 
 export function ScriptTab() {
-  const { projectId, view, refresh, notify, propose } = useProject();
+  const { projectId, view, refresh, notify, propose, selectedContentId, focusedDocument } = useProject();
   const scripts = view.scripts;
-  const [scriptId, setScriptId] = useState<string | null>(scripts[0]?.id ?? null);
+  // Opens on the script a toast's link names, else the script of the piece chosen on the Shots or
+  // Export tab, else the newest Ad's or Video's (a Short's own script is a cut of its Video's),
+  // else the newest script.
+  const linked = focusedDocument?.scriptId && scripts.some((entry) => entry.id === focusedDocument.scriptId) ? focusedDocument.scriptId : null;
+  const [scriptId, setScriptId] = useState<string | null>(
+    linked ?? (view.contents.find((entry) => entry.id === selectedContentId) ?? view.contents.find((entry) => entry.type !== "short"))?.scriptId ?? scripts[0]?.id ?? null,
+  );
   const script = scripts.find((entry) => entry.id === scriptId) ?? scripts[0] ?? null;
-  const [title, setTitle] = useState(script?.title ?? "Ridgeline 32 oz, first ad");
+  const projectPieceType = pieceTypeOf(appPlugins.contentTypeForApp(view.project.appId)?.pieceType);
+  const [title, setTitle] = useState(script?.title ?? (projectPieceType === "video" ? "Ridgeline 32 oz, first video" : "Ridgeline 32 oz, first ad"));
   const [beats, setBeats] = useState<DraftBeat[]>(script ? toDraft(script) : STARTER);
   const [baseVersion, setBaseVersion] = useState(script?.version);
   const [busy, setBusy] = useState(false);
@@ -90,6 +112,11 @@ export function ScriptTab() {
   }
 
   const content = useMemo(() => (script ? view.contents.find((entry) => entry.scriptId === script.id) : undefined), [script, view.contents]);
+  // A saved piece knows its kind; before shots are planned, the project's content type says it.
+  const pieceType: ContentPieceType = content?.type ?? projectPieceType;
+  const totals = pieceTotals(pieceType, beats);
+  const problem = totalsProblem(pieceType, totals);
+  const chapters = pieceType === "video";
   const dirty = !script || JSON.stringify(toDraft(script)) !== JSON.stringify(beats) || title !== script.title;
 
   function update(index: number, patch: Partial<DraftBeat>) {
@@ -225,7 +252,7 @@ export function ScriptTab() {
               <History /> History
             </Button>
           ) : null}
-          <Button size="sm" onClick={() => void save()} disabled={busy || !dirty || !title.trim()}>
+          <Button size="sm" onClick={() => void save()} disabled={busy || !dirty || !title.trim() || problem !== null} title={problem ?? undefined}>
             <Save /> Save {script ? "new version" : "script"}
           </Button>
           {script ? (
@@ -260,10 +287,11 @@ export function ScriptTab() {
         </div>
       ) : null}
       <div className="overflow-x-auto rounded-lg border">
-        <table className="w-full min-w-[900px] text-left text-xs">
+        <table className={cn("w-full text-left text-xs", chapters ? "min-w-[1060px]" : "min-w-[900px]")}>
           <thead className="bg-muted/50 text-muted-foreground">
             <tr>
               <th className="p-2">#</th>
+              {chapters ? <th className="p-2">Chapter</th> : null}
               <th className="p-2">Type and purpose</th>
               <th className="p-2">Line (on camera, or voice-over on b-roll)</th>
               <th className="p-2">On-screen text</th>
@@ -276,12 +304,25 @@ export function ScriptTab() {
             {beats.map((beat, index) => (
               <tr key={index} className="border-t align-top">
                 <td className="p-2 font-medium">{index + 1}</td>
-                <td className="space-y-1 p-2">
+                {chapters ? (
+                  <td className="p-2">
+                    <Input
+                      value={beat.section}
+                      onChange={(event) => update(index, { section: event.target.value })}
+                      placeholder={index === 0 ? "Intro" : "Continues"}
+                      aria-label={`Beat ${index + 1} chapter`}
+                      title="A title here starts a new chapter at this beat"
+                      maxLength={80}
+                      className="h-7 min-w-28 text-xs"
+                    />
+                  </td>
+                ) : null}
+                <td className="min-w-28 space-y-1 p-2">
                   <NativeSelect size="sm" value={beat.type} onChange={(event) => update(index, { type: event.target.value as DraftBeat["type"] })} aria-label={`Beat ${index + 1} type`}>
                     {BEAT_TYPES.map((type) => <NativeSelectOption key={type} value={type}>{type === "broll" ? "b-roll" : type === "textcard" ? "text card" : type}</NativeSelectOption>)}
                   </NativeSelect>
                   <NativeSelect size="sm" value={beat.purpose} onChange={(event) => update(index, { purpose: event.target.value as DraftBeat["purpose"] })} aria-label={`Beat ${index + 1} purpose`}>
-                    {PURPOSES.map((purpose) => <NativeSelectOption key={purpose} value={purpose}>{purpose}</NativeSelectOption>)}
+                    {purposesFor(pieceType, beat.purpose).map((purpose) => <NativeSelectOption key={purpose} value={purpose}>{purpose}</NativeSelectOption>)}
                   </NativeSelect>
                   <label className="flex items-center gap-1 text-muted-foreground">
                     <input type="checkbox" checked={beat.productVisible} onChange={(event) => update(index, { productVisible: event.target.checked })} /> product visible
@@ -318,9 +359,20 @@ export function ScriptTab() {
           </tbody>
         </table>
       </div>
-      <Button size="sm" variant="outline" onClick={() => setBeats((current) => [...current, blankBeat()])} disabled={beats.length >= 8}>
-        <Plus /> Add beat
-      </Button>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button size="sm" variant="outline" onClick={() => setBeats((current) => [...current, blankBeat()])} disabled={beats.length >= totals.maxBeats}>
+          <Plus /> Add beat
+        </Button>
+        <span className={problem ? "text-xs text-destructive" : "text-xs text-muted-foreground"} data-testid="script-totals">
+          {PIECE_LABELS[pieceType]}: {totals.text}
+        </span>
+      </div>
+      {problem ? <Notice tone="warn">{problem}</Notice> : null}
+      {chapters ? (
+        <p className="text-xs text-muted-foreground">
+          A chapter title on a beat starts a new chapter there. The export lists them as YouTube chapters when there are at least three, each 10 s or longer.
+        </p>
+      ) : null}
       <p className="text-xs text-muted-foreground">
         Editing a beat&apos;s visual withdraws its approved still and clip; editing only the spoken line or length withdraws only the clip.
       </p>

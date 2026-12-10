@@ -11,7 +11,7 @@
  * @packageDocumentation
  */
 import { z } from "zod";
-import { CapabilitySchema, PromptStyleSchema, type Recipe, inferPromptStyle, placeRecipe } from "@creator-lab/core/catalog";
+import { AspectRatioSchema, CapabilitySchema, PromptStyleSchema, type Recipe, inferPromptStyle, isAspectRatioVerified, placeRecipe, supportsAspectRatio } from "@creator-lab/core/catalog";
 import { IdSchema, RecipeIdSchema } from "@creator-lab/core/domain/common";
 import { fail } from "@creator-lab/core/domain/failure";
 import { GenerationProposalSchema } from "@creator-lab/core/domain/job";
@@ -19,7 +19,7 @@ import { ProjectPreferencesSchema, setRecipePreference } from "@creator-lab/core
 import type { ShotSpec } from "@creator-lab/core/domain/shot-spec";
 import { availableRecipes, recipeRunnable } from "@creator-lab/executors/availability";
 import { defaultRecipes } from "@creator-lab/recipes/defaults";
-import { buildProposal, referenceRange, shotOf } from "@/server/tools/proposals";
+import { buildProposal, ratioMatters, referenceRange, shotOf } from "@/server/tools/proposals";
 import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/registry";
 
 async function catalog(context: ToolContext): Promise<Recipe[]> {
@@ -164,18 +164,26 @@ export const RecipeOptionSchema = z.object({
   reason: z.string().nullable(),
   /** Where it runs when that is worth saying, for example "Runs on Comfy Cloud because ...". */
   note: z.string().nullable(),
+  /**
+   * Whether it makes the proposal's aspect ratio (null when the step has none, such as a
+   * voice-over). A recipe that does not is listed with `fits` false, never hidden.
+   */
+  supportsRatio: z.boolean().nullable(),
+  /** Whether a logged real run passed at that ratio ("16:9 not verified yet" when false); null without a ratio. */
+  ratioVerified: z.boolean().nullable(),
 });
 export type RecipeOption = z.infer<typeof RecipeOptionSchema>;
 
 export const recipeOptions = defineTool({
   name: "recipe_options",
   description:
-    "Internal: what the proposal card's selector lists for a capability and reference count (or for the job behind assetId): recipes available on the configured backends, with whether each takes this many references, plus this project's preference and the Settings default.",
+    "Internal: what the proposal card's selector lists for a capability, reference count, and aspect ratio (or for the job behind assetId): recipes available on the configured backends, with whether each takes this many references and makes that ratio (and whether a real run verified it), plus this project's preference and the Settings default.",
   input: z
     .object({
       projectId: IdSchema,
       capability: CapabilitySchema.optional(),
       references: z.number().int().min(0).max(16).optional(),
+      aspectRatio: AspectRatioSchema.optional().describe("The proposal's aspect ratio; taken from the job when assetId is given."),
       assetId: IdSchema.optional(),
     })
     .strict()
@@ -183,6 +191,8 @@ export const recipeOptions = defineTool({
   output: z.object({
     capability: CapabilitySchema,
     references: z.number().int(),
+    /** The ratio the options were checked against, or null when the step has none. */
+    aspectRatio: AspectRatioSchema.nullable(),
     options: z.array(RecipeOptionSchema),
     preference: RecipeIdSchema.nullable(),
     settingsDefault: RecipeIdSchema.nullable(),
@@ -193,15 +203,22 @@ export const recipeOptions = defineTool({
     store.projects.getRequired(input.projectId);
     let capability = input.capability;
     let references = input.references ?? 0;
+    let ratio = input.aspectRatio;
     if (input.assetId) {
       const asset = store.assets.getRequired(input.assetId);
       if (asset.provenance.source !== "generated") fail("invalid", "Only generated candidates can be regenerated.");
       const job = store.jobs.get(asset.provenance.jobId) ?? fail("not_found", "The job that made this candidate is missing.");
       if (job.projectId !== input.projectId) fail("invalid", "This candidate belongs to another project.");
       capability = job.capability;
-      references = job.request.inputs.filter((pin) => pin.role !== "voice" && pin.role !== "identity").length;
+      // An upscale's one clip is never an image reference, whichever role it was pinned with.
+      references =
+        capability === "video_upscale"
+          ? 0
+          : job.request.inputs.filter((pin) => pin.role !== "voice" && pin.role !== "identity" && pin.role !== "video").length;
+      ratio = job.request.input.aspectRatio;
     }
     const wanted = capability ?? fail("invalid", "Pass a capability or an assetId.");
+    const shape = ratio && ratioMatters(wanted) ? ratio : null;
     const available = availableRecipes(await generation.recipes(), wanted, {
       executors: generation.executors,
       routerModels: store.workspace.get().routerModels,
@@ -209,7 +226,14 @@ export const recipeOptions = defineTool({
     });
     const options = available.map(({ recipe, note }) => {
       const [min, max] = referenceRange(recipe);
-      const fits = references >= min && references <= max;
+      const takesReferences = references >= min && references <= max;
+      const supportsRatio = shape ? supportsAspectRatio(recipe, shape) : null;
+      const fits = takesReferences && supportsRatio !== false;
+      const reason = !takesReferences
+        ? `Takes ${min === max ? min : `${min} to ${max}`} reference image${max === 1 ? "" : "s"}; this step has ${references}.`
+        : supportsRatio === false
+          ? `Does not make ${shape} output.`
+          : null;
       return {
         id: recipe.id,
         title: recipe.title,
@@ -219,13 +243,16 @@ export const recipeOptions = defineTool({
         costHint: recipe.costHint,
         promptStyle: inferPromptStyle(recipe),
         fits,
-        reason: fits ? null : `Takes ${min === max ? min : `${min} to ${max}`} reference image${max === 1 ? "" : "s"}; this step has ${references}.`,
+        reason,
         note: note || null,
+        supportsRatio,
+        ratioVerified: shape ? isAspectRatioVerified(recipe, shape) : null,
       };
     });
     return {
       capability: wanted,
       references,
+      aspectRatio: shape,
       options,
       preference: store.preferences.get(input.projectId).recipes[wanted] ?? null,
       settingsDefault: store.workspace.get().defaultRecipes[wanted] ?? null,

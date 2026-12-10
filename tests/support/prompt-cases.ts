@@ -64,3 +64,27 @@ export function promptCases(): Record<string, string> {
     refineSheet: refinePrompt("Clean the grime from the background", "sheet"),
   };
 }
+
+/**
+ * The house still and clip templates for a horizontal 16:9 Video, and a Short's still recomposed
+ * from the source video's still (reference image 1), for prompts-format.test.ts.
+ */
+export function horizontalPromptCases(): Record<string, string> {
+  const bible = fixtureBible();
+  const [hook, problem, proof, , cta] = fixtureBeats();
+  const format = "16:9" as const;
+  const recompose = "16:9->9:16" as const;
+  return {
+    stillTalkingSheet: stillPrompt({ beat: hook, bible, wardrobe: WARDROBE, character: { mode: "sheet", image: 1 }, product: { name: PRODUCT, image: 2 }, format }),
+    stillTalkingFaceBody: stillPrompt({ beat: proof, bible, wardrobe: WARDROBE, character: { mode: "face", face: 1, body: 2 }, product: { name: PRODUCT, image: 3 }, format }),
+    stillBroll: stillPrompt({ beat: problem, product: { name: PRODUCT, image: 1 }, format }),
+    stillTextcardWithSet: stillPrompt({ beat: cta, product: { name: PRODUCT, image: 1 }, set: { name: "Bright kitchen counter by a window", image: 2 }, format }),
+    clipTalking: clipPrompt(hook, { product: { name: PRODUCT }, format }),
+    clipTalkingSpeech: clipPrompt(hook, { product: { name: PRODUCT }, speech: true, format }),
+    clipBroll: clipPrompt(problem, { product: { name: PRODUCT }, format }),
+    clipTextcard: clipPrompt(cta, { product: { name: PRODUCT }, format }),
+    recomposeTalkingSheet: stillPrompt({ beat: hook, bible, wardrobe: WARDROBE, character: { mode: "sheet", image: 2 }, product: { name: PRODUCT, image: 3 }, recompose }),
+    recomposeTalkingFaceBody: stillPrompt({ beat: proof, bible, wardrobe: WARDROBE, character: { mode: "face", face: 2, body: 3 }, product: { name: PRODUCT, image: 4 }, recompose }),
+    recomposeBroll: stillPrompt({ beat: problem, product: { name: PRODUCT, image: 2 }, recompose }),
+  };
+}

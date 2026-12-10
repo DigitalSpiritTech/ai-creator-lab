@@ -12,6 +12,7 @@
  */
 import { z } from "zod";
 import { text } from "./common";
+import { ContentFormatSchema, RecomposeSchema } from "./format";
 import { BeatSchema } from "./script";
 
 /** A reference image by its 1-based position in the proposal's references. */
@@ -75,6 +76,10 @@ const StillSpecSchema = z
     character: StillCharacterSchema.optional(),
     product: SpecProductSchema.extend({ image: ImageNumberSchema.optional() }).strict().optional(),
     set: z.object({ name: text(120), image: ImageNumberSchema.optional(), photo: z.boolean().default(false) }).strict().optional(),
+    /** The frame's shape: the content piece's format. */
+    format: ContentFormatSchema.default("9:16"),
+    /** A Short's still remade from the source video's approved still (reference image 1). */
+    recompose: RecomposeSchema.optional(),
   })
   .strict();
 
@@ -103,6 +108,8 @@ const ClipSpecSchema = z
     durationSeconds: z.number().positive().max(15),
     character: ClipCharacterSchema.optional(),
     product: SpecProductSchema.optional(),
+    /** The clip's shape: the content piece's format (its still already has it). */
+    format: ContentFormatSchema.default("9:16"),
   })
   .strict();
 
@@ -124,6 +131,8 @@ const TakeSpecSchema = z
     durationSeconds: z.number().positive().max(60),
     character: ClipCharacterSchema.optional(),
     product: SpecProductSchema.optional(),
+    /** The recording's shape: the content piece's format. */
+    format: ContentFormatSchema.default("9:16"),
   })
   .strict();
 

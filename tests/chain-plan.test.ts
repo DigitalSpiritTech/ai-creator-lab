@@ -179,6 +179,7 @@ function clipSpec(overrides: Partial<ClipSpec> & { line?: string; type?: "talkin
     kind: "clip",
     beat,
     mode: overrides.mode ?? "start",
+    format: "9:16",
     durationSeconds: 15,
     character: { name: "Avery Lane", visualCore: "Avery Lane, a woman in her early 30s.", wardrobe: "an olive utility jacket over a white tee" },
     product: { name: "Ridgeline 32 oz insulated bottle", appearance: "a matte dark green steel bottle with a black screw cap" },

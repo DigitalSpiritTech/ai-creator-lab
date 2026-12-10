@@ -4,7 +4,7 @@ AI Creator Lab is an open-source studio for creators who make short vertical con
 
 **New here? [docs/QUICKSTART.md](docs/QUICKSTART.md) goes from a fresh computer to a finished Quick Ad in a few steps.** Demo: see [docs/DEMO.md](docs/DEMO.md) (the video link goes there once it is recorded). Gallery: the Gallery page in the app, from [`examples/`](examples/README.md).
 
-It is early software. One user, one machine, two content types (Ad and Social post). The first full ad was produced on real credits on October 26, 2026; see `docs/VERIFICATION.md` for exactly what has and has not been tested on a real account, and `docs/TESTING.md` for the start-to-finish manual test (open weights and premium models, from a brief and from your own photos).
+It is early software. One user, one machine, three content types (Ad, Social post, and Video with its Shorts). The first full ad was produced on real credits on October 26, 2026; see `docs/VERIFICATION.md` for exactly what has and has not been tested on a real account, and `docs/TESTING.md` for the start-to-finish manual test (open weights and premium models, from a brief and from your own photos).
 
 ## What you need
 
@@ -105,7 +105,7 @@ Any step can also be done by hand without the chat: pick a recipe, write a promp
 
 The brief, the character bible, the product card, and the script are documents: edit them in the Documents and Script tabs, and the assistant works from what you saved. Every save keeps the previous version. Open a document's Versions list to see who changed it and when, and press Restore to bring an earlier version back as the newest one. A restored bible keeps the locked face and body, and the next stills use it.
 
-Every generation step shows a proposal first: the recipe, the prompt, the references, how many candidates, and the estimated cost. Nothing is submitted until you press Approve and generate (or turn on auto-approve, below).
+Every generation step shows a proposal first: the recipe, the prompt, the references, how many candidates, and the estimated cost. Nothing is submitted until you press Approve and generate (or turn on auto-approve, below). When a generation finishes, a toast just below the workspace tabs says what was made and where, for example "4 stills ready for beat 2"; its View in Shots button (or Assets, Export, Stills) opens that tab at the beat, and a failure shows the reason with the same link. The assistant's work gets the same kind of toast ("Script saved: 12 beats, 82 s" with View in Script), and a proposal waiting in the chat gets one with Review, which scrolls to its card. After eight seconds a toast shrinks to a one-line pill ("3 finished · Show") that stays until you open or dismiss it.
 
 ### Long recordings
 
@@ -153,6 +153,42 @@ Not every piece needs video. On Projects, create a project from Social Post inst
 5. Export. The Export tab lists the approved still for each ratio with a Download button, and the copy as one block of text to paste (Copy text, or Download as text). Ratios without an approved still are named so you can go back for them.
 
 Social Post is the first content type added as a plugin (`packages/content-social-post`): the app shell did not change to make room for it. See CONTRIBUTING.md, Adding a content type.
+
+## Video Studio and Shorts
+
+The Ad is vertical and short. For a longer piece, create a project from Video Studio instead of UGC Creator. A Video is horizontal (16:9, exported at 1920 x 1080), built around the same kind of AI creator character, and can run up to about ten minutes: at most 64 beats and 600 seconds in total. The Ad keeps its limit of 8 beats.
+
+The flow is the Ad's, with a few additions for length. The product is optional.
+
+1. Brief, character, face lock, body reference, reference sheet, and an optional product: the same steps and tools as an Ad, and a character in your Library carries over.
+2. Script. Beats can now be an intro, a point, or an outro, and a beat can start a chapter by carrying a section title. The assistant shows an outline first and, once you agree, writes and saves the whole script in one go (chapter by chapter only when you ask, or past about 30 beats): a hook in the first 5 to 10 seconds, an intro, the chapters, and an outro with a call to action. Beats stay about 5 to 15 seconds each. The Script tab shows the total against the 600 second limit.
+3. Shots, stills, clips, and voice-overs: one approved still and clip per beat, as in an Ad, but at 16:9. With more than eight beats the Shots tab groups them by chapter, with the first group open and Expand all and Collapse all buttons. The Script tab shows the total against the limits, for example "Video: 39 s of 600 s · 7 of 64 beats", and will not save past them.
+4. Export. Press Export 1920 x 1080. Up to eight beats render in one ffmpeg run; a longer Video renders in groups of eight and the groups are joined without re-encoding. When the Video has at least three chapters, each at least 10 seconds long, the export record keeps YouTube chapter lines (`0:00 Why one bag`, `0:15 The fold`, and so on) that you can copy into the description. Fewer or shorter chapters give none, because YouTube would ignore them. The Export tab shows the format, plays a Video in a 16:9 frame, and has a Copy chapters button.
+
+### Shorts
+
+A Short is a vertical 9:16 piece cut from a Video. It lives in the same project as its Video and records which Video, which version of its script, and which beats it came from; it is not a separate project. A Short has at most 12 beats and 60 seconds. You pick the Video's beats and the order, and each beat takes one of three paths. In the app this is the Shorts tab; in the chat it is `derive_short`. Nothing is generated when you create a Short.
+
+| Path | What it does | Cost | Trade-off |
+| --- | --- | --- | --- |
+| Reframe | The Video's approved clip for that beat is cropped to 9:16 at export, centered on the subject. | Free. | Keeps the performance exactly, but the crop is small: a 9:16 crop of a 16:9 clip keeps only its height (324 x 576 from an LTX clip), so it is enlarged about 3.3 times to 1080 x 1920 and looks soft. It also assumes the subject is near one spot and the shot is not wide. |
+| Upscale | The clip is cropped to 9:16 locally, then sent through a video upscaler to 1080 x 1920. | Credits. | Keeps the performance and looks sharper than a plain reframe, but costs credits (about 25 for a 5 second clip). |
+| Regenerate | A new vertical still is composed from the Video's approved still (same person, product, and place, recomposed for 9:16), then a new clip is made from it. | Credits. | The best framing, but it is a new rendering of the moment, so the performance and the voice are not the same as in the Video. |
+
+For a reframe or an upscale, the app finds the subject's position in the approved still and centers the crop there. If it cannot find it, it centers on the middle of the frame and says so. Before you create the Short, the Shorts tab previews the crop box centered; Create Short then places it on the subject, and you can move it afterward (`set_reframe`, or the focus slider on the Shorts tab, which saves when you let go). The tab shows each reframed beat's source clip resolution and the stretch, and warns above 1.5 times. For an upscale beat it offers "Use the crop as is"; for a regenerate beat, "Compose vertical still" and "Make clip". Approving a different still or clip on a reframed beat ends the reframe, because the slot no longer holds the Video's clip. An asset a Short plays is in use: archiving it is blocked until the Short lets go of it.
+
+The assistant suggests three to six strong, self-contained beats for a Short (the hook, a punchy point, the reveal), reframe where the subject is centered and the shot is not wide, and regenerate otherwise.
+
+### Where this stands
+
+Honest status: each kind of generation below has passed one real run (December 10, 2026, docs/VERIFICATION.md). A whole Video or Short has been made only offline with the mock executor.
+
+- 16:9 is verified for a still on Qwen Image Edit 2511 with two references (1344 x 768) and for a clip on LTX 2.5 (1024 x 576, 5 seconds, with sound). A 9:16 recompose of that still is verified on Qwen Image Edit 2511 with three references. A 16:9 still with three references (the creator, the product, and a set photo) and 16:9 on the other video recipes have not been run; the proposal card marks such a ratio "not verified yet" and still offers it.
+- Upscaling is verified on one clip: Pruna P-Video Upscale on Comfy Router took the 324 x 576 crop of an LTX clip to 1080 x 1920 with its length and sound kept, for 25 credits. It is offered whenever a Comfy key is set. Router reports no cost for it, so the app's budget counts each upscale at its ceiling (0.54 USD per 15 s of clip). The other six upscalers (three more on Router, three on Comfy Cloud, two of those open weights) stay planned, with a ceiling and what is pending. An Upscale pick always makes its local 9:16 crop and leaves it in the clip slot: approve it as it is (which equals a reframe), or press "Upscale this crop" to propose the upscale. The mock executor has an upscaler, so the tests and the acceptance smoke run the whole path without credits.
+- A recording with cutaways is not available for a Video or Short longer than 60 seconds or 8 beats; the export refuses with a message pointing to the normal per-beat export (docs/TASKS.md A21).
+- Aspect ratio is a property of each recipe. A recipe that cannot make 16:9 is never chosen by default for a Video, and choosing it by hand is refused by name.
+
+More: [docs/PRODUCT.md](docs/PRODUCT.md) for the flow, [docs/MCP.md](docs/MCP.md) for deriving a Short from Claude Code, and [docs/TESTING.md](docs/TESTING.md) for the checks.
 
 ## Example outputs and the Gallery
 
@@ -226,12 +262,13 @@ Where things live:
 
 The repository is an npm workspace. Run every script from the repository root (it stays the working directory, so `.env.local`, the `.data` folder, and the workflows resolve there).
 
-- `apps/creator/` the Next.js app: pages (Projects, Gallery, Assets, Library, Archive, Settings) in `src/app/`, the HTTP routes under `src/app/api/`, the UI in `src/components/`, and in `src/server/` storage (`store`), the typed tool set (`tools`), the assistant (`agent`), ffmpeg assembly (`assembly`: the component join in `graph.ts` and `render.ts`, take then cutaways in `cutaway.ts`, `cutaway-render.ts`, and `edl.ts`), media, auth, and the MCP server. `src/plugins/` lists the installed plugins. `scripts/` holds the acceptance smoke, the MCP entry, and the real-provider checks.
+- `apps/creator/` the Next.js app: pages (Projects, Gallery, Assets, Library, Archive, Settings) in `src/app/`, the HTTP routes under `src/app/api/`, the UI in `src/components/`, and in `src/server/` storage (`store`), the typed tool set (`tools`), the assistant (`agent`), ffmpeg assembly (`assembly`: the component join in `graph.ts` and `render.ts`, take then cutaways in `cutaway.ts`, `cutaway-render.ts`, and `edl.ts`, the Shorts crop in `reframe.ts`), media, auth, and the MCP server. `src/plugins/` lists the installed plugins. `scripts/` holds the acceptance smoke, the MCP entry, and the real-provider checks.
 - `packages/core/` domain contracts and Zod schemas, the pure catalog types, the spend policy, and the plugin registry.
 - `packages/recipes/` the starter recipe catalog, `workflows/` (starter workflows and sidecars), Router adapters, and the per-model prompt renderers.
 - `packages/executors/` the Router, workflow, and mock executors, the allowance and spend settlement, the Router and Comfy clients, the backend probe, and the chained-recording stitch and seam check (`stitch.ts`).
 - `packages/ui/` the shared shadcn/ui primitives.
 - `packages/content-ugc-ad/` the UGC Ad content type (its steps and workspace panels) as a plugin.
+- `packages/content-video/` the Video content type (the Video Studio App) as a plugin: its steps, including Shorts, and its workspace panels. A Video and its Shorts are core content pieces of type `video` and `short`.
 - `packages/content-social-post/` the Social Post content type as a plugin: its steps, its tools (`social_post_save_copy`, `social_post_propose_still`, `social_post_export`), its assistant, and its three workspace panels.
 - `assets/fonts/` the caption font.
 - `examples/` the gallery examples, each an `example.json` checked by the schema in `packages/core/src/domain/gallery.ts`.

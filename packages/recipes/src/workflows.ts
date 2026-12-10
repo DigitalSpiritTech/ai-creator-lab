@@ -4,12 +4,23 @@
  */
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { sidecarProblems, SlotSidecarSchema, WorkflowGraphSchema, WorkflowRecipeSchema, type RecipeLength, type RecipeTag, type WorkflowRecipe } from "@creator-lab/core/catalog";
+import {
+  type AspectRatio,
+  sidecarProblems,
+  SlotSidecarSchema,
+  WorkflowGraphSchema,
+  WorkflowRecipeSchema,
+  type RecipeLength,
+  type RecipeTag,
+  type WorkflowRecipe,
+} from "@creator-lab/core/catalog";
 
 /** Curated facts the sidecar format does not carry: title, verification date, cost, defaults. */
 export interface WorkflowMeta {
   title: string;
   verified: string | null;
+  /** The aspect ratios a logged real run passed at (docs/VERIFICATION.md); replaces the sidecar's. */
+  verifiedAspectRatios?: AspectRatio[];
   costHint: string;
   ceilingUsd?: number;
   fitImages?: boolean;
@@ -52,6 +63,7 @@ export async function loadWorkflowRecipes(directory: string, meta: Record<string
           capability: sidecar.capability,
           openWeights: sidecar.openWeights,
           verified: info?.verified ?? sidecar.verified ?? null,
+          verifiedAspectRatios: info?.verifiedAspectRatios ?? sidecar.verifiedAspectRatios,
           costHint: info?.costHint ?? "Cost unknown until it runs; Cloud bills by GPU time.",
           ceilingUsd: info?.ceilingUsd,
           limits: {

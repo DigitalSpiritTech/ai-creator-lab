@@ -116,12 +116,14 @@ describe("Social Post exists only as a plugin", () => {
     assert.deepEqual(serverPlugins.tools(SOCIAL_POST_CONTENT_TYPE).map((tool) => tool.name), Object.values(SOCIAL_POST_TOOLS));
     assert.ok(serverPlugins.pieceType(socialPostPlugin.contentTypes[0].pieceType));
     assert.ok(serverPlugins.assistant(SOCIAL_POST_CONTENT_TYPE)?.systemPrompt.includes("no video"));
-    assert.equal(TOOLS.length, 37, "the core roster: the 33 tools, start_quick_ad (F11), and generate_take, transcribe_take, save_edl (F5)");
+    assert.equal(TOOLS.length, 39, "the core roster: the 33 tools, start_quick_ad (F11), generate_take, transcribe_take, save_edl (F5), and derive_short, set_reframe (F14)");
     assert.deepEqual(PLUGIN_TOOLS.map((tool) => tool.name), Object.values(SOCIAL_POST_TOOLS));
   });
 
-  test("the assistant is offered the Ad's full roster in an Ad project, and the post's tools (no Ad tools) in a post project", () => {
-    assert.deepEqual(agentToolsFor("ad").map((tool) => tool.name), AGENT_TOOLS.map((tool) => tool.name));
+  test("the assistant is offered the Ad's roster in an Ad project, and the post's tools (no Ad tools) in a post project", () => {
+    // An Ad project gets the whole roster but the Shorts tools, which only a Video's steps name.
+    const shorts = ["derive_short", "set_reframe"];
+    assert.deepEqual(agentToolsFor("ad").map((tool) => tool.name), AGENT_TOOLS.map((tool) => tool.name).filter((name) => !shorts.includes(name)));
     const post = agentToolsFor(SOCIAL_POST_CONTENT_TYPE).map((tool) => tool.name);
     for (const name of ["get_project_state", "save_brief", "link_library_item", "propose_candidates", "approve", "archive_asset", "list_document_versions", "restore_document_version", ...Object.values(SOCIAL_POST_TOOLS)]) {
       assert.ok(post.includes(name), `${name} is offered`);

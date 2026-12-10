@@ -14,5 +14,6 @@ export const CapabilitySchema = z.enum([
   /** A recording (a talking take) to its words with start and end times (Whisper). */
   "speech_to_text",
   "text_generation",
+  "video_upscale",
 ]);
 export type Capability = z.infer<typeof CapabilitySchema>;

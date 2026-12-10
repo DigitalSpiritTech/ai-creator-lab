@@ -1,0 +1,13 @@
+{
+  "name": "@creator-lab/content-video",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT",
+  "description": "The Video content type as a plugin: a horizontal 16:9 video up to about ten minutes made in the Video Studio App, its steps from brief to Shorts, and its workspace panels.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@creator-lab/core": "0.0.1"
+  }
+}

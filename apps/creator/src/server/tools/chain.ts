@@ -84,6 +84,7 @@ export function takeAsClip(spec: TakeSpec): ClipSpec {
   return {
     kind: "clip",
     mode: "start",
+    format: spec.format,
     durationSeconds: spec.durationSeconds,
     beat: {
       index: spec.lines[0]?.beatIndex ?? 1,
@@ -96,6 +97,7 @@ export function takeAsClip(spec: TakeSpec): ClipSpec {
       productVisible: spec.product !== undefined,
       durationSeconds: Math.min(15, spec.durationSeconds),
       notes: "",
+      section: "",
     },
     ...(spec.character ? { character: spec.character } : {}),
     ...(spec.product ? { product: spec.product } : {}),

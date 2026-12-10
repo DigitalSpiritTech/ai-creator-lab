@@ -7,6 +7,7 @@
 
 import { createContext, useContext } from "react";
 import type { ToolActivity } from "@/components/cards/tool-card";
+import type { FocusedBeat, FocusedDocument } from "@/lib/client/job-toasts";
 import type { GenerationProposal, GenerationTarget, Job, ProjectView } from "@/lib/client/types";
 
 export type ChatItem =
@@ -23,11 +24,33 @@ export interface ProjectContextValue {
   refresh(): Promise<void>;
   /** Shows a proposal card in the chat panel; it goes through the gate from there. */
   propose(proposal: GenerationProposal, source: "assistant" | "manual" | "workspace" | "panel"): void;
-  /** Starts job polling after the gate accepted a proposal. */
-  submitted(): void;
+  /**
+   * Starts job polling after the gate accepted a proposal; the jobs it started are watched for the
+   * finished-generation toasts.
+   */
+  submitted(jobIds?: readonly string[]): void;
   notify(tone: "error" | "warn" | "ok" | "muted", text: string): void;
   /** Jobs still running for this project, and ones that finished in the last few minutes. */
   jobs: { unfinished: Job[]; recent: Job[] };
+  /**
+   * The content piece the Shots and Export tabs show, shared so a link from the Shorts tab opens them
+   * on that piece. Null until a person chooses one (the tabs then show the newest piece).
+   */
+  selectedContentId?: string | null;
+  selectContent?(contentId: string): void;
+  /** The beat a finished-generation toast's link asked to show; the Shots tab scrolls to it and highlights it. */
+  focusedBeat?: FocusedBeat | null;
+  /** The document or script a toast's link asked to show; the Documents and Script tabs select it. */
+  focusedDocument?: FocusedDocument | null;
+  /** An assistant tool call in the chat finished and saved something: the shell may toast it. */
+  toolFinished?(turn: string, call: { id: string; name: string; input: unknown; output: unknown }): void;
+  /** A proposal card in the chat was approved or cancelled: its waiting toast goes away. */
+  proposalSettled?(proposalId: string): void;
+}
+
+/** The piece the Shots and Export tabs show: the chosen one when it still exists, else the newest. */
+export function selectedContent<T extends { id: string }>(contents: readonly T[], selectedId: string | null | undefined): T | undefined {
+  return contents.find((entry) => entry.id === selectedId) ?? contents[0];
 }
 
 /** One placeholder tile in a candidate grid: a job that is still running, or one that just failed. */

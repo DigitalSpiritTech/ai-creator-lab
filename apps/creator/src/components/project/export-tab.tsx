@@ -6,11 +6,12 @@
  */
 "use client";
 
-import { ArrowDown, ArrowUp, Download, Film } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, Download, Film } from "lucide-react";
 import { useState } from "react";
 import { AssetMedia } from "@/components/media/asset-media";
 import { CutawaysPanel, cutawaysReady } from "@/components/project/cutaways-panel";
-import { useProject } from "@/components/project/project-context";
+import { selectedContent, useProject } from "@/components/project/project-context";
+import { formatLabel, pieceOptionLabel } from "@/components/project/shots-tab";
 import { EmptyState, Notice } from "@/components/shell/page-header";
 import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
@@ -18,12 +19,20 @@ import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select"
 import { assetUrl, callTool, errorMessage } from "@/lib/client/api";
 import { formatDate } from "@/lib/client/format";
 import type { ExportRecord } from "@/lib/client/types";
-import type { AssemblyStrategy } from "@creator-lab/core/domain/content";
+import { type AssemblyStrategy, type Chapter, PIECE_LABELS } from "@creator-lab/core/domain/content";
+import { exportSize } from "@creator-lab/core/domain/format";
+import { chapterLines, pieceTotals } from "@/lib/client/video";
+import { cn } from "@creator-lab/ui/utils";
+
+/** A recording with cutaways is one recording of up to 60 s with up to 8 b-roll windows. */
+const CUTAWAYS_MAX_SECONDS = 60;
+const CUTAWAYS_MAX_BEATS = 8;
 
 export function ExportTab() {
-  const { projectId, view, refresh } = useProject();
-  const [contentId, setContentId] = useState<string | null>(view.contents[0]?.id ?? null);
-  const content = view.contents.find((entry) => entry.id === contentId) ?? view.contents[0];
+  const { projectId, view, refresh, selectedContentId, selectContent } = useProject();
+  const [localId, setLocalId] = useState<string | null>(null);
+  const content = selectedContent(view.contents, selectContent ? selectedContentId : localId);
+  const choose = (id: string) => (selectContent ? selectContent(id) : setLocalId(id));
   const [mute, setMute] = useState<boolean | null>(null);
   const [captions, setCaptions] = useState<boolean | null>(null);
   const [strategy, setStrategy] = useState<AssemblyStrategy | null>(null);
@@ -33,6 +42,11 @@ export function ExportTab() {
 
   const script = view.scripts.find((entry) => entry.id === content.scriptId);
   const shots = new Map(content.shots.map((shot) => [shot.id, shot]));
+  const size = exportSize(content.format);
+  const totals = pieceTotals(content.type, content.shots.map((shot) => ({ durationSeconds: script?.beats[shot.beatIndex - 1]?.durationSeconds ?? 0 })));
+  // A Video or Short takes a recording with cutaways only within one recording's limits; the
+  // server refuses a longer one (an Ad keeps its own checks).
+  const cutawaysFit = content.type === "ad" || (content.shots.length <= CUTAWAYS_MAX_BEATS && totals.seconds <= CUTAWAYS_MAX_SECONDS);
   // A drafted EDL means the person chose take then cutaways for this Ad, until they switch back.
   const build: AssemblyStrategy = strategy ?? (content.edl ? "take_cutaways" : "component");
   const cutaways = build === "take_cutaways";
@@ -82,18 +96,25 @@ export function ExportTab() {
 
   return (
     <div className="space-y-6">
-      {view.contents.length > 1 ? (
-        <NativeSelect value={content.id} onChange={(event) => setContentId(event.target.value)} aria-label="Content piece">
-          {view.contents.map((entry) => <NativeSelectOption key={entry.id} value={entry.id}>{entry.title}</NativeSelectOption>)}
-        </NativeSelect>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {view.contents.length > 1 ? (
+          <NativeSelect value={content.id} onChange={(event) => choose(event.target.value)} aria-label="Content piece">
+            {view.contents.map((entry) => <NativeSelectOption key={entry.id} value={entry.id}>{pieceOptionLabel(entry)}</NativeSelectOption>)}
+          </NativeSelect>
+        ) : <h2 className="text-sm font-medium">{content.title}</h2>}
+        <Badge variant="outline" data-testid="export-format">{PIECE_LABELS[content.type]} · {formatLabel(content.format)} · {size.width} x {size.height}</Badge>
+        <span className="text-xs text-muted-foreground">{totals.text}</span>
+      </div>
       <section className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-semibold">Build</span>
         <NativeSelect value={build} onChange={(event) => setStrategy(event.target.value as AssemblyStrategy)} aria-label="Build">
           <NativeSelectOption value="component">One clip per beat</NativeSelectOption>
-          <NativeSelectOption value="take_cutaways">Recording with cutaways</NativeSelectOption>
+          <NativeSelectOption value="take_cutaways" disabled={!cutawaysFit && build !== "take_cutaways"}>
+            {cutawaysFit ? "Recording with cutaways" : "Recording with cutaways (up to 60 s and 8 beats)"}
+          </NativeSelectOption>
         </NativeSelect>
       </section>
+      {cutaways && !cutawaysFit ? <Notice tone="warn">A recording with cutaways covers up to 60 s and 8 beats. Export this {PIECE_LABELS[content.type]} one clip per beat.</Notice> : null}
       {cutaways ? <CutawaysPanel content={content} /> : null}
       <section className={cutaways ? "hidden" : undefined}>
         <h2 className="mb-2 text-sm font-semibold">Order</h2>
@@ -122,7 +143,7 @@ export function ExportTab() {
           <input type="checkbox" checked={captionsValue} onChange={(event) => setCaptions(event.target.checked)} /> Burn on-screen text
         </label>
         <Button onClick={() => void exportAd()} disabled={busy || !ready} title={ready ? undefined : cutaways ? "Approve a talking recording and draft its edit decision list" : "Every beat needs an approved clip"}>
-          <Film /> Export 1080 x 1920
+          <Film /> Export {size.width} x {size.height}
         </Button>
       </section>
       {!ready ? (
@@ -134,12 +155,19 @@ export function ExportTab() {
       {finished && finished.status === "completed" ? (
         <section className="space-y-2">
           <h2 className="text-sm font-semibold">Latest export</h2>
-          <AssetMedia asset={view.assets.find((asset) => asset.id === finished.assetId) ?? { id: finished.assetId, kind: "export", mime: "video/mp4", video: undefined }} controls className="aspect-[9/16] w-64 rounded-lg" />
+          <AssetMedia
+            asset={view.assets.find((asset) => asset.id === finished.assetId) ?? { id: finished.assetId, kind: "export", mime: "video/mp4", video: undefined }}
+            controls
+            className={cn("rounded-lg", finished.format === "16:9" ? "aspect-video w-full max-w-2xl" : "aspect-[9/16] w-64")}
+          />
           <div className="flex gap-2">
             <Button asChild size="sm" variant="outline">
               <a href={assetUrl(finished.assetId, { download: true })}><Download /> Download</a>
             </Button>
           </div>
+          {finished.chapters.length ? <Chapters chapters={finished.chapters} /> : content.type === "video" ? (
+            <p className="text-xs text-muted-foreground">No chapters: YouTube needs at least three, each 10 s or longer. Add chapter titles to beats on the Script tab.</p>
+          ) : null}
           <SourceRecord record={finished} />
         </section>
       ) : null}
@@ -161,6 +189,33 @@ export function ExportTab() {
   );
 }
 
+/** The export's YouTube chapters, with a button that copies them as description lines. */
+export function Chapters({ chapters }: { chapters: readonly Chapter[] }) {
+  const [copied, setCopied] = useState<"ok" | "failed" | null>(null);
+  const text = chapterLines(chapters);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied("ok");
+    } catch {
+      setCopied("failed");
+    }
+  }
+  return (
+    <div className="space-y-1 text-xs" data-testid="chapters">
+      <div className="flex items-center gap-2">
+        <h3 className="font-semibold">Chapters</h3>
+        <Button size="xs" variant="outline" onClick={() => void copy()}>
+          <Copy /> Copy chapters
+        </Button>
+        {copied === "ok" ? <span className="text-muted-foreground">Copied. Paste them into the YouTube description.</span> : null}
+        {copied === "failed" ? <span className="text-destructive">The browser blocked the clipboard; select the lines below.</span> : null}
+      </div>
+      <pre className="max-w-md rounded-md border bg-muted/30 p-2 font-mono text-[11px] whitespace-pre-wrap select-all">{text}</pre>
+    </div>
+  );
+}
+
 function SourceRecord({ record }: { record: ExportRecord }) {
   return (
     <details className="text-xs">
@@ -170,6 +225,7 @@ function SourceRecord({ record }: { record: ExportRecord }) {
         {record.sources.map((source) => (
           <li key={source.shotId}>
             beat {source.beatIndex} · clip {source.assetId.slice(0, 8)} · sha256 {source.sha256.slice(0, 12)}
+            {source.reframe ? ` · reframed at ${Math.round(source.reframe.focusX * 100)}%` : ""}
             {source.window ? ` · ${source.window.start.toFixed(2)} to ${source.window.end.toFixed(2)} s` : ""}
           </li>
         ))}
