@@ -210,7 +210,11 @@ export const recipeOptions = defineTool({
       const job = store.jobs.get(asset.provenance.jobId) ?? fail("not_found", "The job that made this candidate is missing.");
       if (job.projectId !== input.projectId) fail("invalid", "This candidate belongs to another project.");
       capability = job.capability;
-      references = job.request.inputs.filter((pin) => pin.role !== "voice" && pin.role !== "identity" && pin.role !== "video").length;
+      // An upscale's one clip is never an image reference, whichever role it was pinned with.
+      references =
+        capability === "video_upscale"
+          ? 0
+          : job.request.inputs.filter((pin) => pin.role !== "voice" && pin.role !== "identity" && pin.role !== "video").length;
       ratio = job.request.input.aspectRatio;
     }
     const wanted = capability ?? fail("invalid", "Pass a capability or an assetId.");

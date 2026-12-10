@@ -192,6 +192,33 @@ describe("derive_short", () => {
     assert.match(await refused(tools, "plan_shots", { projectId: project.id, scriptId: short.scriptId }), /This script belongs to a Short/);
   });
 
+  test("an upscale proposed again from the crop counts the crop as no image when its recipe is changed", async () => {
+    const base = studio();
+    // Like a Router upscaler, this one takes the clip but no image references.
+    const noImages = MOCK_RECIPES.map((recipe): Recipe => (recipe.id === "mock-video-upscale" ? { ...recipe, limits: { ...recipe.limits, maxReferences: 0 } } : recipe));
+    const harness: Harness = { ...base, tools: { ...base.tools, generation: { ...base.tools.generation!, recipes: async () => noImages } } };
+    const { tools, project, store } = harness;
+    const video = await approvedVideo(harness);
+    const derived = await ok<Derived>(tools, "derive_short", { projectId: project.id, sourceContentId: video.id, title: "Again", picks: [{ beatIndex: 1, path: "upscale" }] });
+    const cropId = derived.picks[0].cropAssetId!;
+    // The Shorts tab's "Upscale this crop" goes through the generic tool, which pins the clip as image1.
+    const proposal = await ok<GenerationProposal>(tools, "propose_candidates", {
+      projectId: project.id,
+      capability: "video_upscale",
+      prompt: UPSCALE_PROMPT,
+      referenceAssetIds: [cropId],
+      count: 1,
+      target: { kind: "shot", contentId: derived.content.id, beatIndex: 1, slot: "clip" },
+      aspectRatio: "9:16",
+    });
+    const [upscaledId] = await approveProposal(tools, proposal);
+    assert.equal(store.assets.getRequired(upscaledId).height, 1920);
+    const options = await ok<{ options: { id: string; fits: boolean }[] }>(tools, "recipe_options", { projectId: project.id, assetId: upscaledId });
+    const mock = options.options.find((option) => option.id === "mock-video-upscale");
+    assert.ok(mock, "the mock upscaler is offered for Regenerate with");
+    assert.equal(mock.fits, true, "an upscaler that takes no images fits an upscaled candidate");
+  });
+
   test("with no upscaler the pick is still made: the crop waits in the clip slot and can be approved as is", async () => {
     const harness = studio();
     const video = await approvedVideo(harness);
