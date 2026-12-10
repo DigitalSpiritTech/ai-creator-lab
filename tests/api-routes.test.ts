@@ -546,6 +546,22 @@ describe("cut order", () => {
   });
 });
 
+describe("partial script saves", () => {
+  test("save_script appends over the route and refuses append without a scriptId as a 400", async () => {
+    const id = await createProject("Append check");
+    const beat = (visual: string) => ({ type: "broll", purpose: "proof", visual });
+    const save = (input: Record<string, unknown>) => routes.tools.POST(json(`/api/projects/${id}/tools/save_script`, { projectId: id, title: "Ridgeline chapters", ...input }), params({ id, name: "save_script" }));
+    const first = (await (await save({ beats: [beat("Bottle on the counter")] })).json()) as { script: { id: string; version: number } };
+    const appended = await save({ mode: "append", scriptId: first.script.id, baseVersion: first.script.version, beats: [beat("Bottle in a cup holder")] });
+    assert.equal(appended.status, 200);
+    const body = (await appended.json()) as { script: { version: number; beats: { index: number; visual: string }[] } };
+    assert.deepEqual([body.script.version, body.script.beats.map((entry) => entry.visual)], [2, ["Bottle on the counter", "Bottle in a cup holder"]]);
+    const orphan = await save({ mode: "append", beats: [beat("Bottle on a gym bench")] });
+    assert.equal(orphan.status, 400);
+    assert.match(((await orphan.json()) as { error: string }).error, /^Mode "append" changes a saved script/);
+  });
+});
+
 describe("a Short's script", () => {
   test("adding a beat to a derived Short's script is a 400 with a clear message, not a 500", async () => {
     const id = await createProject("Short script check");

@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import { IdSchema, TimestampSchema, optionalText, text, wordCount } from "./common";
+import { fail } from "./failure";
 
 export const BeatTypeSchema = z.enum(["talking", "broll", "textcard"]);
 export type BeatType = z.infer<typeof BeatTypeSchema>;
@@ -190,4 +191,45 @@ export function reviseScript(
     updatedAt: now,
   });
   return { script: next, change: diffScripts(script, next) };
+}
+
+/**
+ * How `save_script` reads its beats: `replace` (the whole script), `append` (added after the
+ * current beats), or `replace_from` (the beats from `fromBeat` onward replaced, possibly by none).
+ */
+export const ScriptSaveModeSchema = z.enum(["replace", "append", "replace_from"]);
+export type ScriptSaveMode = z.infer<typeof ScriptSaveModeSchema>;
+
+/** A saved beat as input again: the same fields, renumbered by position on the next save. */
+export function beatInputOf(beat: Beat): BeatInput {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { index, ...input } = beat;
+  return input;
+}
+
+/** Refuses `fromBeat` with any mode but `replace_from`, before anything is read. */
+export function checkScriptSaveMode(mode: ScriptSaveMode, fromBeat: number | undefined): void {
+  if (fromBeat !== undefined && mode !== "replace_from") fail("invalid", `fromBeat goes with mode "replace_from" only; mode "${mode}" does not take it.`);
+}
+
+/**
+ * The full beat list a save makes from the current script: `beats` itself for `replace`, the
+ * current beats then `beats` for `append`, and the beats before `fromBeat` then `beats` for
+ * `replace_from` (`fromBeat` from 1 to the current count plus 1; `beats` may be empty to drop the
+ * tail). The result still goes through `reviseScript` and the content type's limits; this only
+ * builds it.
+ */
+export function mergeScriptBeats(current: Script, mode: ScriptSaveMode, beats: readonly BeatInput[], fromBeat?: number): BeatInput[] {
+  checkScriptSaveMode(mode, fromBeat);
+  if (mode === "replace") return [...beats];
+  if (mode === "append") {
+    if (beats.length === 0) fail("invalid", 'Mode "append" needs at least one beat to add.');
+    return [...current.beats.map(beatInputOf), ...beats];
+  }
+  const count = current.beats.length;
+  if (fromBeat === undefined) fail("invalid", `Mode "replace_from" needs fromBeat, the first beat to replace: 1 to ${count + 1}.`);
+  if (!Number.isInteger(fromBeat) || fromBeat < 1 || fromBeat > count + 1) {
+    fail("invalid", `fromBeat ${fromBeat} is out of range: this script has ${count} beats, so fromBeat is 1 to ${count + 1}.`);
+  }
+  return [...current.beats.slice(0, fromBeat - 1).map(beatInputOf), ...beats];
 }
