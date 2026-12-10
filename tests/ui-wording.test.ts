@@ -53,6 +53,29 @@ test("UI text never says take or takes; code identifiers may", () => {
   assert.deepEqual(offending, [], `user-facing text says "take"; use "recording":\n${offending.join("\n")}`);
 });
 
+test('UI text never says "scene" or "scenes" (a Shot, Beat, or Short instead)', () => {
+  const offending: string[] = [];
+  for (const path of FOLDERS.flatMap(files)) {
+    for (const { text, line } of literals(path)) {
+      const trimmed = text.trim();
+      if (!/\bscenes?\b/i.test(trimmed) || IDENTIFIER.test(trimmed)) continue;
+      offending.push(`${relative(ROOT, path)}:${line}: ${JSON.stringify(trimmed.slice(0, 80))}`);
+    }
+  }
+  assert.deepEqual(offending, [], `user-facing text says "scene":\n${offending.join("\n")}`);
+});
+
+test("the Shorts tab and its helpers use the F14 words", () => {
+  const text = ["apps/creator/src/components/project/shorts-tab.tsx", "apps/creator/src/lib/client/video.ts"]
+    .flatMap((path) => literals(join(ROOT, path)))
+    .map((entry) => entry.text)
+    .join(" ");
+  for (const word of ["Video", "Short", "horizontal", "vertical", "Reframe", "Upscale", "Regenerate", "not verified yet", "Use the crop as is", "Create Short"]) {
+    assert.ok(text.includes(word), `the Shorts UI says "${word}"`);
+  }
+  assert.doesNotMatch(text, /\btakes?\b|\bscenes?\b/i);
+});
+
 test("the check catches prose and lets identifiers through", () => {
   assert.equal(WORD.test("Another take") && !IDENTIFIER.test("Another take"), true);
   assert.equal(IDENTIFIER.test("take") && IDENTIFIER.test("take_cutaways"), true);

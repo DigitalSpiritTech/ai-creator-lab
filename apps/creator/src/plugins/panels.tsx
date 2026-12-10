@@ -18,6 +18,7 @@ import { DocumentsTab } from "@/components/project/documents-tab";
 import { ExportTab } from "@/components/project/export-tab";
 import { QuickAdTab } from "@/components/project/quick-ad-tab";
 import { ScriptTab } from "@/components/project/script-tab";
+import { ShortsTab } from "@/components/project/shorts-tab";
 import { ShotsTab } from "@/components/project/shots-tab";
 import { type PanelComponent, appPlugins } from "@/plugins/registry";
 
@@ -39,8 +40,8 @@ function VideoDocuments({ host }: PanelProps) {
 }
 
 /**
- * The Video's panels draw with the Ad's components (the same shots, script, assets, and export).
- * `video.shorts` has no component yet: the shell says so until the Shorts tab is registered here.
+ * The Video's panels draw with the Ad's components (the same shots, script, assets, and export; each
+ * follows the piece's format), plus the Shorts tab.
  */
 const VIDEO_PANEL_COMPONENTS: Record<string, PanelComponent> = {
   [VIDEO_PANELS.documents]: VideoDocuments,
@@ -48,6 +49,7 @@ const VIDEO_PANEL_COMPONENTS: Record<string, PanelComponent> = {
   [VIDEO_PANELS.shots]: ShotsTab,
   [VIDEO_PANELS.assets]: AssetsTab,
   [VIDEO_PANELS.export]: ExportTab,
+  [VIDEO_PANELS.shorts]: ShortsTab,
 };
 
 appPlugins.registerPanelComponents(UGC_AD_PANEL_COMPONENTS);
