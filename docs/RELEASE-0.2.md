@@ -1,6 +1,6 @@
 # AI Creator Lab 0.2 (draft release notes)
 
-Draft for the maintainer. Not tagged yet: `v0.2.0` is tagged on `main` by the maintainer after the release merge (CONTRIBUTING.md, Releases). Items 11 and 12 are still open and marked pending; update this page when they merge. The v0.1.0 tag (the competition submission, October 30, 2026) stays as it is.
+Never tagged: everything on this page shipped in `v0.3.0` (see [RELEASE-0.3.md](RELEASE-0.3.md)). The v0.1.0 tag (the competition submission, October 30, 2026) stays as it is.
 
 ## Highlights
 

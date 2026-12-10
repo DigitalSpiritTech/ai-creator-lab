@@ -1,6 +1,6 @@
-# AI Creator Lab 0.3 (draft release notes)
+# AI Creator Lab 0.3.0
 
-Draft for the maintainer. Not tagged: `v0.3.0` is tagged on `main` by the maintainer after the release merge (CONTRIBUTING.md, Releases). Tagging, the merge to `main`, and the announcement are the maintainer's steps. This page covers items 11, 12, and 13. The 0.2 draft ([RELEASE-0.2.md](RELEASE-0.2.md)) listed items 11 and 12 as pending, and both have since merged; the maintainer decides whether they ship under 0.2 or 0.3, and the matching paragraphs move with them.
+Released December 10, 2026, tagged `v0.3.0` on `main`. This is the first release since `v0.1.0` (the competition submission, October 30, 2026): `v0.2.0` was never tagged, so 0.3.0 ships everything in the 0.2 notes ([RELEASE-0.2.md](RELEASE-0.2.md): items 2 to 10, the Quick Ad, `npx ai-creator-lab`, the Gallery, the monthly budget, the app password, Backends, Social Post, and the plugin registry) plus items 11, 12, and 13 below.
 
 ## Highlights
 
@@ -42,10 +42,10 @@ A second assembly strategy on the Export tab, beside the per-beat export. The Ad
 - Reframe on a small source looks soft; the Shorts tab warns above a 1.5 times stretch.
 - `npm run build` may stop on its first run with a security advisory from Next.js 16.4.2 and pass when run again. The upgrade is the maintainer's decision.
 
-## Upgrading from 0.2
+## Upgrading from 0.1.0 or a develop build
 
 Run `npm ci`. The database migrates on start (schema 10: the chains table from item 11, and a wider document kind check for the edit list from item 12); no data folder changes are needed. Saved Ads, scripts, exports, and settings read as before.
 
 ## Not in this release
 
-Tagging, the merge to `main`, publishing to npm, the remaining paid verification runs (item 11's real runs, a real transcription run), and the announcement posts are the maintainer's steps.
+Publishing to npm, the remaining paid verification runs (item 11's real runs, a real transcription run, 16:9 on the three-reference still graph), and the announcement posts. The dependency upgrades with the Next.js security fix are the next task (13A) and will ship as a patch release.

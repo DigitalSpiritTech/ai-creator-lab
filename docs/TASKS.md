@@ -131,6 +131,6 @@ Cut order if behind schedule: E7 MCP server, A8 Set library item, B7 first/last 
 - [x] E11 Release notes draft `docs/RELEASE-0.2.md` from #4 to #9 plus item 10, with items 11 and 12 pending. Tagging v0.2.0, the merge to main, and the announcement are the maintainer's. (commit pending)
 - [ ] E12 The six real gallery examples (F10): the maintainer's paid runs, each published in `examples/` with outputs, the cost from the balance before and after, its `docs/VERIFICATION.md` row, and its flaws (see `examples/README.md`, Publishing an example). `ridgeline-quick-ad` is the first, waiting as a draft.
 - [ ] E13 A staging script for the npm package (CONTRIBUTING.md, Publishing, steps 2 and 3) and a tarball install test on a machine without Homebrew ffmpeg, before the first `npm publish` (the maintainer's).
-- [ ] E14 Release v0.2.0 (maintainer): merge `develop` to `main`, tag `v0.2.0`, enable GitHub Pages and run the Gallery workflow by hand, announce.
+- [ ] E14 Release (maintainer): `v0.2.0` was never tagged; its items shipped in `v0.3.0` (December 10, 2026, after PR #14: `develop` merged to `main`, annotated tag, GitHub release from docs/RELEASE-0.3.md). Still open: enable GitHub Pages and run the Gallery workflow by hand, announce.
 - [x] E15 F14 docs and release notes draft for v0.3 (README, PRODUCT, CLAUDE.md roster, MCP, TESTING, RELEASE-0.3, PLAN decisions). Tagging v0.3.0 is the maintainer's. Done in `468beec`, `9325667`, and `eb070cf`.
 
