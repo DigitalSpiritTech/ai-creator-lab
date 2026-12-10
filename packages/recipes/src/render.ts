@@ -21,7 +21,7 @@ import type { ClipSpec, ShotSpec } from "@creator-lab/core/domain/shot-spec";
 import type { PromptRendererContribution, RendererTable, ShotRenderers } from "@creator-lab/core/registry";
 import { geminiBodyPrompt, geminiFacePrompt, geminiProductPhotoPrompt, geminiRefinePrompt, geminiSheetPrompt, geminiStillPrompt } from "./prompts-gemini-image";
 import { gptBodyPrompt, gptFacePrompt, gptProductPhotoPrompt, gptRefinePrompt, gptSheetPrompt, gptStillPrompt } from "./prompts-gpt-image";
-import { H3_PROMPT_LIMIT, type H3ShotSpecInput, renderH3SingleShot } from "./prompts-minimax-h3";
+import { H3_HORIZONTAL_STYLE, H3_PROMPT_LIMIT, type H3ShotSpecInput, renderH3SingleShot } from "./prompts-minimax-h3";
 import {
   PROMPT_LIMIT,
   bodyPrompt,
@@ -51,9 +51,11 @@ const STANDARD: Required<ShotRenderers> = {
       character: spec.character,
       product: spec.product,
       set: spec.set,
+      format: spec.format,
+      recompose: spec.recompose,
     }),
   refine: (spec) => refinePrompt(spec.instruction, spec.subject),
-  clip: (spec) => clipPrompt(spec.beat, { product: spec.product, speech: spec.mode === "speech" }),
+  clip: (spec) => clipPrompt(spec.beat, { product: spec.product, speech: spec.mode === "speech", format: spec.format }),
   speech: (spec) => spec.line,
   take: (spec) => takePrompt({ setting: spec.setting, lines: spec.lines, product: spec.product }),
   // Whisper reads its prompt as earlier context, so the script's own words make the spelling stick.
@@ -152,9 +154,13 @@ function speakerId(name: string): string {
  * character's look and the product's appearance are carried by the image; the bible and card text
  * are passed only because the schema defines subjects with them. Talking beats carry the line as
  * dialogue; b-roll and text cards are ambient (their voice-over is mixed in at export).
+ *
+ * The format sets the look: a vertical piece is handheld phone video (the default style), a
+ * horizontal one is a steady eye-level camera, and the talking creator looks into the lens of either.
  */
 export function h3ClipSpec(spec: ClipSpec): H3ShotSpecInput {
   const { beat, character, product } = spec;
+  const horizontal = spec.format === "16:9";
   const talking = beat.type === "talking" && !!character;
   const id = character ? speakerId(character.name) : "creator";
   const name = character ? clampWords(character.name.trim().split(/\s+/)[0], H3_LIMITS.name) : "";
@@ -162,6 +168,7 @@ export function h3ClipSpec(spec: ClipSpec): H3ShotSpecInput {
   const setting = clampWords(plain(beat.setting), H3_LIMITS.setting) || "the setting shown in <Picture 1>";
   const subjects = talking ? [id] : [];
   return {
+    ...(horizontal ? { style: H3_HORIZONTAL_STYLE } : {}),
     durationSeconds: spec.durationSeconds,
     subjects: talking ? [{ id, name, description: clampWords(plain(character.visualCore), H3_LIMITS.description), wardrobe: clampWords(plain(character.wardrobe), H3_LIMITS.wardrobe), ...(character.voice ? { voice: clampWords(plain(character.voice), H3_LIMITS.voice) } : {}) }] : [],
     pictures: [
@@ -178,11 +185,18 @@ export function h3ClipSpec(spec: ClipSpec): H3ShotSpecInput {
         subjects,
         action:
           beat.type === "talking"
-            ? `${talking ? name : "The person"} looks into the phone camera and talks with an easy smile and small natural head movement`
+            ? `${talking ? name : "The person"} looks into the ${horizontal ? "camera" : "phone camera"} and talks with an easy smile and small natural head movement`
             : beat.type === "broll"
               ? "The action shown in <Picture 1> continues in one simple, smooth motion"
               : "The scene stays almost still with very subtle natural motion",
-        camera: beat.type === "talking" ? { move: "shake_slightly", amplitude: "small" } : beat.type === "broll" ? { move: "push_in", amplitude: "small", speed: "slow" } : { move: "static" },
+        camera:
+          beat.type === "talking"
+            ? horizontal
+              ? { move: "static", detail: "at eye level, keeping the framing of <Picture 1>" }
+              : { move: "shake_slightly", amplitude: "small" }
+            : beat.type === "broll"
+              ? { move: "push_in", amplitude: "small", speed: "slow" }
+              : { move: "static" },
         ...(product && beat.productVisible ? { product: "facing the camera" } : {}),
       },
     ],

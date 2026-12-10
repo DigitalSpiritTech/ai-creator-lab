@@ -49,6 +49,9 @@ export const GUIDE_FRAMES = 1;
 /** The default look: candid vertical phone video, as an adjective phrase ("uses a ... style"). */
 export const H3_DEFAULT_STYLE = "live-action, candid vertical phone-video UGC";
 
+/** The same candid creator look for a horizontal 16:9 piece (a Video), filmed on a steady camera. */
+export const H3_HORIZONTAL_STYLE = "live-action, candid horizontal 16:9 creator-video";
+
 /**
  * The frame count for a duration under the H3 length rule: the smallest 17n+5 frames at 24 fps
  * that covers the requested seconds, so the planned shots always fit (5 s gives 124 frames).
