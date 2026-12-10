@@ -64,7 +64,7 @@ function message(run: () => unknown): string {
 }
 
 /** `count` beats of `seconds` each; `sections` names the chapter a beat starts (by 1-based beat). */
-function longBeats(count: number, seconds = 5, sections: Record<number, string> = {}): BeatInput[] {
+function longBeats(count: number, seconds = 5, sections: Record<number, string> = {}): (BeatInput & { durationSeconds: number })[] {
   const base = ridgelineBeats();
   return Array.from({ length: count }, (_, index) => ({ ...base[index % base.length], durationSeconds: seconds, section: sections[index + 1] ?? "" }));
 }
@@ -97,6 +97,7 @@ describe("content pieces by type", () => {
     const legacy = JSON.parse(JSON.stringify(ad)) as Record<string, unknown>;
     delete legacy.format;
     delete legacy.derivedFrom;
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     legacy.shots = (legacy.shots as Record<string, unknown>[]).map(({ reframe: _reframe, ...shot }) => shot);
     const parsed = ContentPieceSchema.parse(legacy);
     assert.equal(parsed.type, "ad");
