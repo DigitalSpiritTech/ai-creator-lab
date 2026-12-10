@@ -171,6 +171,14 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     "Draft the Ad's edit decision list from the recording's transcript (draft true, or the first save), or save edited windows ({ beatIndex, start, end } in seconds on the recording, b-roll and text card beats only) and captions ({ start, end, text }). Each save is a new version; nothing is generated. Then assemble_ad with strategy take_cutaways.",
     'Example: the user says "start the dishwasher shot two seconds later", so save the windows with that window moved by 2 s and export again.',
   ].join(" "),
+  derive_short: [
+    "Cut a vertical Short from a Video in the same project: picks are the Video's beat numbers in the Short's order (1 to 12, at most 60 s), each with a path. reframe crops the approved clip to 9:16 at export (free); upscale crops it now and returns an upscale proposal for the gate (credits), or says no upscaler is available and leaves the crop to approve as is; regenerate recomposes the approved still as a vertical frame with compose_still, then generate_clip. Omit focusX to center on the subject found in the still. Nothing is generated here.",
+    'Example: "make a Short of the hook, the reveal, and the call to action" gives three picks, reframe where the subject is centered and the shot is not wide, regenerate otherwise.',
+  ].join(" "),
+  set_reframe: [
+    "Move the 9:16 crop of a Short's reframed beat: focusX 0 is the clip's left edge, 1 its right. Only reframe beats have one; export again to see it.",
+    'Example: the user says the crop on beat 2 cuts her off on the left, so set focusX a little lower, such as 0.4.',
+  ].join(" "),
 };
 
 /**

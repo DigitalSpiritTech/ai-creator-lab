@@ -7,7 +7,9 @@
 import { z } from "zod";
 import { AssetSchema } from "@creator-lab/core/domain/asset";
 import { IdSchema, RevisionSchema } from "@creator-lab/core/domain/common";
-import { ContentPieceSchema } from "@creator-lab/core/domain/content";
+import { type ContentPiece, ContentPieceSchema, ContentPieceTypeSchema, ShortPathSchema } from "@creator-lab/core/domain/content";
+import { ContentFormatSchema } from "@creator-lab/core/domain/format";
+import type { Store } from "@/server/store";
 import { JobSchema } from "@creator-lab/core/domain/job";
 import { ChainViewSchema } from "@creator-lab/executors/chain";
 import { chainView } from "@/server/generation/chain";
@@ -46,6 +48,42 @@ import { recordDocument } from "@/server/tools/documents";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
 
+/** One content piece at a glance: what it is, its shape, how long it runs, and (a Short) where it came from. */
+export const PieceSummarySchema = z.object({
+  contentId: IdSchema,
+  type: ContentPieceTypeSchema,
+  format: ContentFormatSchema,
+  title: z.string(),
+  /** Beats in its script version. */
+  beatCount: z.number().int().nonnegative(),
+  /** The beats' lengths added up, in seconds. */
+  totalSeconds: z.number().nonnegative(),
+  /** A Short's source Video, else null. */
+  source: z.object({ contentId: IdSchema, title: z.string().nullable(), scriptVersion: z.number().int().positive() }).nullable(),
+  /** A Short's picks in its order: its beat, the Video's beat, and the path; empty on other pieces. */
+  picks: z.array(z.object({ beatIndex: z.number().int().positive(), sourceBeatIndex: z.number().int().positive(), path: ShortPathSchema.nullable() })),
+});
+export type PieceSummary = z.infer<typeof PieceSummarySchema>;
+
+/** The summary line of each content piece, newest first like `contents`. */
+export function pieceSummaries(store: Store, contents: ContentPiece[]): PieceSummary[] {
+  return contents.map((content) => {
+    const script = store.scripts.get(content.scriptId, content.scriptVersion);
+    const beats = script?.beats ?? [];
+    const derived = content.derivedFrom;
+    return {
+      contentId: content.id,
+      type: content.type,
+      format: content.format,
+      title: content.title,
+      beatCount: beats.length,
+      totalSeconds: Math.round(beats.reduce((sum, beat) => sum + beat.durationSeconds, 0) * 100) / 100,
+      source: derived ? { contentId: derived.contentId, title: store.content.get(derived.contentId)?.title ?? null, scriptVersion: derived.scriptVersion } : null,
+      picks: derived ? derived.beats.map((sourceBeatIndex, index) => ({ beatIndex: index + 1, sourceBeatIndex, path: derived.paths[index] ?? null })) : [],
+    };
+  });
+}
+
 export const ProjectStateSchema = z.object({
   project: ProjectSchema,
   characters: z.array(z.object({ item: CharacterItemSchema, link: CharacterLinkSchema })),
@@ -53,6 +91,8 @@ export const ProjectStateSchema = z.object({
   sets: z.array(SetItemSchema),
   scripts: z.array(ScriptSchema),
   contents: z.array(ContentPieceSchema),
+  /** One summary per entry of `contents`, in the same order (type, format, beats, length, a Short's source and picks). */
+  summaries: z.array(PieceSummarySchema).default([]),
   /** Content pieces of plugin content types, newest first. */
   pieces: z.array(PluginPieceSchema),
   assets: z.array(AssetSchema),
@@ -69,7 +109,7 @@ export const ProjectStateSchema = z.object({
 export const getProjectState = defineTool({
   name: "get_project_state",
   description:
-    "Read everything about one project: the brief, linked Library characters (with this project's wardrobe and reference sheet), products, sets, scripts, content pieces with shots (contents, the Ad) or named slots (pieces, of a plugin content type), active assets (newest 200), unfinished jobs, chained recordings (segment X of N, notices, seam findings), and this project's recipe preferences. Call this before deciding the next step.",
+    "Read everything about one project: the brief, linked Library characters (with this project's wardrobe and reference sheet), products, sets, scripts, content pieces with shots (contents: Ads, Videos, and Shorts, each summarized in summaries with its type, format, beat count, length, and a Short's source and picks) or named slots (pieces, of a plugin content type), active assets (newest 200), unfinished jobs, chained recordings (segment X of N, notices, seam findings), and this project's recipe preferences. Call this before deciding the next step.",
   input: z.object({ projectId: IdSchema }).strict(),
   output: ProjectStateSchema,
   run: ({ store }, { projectId }) => {
@@ -83,13 +123,15 @@ export const getProjectState = defineTool({
       if (item.kind === "product") products.push(item);
       if (item.kind === "set") sets.push(item);
     }
+    const contents = store.content.listByProject(projectId);
     return {
       project,
       characters,
       products,
       sets,
       scripts: store.scripts.listByProject(projectId),
-      contents: store.content.listByProject(projectId),
+      contents,
+      summaries: pieceSummaries(store, contents),
       pieces: store.pieces.listByProject(projectId),
       assets: store.assets.list({ projectId, state: "active", limit: 200 }),
       activeJobs: store.jobs.listByProject(projectId).filter((job) => job.status !== "completed" && job.status !== "failed"),
