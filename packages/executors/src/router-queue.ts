@@ -4,7 +4,7 @@
  * https://docs.comfy.org/development/comfy-router/limitations, "Ten models are queued-only").
  *
  * The routes, from https://docs.comfy.org/development/comfy-router/queue (read December 10, 2026),
- * reached through `@comfyorg/sdk` 0.5.0 (`comfy.models.submit`, `comfy.models.handle`,
+ * reached through `@comfyorg/sdk` (`comfy.models.submit`, `comfy.models.handle`,
  * `RequestHandle.status` and `.get`):
  *
  * - `POST /v2/models/{provider}/{model}/requests` with the model's native body and an
