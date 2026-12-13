@@ -32,12 +32,14 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 
 ## Not upgraded
 
-- ESLint stays at 9 and TypeScript at 6: packages they work with do not accept ESLint 10 or TypeScript 7 yet (tasks A24 and A25).
+- ESLint stays at 9.39.5 (npm marks it as no longer supported). Three plugins that come with `eslint-config-next`, `eslint-plugin-react`, `eslint-plugin-import`, and `eslint-plugin-jsx-a11y`, do not accept ESLint 10 at their latest releases, so installing it means overriding their peer ranges (task A24).
+- TypeScript stays at 6.0.3. `typescript-eslint` accepts versions below 6.1 only and stops with an error on 7, so lint cannot run. One test also reads source through the compiler API, which 7.0 does not ship (task A25).
+- Replacing ESLint with Oxlint would remove both blocks. It was tried and works, but it is not in this release: this is a security and dependency update, and a new linter changes which rules guard the code. Oxfmt, a formatter, was left out too: nothing here needs it, and its first run would rewrite most source files. The reasons and the trial are in [PLAN.md](PLAN.md), 2026-12-13.
 - `ffmpeg-static` stays pinned at 5.2.0: the Linux build in 5.3.0 has no `drawtext`, which the captions need.
 
 ## Known limits
 
-The limits in the 0.3.0 notes still apply, except the first-build stop. No real provider run has been made on the new SDK versions yet.
+The limits in the 0.3.0 notes still apply, except the first-build stop. On the new versions, one real assistant turn and the free backend checks passed (docs/VERIFICATION.md, 2026-12-13). No image or clip has been generated through the new Comfy SDK yet; its submit and download paths are covered by offline tests only.
 
 ## Upgrading from 0.3.0
 
