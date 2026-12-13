@@ -34,10 +34,10 @@
     "gallery:build": "node --import tsx apps/creator/scripts/build-gallery.ts"
   },
   "devDependencies": {
-    "@types/node": "26.6.5",
+    "@types/node": "26.6.12",
     "eslint": "9.39.5",
     "eslint-config-next": "16.5.1",
-    "tsx": "4.23.15",
+    "tsx": "4.23.16",
     "typescript": "6.0.3"
   },
   "bin": {
