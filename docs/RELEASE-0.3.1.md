@@ -39,7 +39,7 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 
 ## Known limits
 
-The limits in the 0.3.0 notes still apply, except the first-build stop. On the new versions, one real assistant turn and the free backend checks passed (docs/VERIFICATION.md, 2026-12-13). No image or clip has been generated through the new Comfy SDK yet; its submit and download paths are covered by offline tests only.
+The limits in the 0.3.0 notes still apply, except the first-build stop. On the new versions, one real assistant turn, the free backend checks, and one image on Comfy Cloud passed (docs/VERIFICATION.md, 2026-12-13). No clip and no Router generation has been run on the new Comfy SDK yet; offline tests cover the Router calls.
 
 ## Upgrading from 0.3.0
 
