@@ -110,7 +110,7 @@ describe("Anthropic SDK client, offline", () => {
     assert.equal(request.headers["anthropic-version"], "2026-10-21");
     assert.equal(request.headers.authorization, `Bearer ${KEY}`);
     assert.equal(request.headers["x-api-key"], undefined);
-    // That API version refuses the sampling parameters, so the request must never carry them.
+    // Exactly these fields: no sampling parameters (temperature, top_p, top_k) are sent.
     assert.deepEqual(Object.keys(request.body).sort(), ["max_tokens", "messages", "model", "stream", "system", "tools"]);
     assert.equal(request.body.stream, true);
     assert.deepEqual(request.body.system, [{ type: "text", text: "You are the creative director.", cache_control: { type: "ephemeral" } }]);
