@@ -20,13 +20,13 @@ import { PLANNED_TRANSCRIPTION_RECIPES, plannedRecipe } from "@creator-lab/recip
 import { approvedTake, draftEdlFor } from "@/server/assembly/edl";
 import { recordDocument } from "@/server/tools/documents";
 import { projectCast } from "@/server/tools/generation";
-import { type ProposalSpec, buildProposal, referenceRange } from "@/server/tools/proposals";
+import { type ProposalSpec, buildProposal, referenceRange, requiredDefault } from "@/server/tools/proposals";
 import { defineTool, requireGeneration } from "@/server/tools/registry";
 
 export const generateTake = defineTool({
   name: "generate_take",
   description:
-    "Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). Longer than the recipe makes in one run, it is proposed as a chained recording (segments from each other's last frames, stitched with short crossfades, the line shared out), priced as a whole; without a recipeId a recipe that cannot reach the length at all is passed over for one that can. B-roll is cut over some lines later from the edit decision list; the recording's sound is kept untouched. It lands in the Ad's take slot; approve one with approve kind take. Nothing runs until the proposal is accepted.",
+    "Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). Longer than the recipe makes in one run, it is proposed as a chained recording (segments from each other's last frames, stitched with short crossfades, the line shared out), priced as a whole; without a recipeId a recipe that cannot reach the length at all is passed over for one that can (never in a mode with its own default, such as the Quick Ad with a Comfy key: that is refused with the reason). B-roll is cut over some lines later from the edit decision list; the recording's sound is kept untouched. It lands in the Ad's take slot; approve one with approve kind take. Nothing runs until the proposal is accepted.",
   input: z
     .object({
       contentId: IdSchema,
@@ -83,6 +83,8 @@ export const generateTake = defineTool({
     } catch (error) {
       // Item 11's length strategy decides native, chained, or unsupported; only an unrequested recipe that cannot reach the length is swapped.
       if (input.recipeId || !(error instanceof ServiceError) || error.code !== "invalid") throw error;
+      // Where the mode's default must run, swapping would hide its refusal behind a Comfy Cloud recipe.
+      if (requiredDefault(context, spec(undefined))) throw error;
       const others = recipesFor(await generation.recipes(), "image_to_video", generation.routing?.()).filter((recipe) => {
         const [min, max] = referenceRange(recipe);
         return min <= 1 && max >= 1 && !!generation.executors.forRecipe(recipe) && resolveLengthStrategy(recipe, durationSeconds).kind !== "unsupported";

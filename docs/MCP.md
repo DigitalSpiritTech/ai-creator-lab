@@ -50,16 +50,16 @@ With `MCP_ALLOW_SPEND=1`, from the clone. What you type is quoted; the tool call
 There is no project-creation tool over MCP; projects are made in the app (Projects, Quick Ad) or with `POST /api/projects` on a running app. So first create the project in the app and give Claude its id from the address bar, or ask it to use an existing one: the server lists every project as a `project://{id}/state` resource (the MCP resources list, which Claude Code can read), and reading one returns that project's state.
 
 1. `start_quick_ad` with `projectId` and the two lines as `brief.productSummary` and `brief.audience`. It saves the brief, a one-beat four-second talking script (the spoken line and caption from the first line), and the Ad in quick mode, and returns `contentId` and the plan: a frame (`text_to_image` with nothing in the Library, `image_edit` with a linked character or product photo) and an `image_to_video` clip, one candidate each. Nothing has spent.
-2. `compose_still` with `contentId` and `beatIndex: 1`. It returns a proposal: recipe, prompt, one candidate, estimate. Claude shows it to you and stops.
+2. `compose_still` with `contentId` and `beatIndex: 1`. It returns a proposal: recipe (with a Comfy key, GPT Image 2.6 Sunburst on Comfy Router unless you chose another), prompt, one candidate, estimate. The estimate is what will be reserved, not the likely cost: about 0.03 USD from text (the top of a live range), or 0.40 for a composed frame or a Refine, which have no live price and cost about 0.04 when measured with two references. Claude shows it to you and stops.
 
    > "Go ahead."
 
-3. `approve_and_generate` with that proposal and `wait: true`. The frame is made and lands on the beat. Claude can read it as `asset://{id}`; you can look at it in the app's Quick Ad tab.
+3. `approve_and_generate` with that proposal and `wait: true`, plus `confirmUnquoted: true` when the estimate has no live price (`kind: "unquoted"`) and you agreed to the amount it reserves. The frame is made and lands on the beat. Claude can read it as `asset://{id}`; you can look at it in the app's Quick Ad tab.
 
    > "Approve that frame."
 
 4. `approve` with `kind: "still"`, `contentId`, `beatIndex: 1`, and the asset id. Approval 1 of 3.
-5. `generate_clip` with `contentId` and `beatIndex: 1`: a proposal for one four-second clip with the line spoken. After your yes, `approve_and_generate`, then after you have watched it, `approve` with `kind: "clip"`. Approval 2 of 3.
+5. `generate_clip` with `contentId` and `beatIndex: 1`: a proposal for one four-second clip with the line spoken (Kling 3.0 Omni by default with a key: 0.56 USD at Router's live price, or 0.64 reserved when Router cannot price it, which makes the composed path 1.04 USD). After your yes, `approve_and_generate` as in step 3, then after you have watched it, `approve` with `kind: "clip"`. Approval 2 of 3.
 
    > "Export it."
 

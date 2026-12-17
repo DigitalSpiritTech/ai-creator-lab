@@ -127,7 +127,7 @@ describe("gallery loader and site", () => {
     const draftPage = renderExamplePage(draft);
     assert.match(draftPage, /Not yet generated/);
     assert.doesNotMatch(draftPage, /<video|<img/);
-    assert.match(draftPage, /router-nano-banana-pro-t2i/);
+    assert.match(draftPage, /router-gpt-image-2\.6-sunburst-t2i/);
     const page = renderExamplePage(full);
     assert.match(page, /<video src="files\/ad\.mp4"/);
     assert.match(page, /150 credits \(0\.71 USD\), settled from the balance \(4000 before, 3850 after\)/);

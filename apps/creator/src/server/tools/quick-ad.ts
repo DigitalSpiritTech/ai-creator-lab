@@ -56,7 +56,7 @@ const StepSchema = z.object({ capability: z.string(), count: z.number().int().po
 export const startQuickAd = defineTool({
   name: "start_quick_ad",
   description:
-    "Start a Quick Ad from two lines: what is being sold (productSummary) and who it is for (audience). Saves the brief (Quick Ad platforms and tone unless given), a one-beat talking script of four seconds (the spoken line and caption default from the first line), and an Ad in quick mode, in one step; nothing is generated. Then propose the frame with compose_still (contentId, beatIndex 1, count 1), the clip with generate_clip once the frame is approved, and assemble_ad once the clip is approved: three approvals in all. A linked Library character and product (with a photo) make the frame a composition from their images.",
+    "Start a Quick Ad from two lines: what is being sold (productSummary) and who it is for (audience). Saves the brief (Quick Ad platforms and tone unless given), a one-beat talking script of four seconds (the spoken line and caption default from the first line), and an Ad in quick mode, in one step; nothing is generated. Then propose the frame with compose_still (contentId, beatIndex 1, count 1), the clip with generate_clip once the frame is approved, and assemble_ad once the clip is approved: three approvals in all. With a Comfy key those steps, and refine_still on the frame, default to hosted models on Comfy Router (credits, no plan) after a per-run, project, or Settings choice. A linked Library character and product (with a photo) make the frame a composition from their images.",
   input: QuickAdInputSchema.extend({ projectId: IdSchema }).strict(),
   output: z.object({
     project: ProjectSchema,

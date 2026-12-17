@@ -157,7 +157,7 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   ].join(" "),
   start_quick_ad: [
     "Start a Quick Ad from two lines: what is sold (productSummary) and who it is for (audience). Saves the brief, a one-beat four-second talking script, and the Ad in quick mode; nothing is generated.",
-    "Then three approvals, each the user's: the frame (compose_still with count 1), the talking clip (generate_clip), the export (assemble_ad). Pass spokenLine or onScreenText only when the user gave them.",
+    "Then three approvals, each the user's: the frame (compose_still with count 1), the talking clip (generate_clip), the export (assemble_ad). With a Comfy key the frame and clip default to hosted models on Comfy Router, so leave recipeId out unless the user picked a model. Pass spokenLine or onScreenText only when the user gave them.",
     'Example: "quick ad: Ridgeline 32 oz bottle keeps drinks cold 24 hours, for commuters on TikTok" gives productSummary "Ridgeline 32 oz bottle keeps drinks cold 24 hours" and audience "Commuters, on TikTok".',
   ].join(" "),
   generate_take: [

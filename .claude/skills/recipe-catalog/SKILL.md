@@ -23,7 +23,7 @@ Workflow recipe adds `file` (path under `packages/recipes/workflows/`), `target`
 
 Steps never write a model's prompt. Each generation tool writes a shot spec (`packages/core/src/domain/shot-spec.ts`: face, body, sheet, product photo, still, refine, clip, speech, or free), and `renderPrompt` in `packages/recipes/src/render.ts` renders it (with the renderer table from the plugin registry) in the recipe's prompt style: `standard` (Z-Image, Qwen Image Edit, FLUX.2, the LTX clip paragraph, every model without its own style), `krea`, `gemini-image` (Nano Banana), `gpt-image`, `minimax-h3`. A recipe may set `promptStyle`; otherwise `inferPromptStyle` reads the Router model id or the workflow id. A new model family gets a style plus renderers for the spec kinds it reads differently; everything else falls back to `standard`. Snapshots live in `tests/prompts-renderers.test.ts`.
 
-Which recipe runs: the per-run choice, then the project preference (`set_recipe_preference`), then the Settings default, then the purpose and starter defaults. What the proposal card offers comes from `packages/executors/src/availability.ts`, the one place that decides what is available on the configured backends.
+Which recipe runs: the per-run choice, then the project preference (`set_recipe_preference`), then the Settings default, then the content piece's mode default (the Quick Ad's hosted models), then the purpose and starter defaults. With a Comfy key set, a mode default that cannot be used is refused instead of falling through. What the proposal card offers comes from `packages/executors/src/availability.ts`, the one place that decides what is available on the configured backends.
 
 ## Slot sidecar format (`packages/recipes/workflows/<name>.slots.json`)
 
