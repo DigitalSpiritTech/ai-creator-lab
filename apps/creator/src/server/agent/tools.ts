@@ -88,7 +88,7 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     'Example: "use the voice from beat 3\'s clip instead".',
   ].join(" "),
   generate_voice_over: [
-    `Propose a voice recording for one beat: its line read in the creator's cloned voice. One recording by default. On b-roll and text cards the approved recording is mixed over the clip at export; on a talking beat it is the speech for a lip-synced clip (generate_clip, mode speech). ${PROPOSAL_NOTE}`,
+    `Propose a voice recording for one beat: its line read in the creator's cloned voice. One recording by default. On b-roll and text cards the approved recording is mixed over the clip at export; on a talking beat it is the speech for a lip-synced clip (generate_clip, mode speech). Chatterbox needs a sample over 5 s and Qwen3-TTS one with a transcript (clip samples have one, uploads do not): leave recipeId out, repeat the card's reason, and on a refusal offer its fix (a longer upload, or extract_voice_sample from a talking clip). ${PROPOSAL_NOTE}`,
     "Call it once per b-roll or text card beat with a line, after a talking clip is approved (its voice is the sample) or the user uploaded a recording; on talking beats only when the user wants one voice across the ad.",
     "Example: beat 1's talking clip is approved and beat 2 is b-roll with a line.",
   ].join(" "),

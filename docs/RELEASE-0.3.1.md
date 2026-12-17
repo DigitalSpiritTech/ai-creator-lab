@@ -16,6 +16,7 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 - What it is likely to cost: about 0.59 USD from text, about 0.60 composed (well under the 0.96 reserved), and about 0.04 more for each Refine. These come from one measured image of each kind and Router's clip price, not from a whole run.
 - When a Quick Ad's default model cannot run, the step is refused with the reason instead of switching to Comfy Cloud.
 - A line or caption that is too long for a Quick Ad says so, with the limit, instead of "Something went wrong while saving your work."
+- Voice-overs check the sample before spending (task A28). Chatterbox Turbo needs more than 5 seconds (no four-second clip gives that) and used to fail as "a black or empty output" and pay twice. Qwen3-TTS needs the sample's transcript and used to fail with "ref_text is required" after a switch from Chatterbox or on any uploaded recording; the transcript now comes from the sample itself on every path, cards saved before this fix included. Without a chosen model the one that can use the sample is picked and the card says why; otherwise the step is refused with the fix, and the recipe menu shows why a recipe does not fit. An upload of 5 seconds or less cannot be used by either. Audio too short to be speech fails as "returned no speech", with no automatic retry.
 - The quickstart and README give the repository's clone address.
 
 ## Models

@@ -23,7 +23,7 @@ import { Notice } from "@/components/shell/page-header";
 import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
 import { Textarea } from "@creator-lab/ui/textarea";
-import { callTool, errorMessage, rerenderProposal, submitProposal } from "@/lib/client/api";
+import { type RecipeOptionsQuery, callTool, errorMessage, rerenderProposal, submitProposal } from "@/lib/client/api";
 import { CAPABILITY_LABELS, budgetBlock, describeBudgetBlock, describeEstimate, describeSpendWarning, describeTarget, summarizeSubmit } from "@/lib/client/format";
 import type { GenerationProposal, SubmitResult } from "@/lib/client/types";
 import { proposalCardId } from "@/lib/client/tool-toasts";
@@ -77,6 +77,19 @@ export function imageReferences(proposal: Pick<GenerationProposal, "references" 
   return proposal.references.filter((reference) => reference.role !== "voice" && !isClip(reference, proposal.capability)).length;
 }
 
+/** What the card's recipe menu asks: the step, and for a voice-over the sample each recipe is checked against. */
+export function recipeOptionsQuery(proposal: Pick<GenerationProposal, "capability" | "references" | "aspectRatio" | "slots">): RecipeOptionsQuery {
+  // A voice-over's one reference is its sample, whatever role it was pinned with.
+  const sample = proposal.capability === "text_to_speech" ? (proposal.references.find((reference) => reference.role === "voice") ?? proposal.references[0]) : undefined;
+  return {
+    capability: proposal.capability,
+    references: imageReferences(proposal),
+    ...(proposal.aspectRatio ? { aspectRatio: proposal.aspectRatio } : {}),
+    ...(sample ? { voiceAssetId: sample.assetId } : {}),
+    ...(sample && String(proposal.slots?.refText ?? "").trim() ? { refTextGiven: true } : {}),
+  };
+}
+
 export function ProposalCard({ proposal: initialProposal, autoApprove = false, onSubmitted, initial, onDecided }: ProposalCardProps) {
   const project = useContext(ProjectContext);
   const [proposal, setProposal] = useState(initialProposal);
@@ -104,7 +117,7 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
   const optionsWanted = !autoApprove && !initial && (pending || gate.state === "submitted");
   const { view: options, error: optionsError } = useRecipeOptions(
     project ? proposal.projectId : undefined,
-    { capability: proposal.capability, references: imageReferences(proposal), ...(proposal.aspectRatio ? { aspectRatio: proposal.aspectRatio } : {}) },
+    recipeOptionsQuery(proposal),
     optionsWanted,
   );
   const current = options?.options.find((option) => option.id === proposal.recipeId);

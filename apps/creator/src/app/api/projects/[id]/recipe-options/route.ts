@@ -1,7 +1,7 @@
 /**
  * What the proposal card's recipe selector lists (`recipe_options`): recipes available on the
- * configured backends for a capability, reference count, and aspect ratio, or for the job behind a
- * candidate.
+ * configured backends for a capability, reference count, aspect ratio, and voice sample, or for the
+ * job behind a candidate.
  * @packageDocumentation
  */
 import { z } from "zod";
@@ -18,6 +18,8 @@ const QuerySchema = z.object({
   references: z.coerce.number().int().min(0).max(16).optional(),
   aspectRatio: AspectRatioSchema.optional(),
   assetId: IdSchema.optional(),
+  voiceAssetId: IdSchema.optional(),
+  refTextGiven: z.literal("1").transform(() => true).optional(),
 });
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {

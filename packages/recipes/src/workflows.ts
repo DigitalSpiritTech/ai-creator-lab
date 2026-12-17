@@ -28,6 +28,10 @@ export interface WorkflowMeta {
   notes?: string;
   /** Purposes such as `character_start`; when set they replace the sidecar's tags. */
   tags?: RecipeTag[];
+  /** A voice sample must be longer than this many seconds (`RecipeLimitsSchema`). */
+  voiceSampleOverSeconds?: number;
+  /** The model needs the words spoken in the voice sample (`RecipeLimitsSchema`). */
+  voiceSampleNeedsTranscript?: boolean;
   /** Length facts beyond what the sidecar says (see `resolveLengthStrategy`). */
   length?: RecipeLength;
 }
@@ -70,6 +74,8 @@ export async function loadWorkflowRecipes(directory: string, meta: Record<string
             sizes: sidecar.limits.sizes,
             maxReferences: sidecar.maxReferences,
             fps: sidecar.limits.fps,
+            ...(info?.voiceSampleOverSeconds ? { voiceSampleOverSeconds: info.voiceSampleOverSeconds } : {}),
+            ...(info?.voiceSampleNeedsTranscript ? { voiceSampleNeedsTranscript: true } : {}),
           },
           defaults: info?.defaults ?? {},
           notes: info?.notes ?? sidecar.notes?.slice(0, 600),

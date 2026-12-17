@@ -9,3 +9,4 @@ export * from "./backends";
 export * from "./object-info";
 export * from "./length";
 export * from "./aspect";
+export * from "./voice";

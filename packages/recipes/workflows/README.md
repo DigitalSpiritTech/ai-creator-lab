@@ -25,8 +25,8 @@ These are API-format ComfyUI workflows, each with a small sidecar file that tell
 | `minimax-h3-multiframe.api.json` | references_to_video (3 references, with sound): image1 is the identity and first frame, image2 and image3 are keyframes pinned at `image2Frame` and `image3Frame` (frames at 24 fps) | minimax_h3_ref2va_pruned_int8_convrot, qwen3vl_32b_minimax_h3_nvfp4_awq, minimax_h3_video_vae_int8_convrot, minimax_h3_audio_vae_fp32 (20 steps, no turbo LoRA, the template default) | not yet run; converted by hand from the official multi-frame template, first run in the v0.2 spike (`docs/TASKS.md` B25) |
 | `ltx-2.5-i2v.api.json` | image_to_video | ltx-2.5-22b-distilled-transformer-comfy-int8-convrot, gemma4-12b-with-proj-ltx-2.5-bf16, ltx-2.5 video and audio VAEs | 2026-10-26, 576x1024, 121 frames, 24 fps, audio, about 10 credits |
 | `wan-2.2-s2v.api.json` | speech_to_video (lip sync) | wan2.2_s2v_14B_fp8_scaled, umt5_xxl, wan_2.1_vae, wav2vec2_large_english_fp16, the lightx2v 4-step LoRA | 2026-10-28, 720x1280, 49 and 65 frames at 16 fps from 2.7 s and 3.6 s takes, about 12 credits |
-| `chatterbox-turbo-tts.api.json` | text_to_speech (voice clone) | the FL_ChatterboxTurboTTS custom node, model downloaded on first run | 2026-10-28, a 13-word line in 4.0 s, FLAC 24 kHz mono, about 4 credits |
-| `qwen3-tts-voice-clone.api.json` | text_to_speech (voice clone) | the FB_Qwen3TTSVoiceClone custom node, 1.7B model | 2026-10-28, the same line in 4.0 s, about 2 credits |
+| `chatterbox-turbo-tts.api.json` | text_to_speech (voice clone) | a voice sample longer than 5.0 s (the node returns one silent sample otherwise), the FL_ChatterboxTurboTTS custom node, model downloaded on first run | 2026-10-28, a 13-word line in 4.0 s, FLAC 24 kHz mono, about 4 credits |
+| `qwen3-tts-voice-clone.api.json` | text_to_speech (voice clone) | the words spoken in the voice sample in `refText` (x_vector_only is false), the FB_Qwen3TTSVoiceClone custom node, 1.7B model | 2026-10-28, the same line in 4.0 s, about 2 credits |
 
 Running these needs a Comfy Cloud plan with API access. Without one, use the hosted Router models, which need only credits.
 
