@@ -220,11 +220,27 @@ function generationInput(spec: { prompt: string; capability: Capability } & Pick
   };
 }
 
+/**
+ * A proposal's note: the lead (where it runs, whether it is verified) before the estimate's own note,
+ * within the 600 characters a note may hold. The lead is shortened, never the estimate's note, which
+ * carries a range or an expected reservation (B34) that the card and the assistant read back.
+ */
+export function withLead(lead: string, note: string): string {
+  const own = note.trim().slice(0, 600);
+  const room = 600 - own.length - 1;
+  if (room <= 0) return own;
+  const trimmed = lead.trim();
+  const head = trimmed.length > room ? `${trimmed.slice(0, Math.max(0, room - 1)).trimEnd()}…` : trimmed;
+  return `${head} ${own}`.trim();
+}
+
 export function summarizeEstimate(estimate: EstimateOutcome): EstimateSummary {
   switch (estimate.kind) {
     case "free":
       return { kind: "free", usd: 0, credits: 0, note: estimate.note };
     case "quoted":
+      // The summary keeps the keys every build parses: usd is the most the run can cost, and a
+      // measured recipe's expected reservation (B34) is in the note (readEstimateNote).
       return { kind: "quoted", usd: estimate.usd, credits: estimate.credits, source: estimate.source, note: estimate.note };
     case "unquoted":
       return { kind: "unquoted", usd: estimate.ceilingUsd, credits: null, note: estimate.note };
@@ -379,7 +395,7 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
   const untried = !recipe.verified && recipe.id === modeDefault(context.store, spec)?.id ? "Not verified on a real account yet." : "";
   // Where it runs comes first, so a fallback to Comfy Cloud is never silent.
   const lead = [skipped, placed.note, untried].filter(Boolean).join(" ");
-  const estimate = lead ? { ...estimated, note: `${lead} ${estimated.note}`.trim().slice(0, 600) } : estimated;
+  const estimate = lead ? { ...estimated, note: withLead(lead, estimated.note) } : estimated;
   return GenerationProposalSchema.parse({
     id,
     projectId: spec.projectId,

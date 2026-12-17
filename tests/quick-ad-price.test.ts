@@ -21,6 +21,7 @@ import { QUICK_AD_RECIPES } from "@creator-lab/content-ugc-ad";
 import { type Capability, AspectRatioSchema, recipeAspectRatios } from "@creator-lab/core/catalog";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import { QUICK_AD } from "@creator-lab/core/domain/quick-ad";
+import { readEstimateNote } from "@creator-lab/core/domain/spend";
 import { quoteRouter } from "@creator-lab/executors/allowance";
 import { RouterExecutor, type RouterModelsPort } from "@creator-lab/executors/router";
 import { currentSpendPolicy } from "@creator-lab/executors/spend";
@@ -333,28 +334,38 @@ describe("what a Quick Ad is likely to cost: a finished image settles at the cre
   });
 });
 
-describe("the Nano Banana defaults these replaced fail the same budget", () => {
-  for (const { name, composed, recipeId, top, total } of [
-    { name: "from text", composed: false, recipeId: OLD.text, top: LIVE.nanoProTextTop, total: 4.19357 },
-    { name: "composed", composed: true, recipeId: OLD.edit, top: LIVE.nano21EditTop, total: 1.793619 },
+/**
+ * B34: the Nano Banana defaults these replaced now reserve their measured expected cost against the
+ * budget (Pro from text $0.26, 2.1 edit $0.12), so their path would fit a $1 monthly budget; but the
+ * operator ceiling holds Router's worst case (the range top) until a run reports its cost, and this
+ * studio's ceiling is $1, so each frame is still refused, on the ceiling, and says so.
+ */
+describe("the Nano Banana defaults these replaced: refused on the operator ceiling's worst case, not the budget", () => {
+  for (const { name, composed, recipeId, top, expected, total } of [
+    { name: "from text", composed: false, recipeId: OLD.text, top: LIVE.nanoProTextTop, expected: 0.26, total: 0.82 },
+    { name: "composed", composed: true, recipeId: OLD.edit, top: LIVE.nano21EditTop, expected: 0.12, total: 0.68 },
   ]) {
-    test(`${name}: the frame alone is refused, and the path would reserve ${total}`, async () => {
+    test(`${name}: reserves ${expected} against the budget (path ${total}), and the $1 ceiling refuses Router's ${top} worst case`, async () => {
       const { ok, quickAd, generate, store, project } = await studio();
       const frame = await ok("compose_still", { contentId: await quickAd(composed), beatIndex: 1, recipeId });
-      assert.equal(frame.estimate.usd, Number(top));
-      assert.equal(usd(frame.estimate.usd! + RESERVE.clip), total);
-      assert.ok(total > QUICK_AD.routerBudgetUsd);
+      // The estimate's usd is the worst case; the expected reservation is in its note (readEstimateNote).
+      const reading = readEstimateNote(frame.estimate.note);
+      assert.deepEqual([frame.estimate.usd, reading?.kind === "expected" ? reading.expectedUsd : null], [Number(top), expected]);
+      assert.equal(usd(expected + RESERVE.clip), total);
+      assert.ok(total <= QUICK_AD.routerBudgetUsd, "the expected path fits the budget");
       const refused = await generate(frame);
       assert.equal(refused.outcome, "blocked");
+      // The crossing keeps the shape every build reads: its cost is the worst case the ceiling refused.
       assert.equal(refused.budget?.costUsd, Number(top));
       assert.equal(store.jobs.listByProject(project.id).length, 0, "nothing ran");
     });
   }
 
-  test("a Refine alone is refused", async () => {
+  test("a Refine alone is refused on the ceiling's worst case", async () => {
     const { ok, project, photo, generate } = await studio();
     const proposal = await ok("refine_still", { assetId: await photo(), projectId: project.id, instruction: "Warmer light", recipeId: OLD.edit });
-    assert.equal(proposal.estimate.usd, Number(LIVE.nano21RefineTop));
+    const reading = readEstimateNote(proposal.estimate.note);
+    assert.deepEqual([proposal.estimate.usd, reading?.kind === "expected" ? reading.expectedUsd : null], [Number(LIVE.nano21RefineTop), 0.12]);
     assert.equal((await generate(proposal)).outcome, "blocked");
   });
 });

@@ -57,6 +57,7 @@ import type {
   SubmitOutcome,
 } from "./types";
 import { isTerminal, type JobUpdate } from "@creator-lab/core/domain/job";
+import { expectedReservationNote } from "@creator-lab/core/domain/spend";
 
 /** The slice of `comfy.models` this executor uses; tests substitute a fake with recorded responses. */
 export interface RouterModelsPort {
@@ -209,6 +210,28 @@ export function ceilingFor(recipe: RouterRecipe, input: GenerationInput): number
   return Math.round(recipe.ceilingUsd * (asked / base) * 100) / 100;
 }
 
+/**
+ * B34: the expected reservation for a measured recipe. When Router answers an estimated range at the
+ * recipe's `expectedCost.sizeTier`, the monthly budget counts min(range top, `expectedCost.maxUsd`)
+ * (`expectedUsd`), while `usd` stays the range top: the worst case the job reserves and the operator
+ * ceiling holds.
+ * Exact quotes, other size tiers, and recipes without `expectedCost` are returned unchanged. The
+ * numbers come from the recipe and Router's answer on the server, never from a client.
+ */
+export function expectedReservation(recipe: RouterRecipe, input: Pick<GenerationInput, "sizeTier">, quote: EstimateOutcome): EstimateOutcome {
+  const expected = recipe.expectedCost;
+  if (!expected || quote.kind !== "quoted" || !quote.range) return quote;
+  const tier = input.sizeTier ?? recipe.defaults.sizeTier;
+  if (tier !== expected.sizeTier) return quote;
+  const top = quote.range.maxUsd;
+  const expectedUsd = Math.min(top, expected.maxUsd);
+  if (expectedUsd >= top) return quote;
+  const typicalUsd = Math.min(expected.typicalUsd, expectedUsd);
+  // `usd` stays the worst case: the job reserves it, the operator ceiling counts it, and so does every
+  // script cap that reads `estimate.usd` as the most a run can cost.
+  return { ...quote, expectedUsd, typicalUsd, note: expectedReservationNote({ minUsd: quote.range.minUsd, worstUsd: top, expectedUsd, typicalUsd }) };
+}
+
 /** The named ratio of a clip's frame, for the input check of a recipe that takes a clip. */
 function clipRatio(info: Pick<VideoInfo, "width" | "height">): AspectRatio | undefined {
   return namedAspectRatio(info.width, info.height);
@@ -289,7 +312,8 @@ export class RouterExecutor implements Executor {
       const body = await this.body(recipe, request.input, request.spec?.kind);
       if (!this.options.quote) return { kind: "unquoted", ceilingUsd: ceiling, note: recipe.costHint };
       const quote = await this.options.quote(recipe.model, body);
-      return quote.kind === "unquoted" ? { ...quote, ceilingUsd: quote.ceilingUsd ?? ceiling } : quote;
+      if (quote.kind === "unquoted") return { ...quote, ceilingUsd: quote.ceilingUsd ?? ceiling };
+      return expectedReservation(recipe, request.input, quote);
     } catch (cause) {
       return { kind: "rejected", error: toJobError(cause) };
     }

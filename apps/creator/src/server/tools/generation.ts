@@ -26,7 +26,7 @@ import { EditedPromptSchema, type ShotSpecInput } from "@creator-lab/core/domain
 import { assembleAd as assembleExport } from "@/server/assembly";
 import { defaultRecipes, recipesFor } from "@creator-lab/recipes/defaults";
 import { BudgetCrossingSchema, SpendWarningSchema, budgetCrossing, describeCrossing } from "@creator-lab/core/domain/spend";
-import { reservationUsd } from "@creator-lab/executors/allowance";
+import { spendCrossing } from "@creator-lab/executors/allowance";
 import { chainReserveUsd } from "@creator-lab/executors/chain";
 import { cancelChain, chainSummary, currentJob, ensureChainLoop, runChainToCompletion, startChain } from "@/server/generation/chain";
 import { runToCompletion, spendPolicy, startGeneration } from "@/server/generation/run";
@@ -550,9 +550,9 @@ export const submitProposal = defineTool({
     const before = spendPolicy(deps);
     if (executor && fresh.length && before.ceilingUsd > 0) {
       const estimate = await executor.estimate({ requestId: fresh[0], projectId: proposal.projectId, recipe: request.recipe, input: request.input, spec: request.spec });
-      const unitUsd = reservationUsd(estimate, request.recipe);
-      const crossing = unitUsd === undefined ? null : budgetCrossing(before, unitUsd * fresh.length);
-      if (crossing) {
+      // The expected reservations against the budget and (B34) the worst cases against the operator ceiling.
+      const refused = spendCrossing(before, estimate, request.recipe, fresh.length);
+      if (refused) {
         // Candidates admitted by an earlier submission are reported as they are, so the card never
         // says nothing ran when some did.
         for (const requestId of candidates) {
@@ -560,7 +560,7 @@ export const submitProposal = defineTool({
           if (!job) continue;
           results.push({ requestId, outcome: "existing", job, assetIds: job.status === "completed" ? job.outputs : [], message: null, reserveUsd: job.reservedUsd, budget: null });
         }
-        results.push({ requestId: fresh[0], outcome: "blocked", job: null, assetIds: [], message: describeCrossing(crossing), reserveUsd: null, budget: crossing });
+        results.push({ requestId: fresh[0], outcome: "blocked", job: null, assetIds: [], message: refused.message, reserveUsd: null, budget: refused.crossing });
         return { results, warning: before.warning };
       }
     }

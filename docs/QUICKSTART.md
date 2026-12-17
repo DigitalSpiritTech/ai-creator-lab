@@ -76,7 +76,7 @@ It should list an h264 video stream at 1080 x 1920.
 
 - `npx ai-creator-lab` says Node is too old: install the current LTS from https://nodejs.org and open a new terminal.
 - "Paid generation is off": `GENERATION_ALLOWANCE_USD` in `.env.local` is missing or zero, or the app was not restarted after you set it.
-- "... more than the $0.00 left in this month's budget": the monthly budget in Settings is still zero, or used up. With another amount in the message, the step's reservation does not fit what is left, even if it would likely cost less (a Nano Banana model you picked can reserve 1.23 to 3.63 USD an image).
+- "... more than the $0.00 left in this month's budget": the monthly budget in Settings is still zero, or used up. With another amount in the message, the step's reservation does not fit what is left, even if it would likely cost less. A Nano Banana model you picked reserves about 0.06 to 0.28 USD an image against your budget, but the operator ceiling holds Router's worst case for it (1.23 to 3.63 USD) until the real cost is reported; when that is what stops a run, the message says "Router's worst case".
 - "It is the Quick Ad default for this step, so nothing else was picked for you": that model cannot be used, for the reason the message gives. For a missing model, press Check on Comfy Router under Settings, Backends in case the list is out of date, or pick another model under Settings, Default recipe per capability.
 - The export says captions cannot be burned in: Settings, Video tools shows which ffmpeg the app runs. If it is not the bundled one, remove `FFMPEG_PATH` and `FFPROBE_PATH` from `.env.local`; if the bundled one is missing, run `npm ci` again (it downloads the binaries).
 - More help: the README's Troubleshooting section.

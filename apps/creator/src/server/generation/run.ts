@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { type Recipe, capabilityMedia } from "@creator-lab/core/catalog";
+import { type Recipe, capabilityMedia, withAdmission, withoutAdmission } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import {
   type GenerationInput,
@@ -126,8 +126,11 @@ export async function startGeneration(
     heldFor?: string;
   } = {},
 ): Promise<StartOutcome> {
+  // B34: an admission record is the gate's own, set below from the server's estimate. One arriving
+  // with a request (a client, or a retry copying an earlier job's snapshot) is dropped.
+  const recipe = withoutAdmission(request.recipe);
   const jobRequest = {
-    recipe: request.recipe,
+    recipe,
     input: request.input,
     inputs: request.inputs ?? [],
     target: request.target ?? { kind: "loose" as const },
@@ -135,17 +138,17 @@ export async function startGeneration(
   };
   const existing = deps.store.jobs.getByRequest(request.requestId);
   if (existing) {
-    if (existing.projectId !== request.projectId || !sameRequest(existing.request, jobRequest)) {
+    if (existing.projectId !== request.projectId || !sameRequest({ ...existing.request, recipe: withoutAdmission(existing.request.recipe) }, jobRequest)) {
       return { kind: "failed", job: null, error: jobError("conflict", "This request id was already used for a different generation.") };
     }
     return { kind: "existing", job: existing };
   }
-  const executor = deps.executors.forRecipe(request.recipe);
+  const executor = deps.executors.forRecipe(recipe);
   if (!executor) {
-    return { kind: "blocked", error: jobError("invalid", `${request.recipe.title} needs a Comfy API key in .env.local before it can run.`) };
+    return { kind: "blocked", error: jobError("invalid", `${recipe.title} needs a Comfy API key in .env.local before it can run.`) };
   }
-  const estimate = await executor.estimate({ requestId: request.requestId, projectId: request.projectId, recipe: request.recipe, input: request.input, spec: request.spec });
-  const decision = checkSpend(currentSpendPolicy(deps, { heldFor: options.heldFor }), estimate, request.recipe);
+  const estimate = await executor.estimate({ requestId: request.requestId, projectId: request.projectId, recipe, input: request.input, spec: request.spec });
+  const decision = checkSpend(currentSpendPolicy(deps, { heldFor: options.heldFor }), estimate, recipe);
   if (decision.kind === "blocked") return decision.budget ? { kind: "blocked", error: decision.error, budget: decision.budget } : { kind: "blocked", error: decision.error };
   if (decision.kind === "confirm" && !options.confirmUnquoted) {
     return { kind: "needs_confirmation", reserveUsd: decision.reserveUsd, reason: decision.reason };
@@ -158,7 +161,10 @@ export async function startGeneration(
         projectId: request.projectId,
         // A job belongs to its project's owner, and so do the assets it makes.
         ownerId: deps.store.projects.get(request.projectId)?.ownerId,
-        request: jobRequest,
+        // B34: when the monthly budget counts less than the job reserves, the gate records that figure on
+        // the job's recipe snapshot. reservedUsd stays the most the run can cost: the operator ceiling
+        // and every build before B34 count it.
+        request: decision.budgetReserveUsd !== undefined ? { ...jobRequest, recipe: withAdmission(recipe, decision.budgetReserveUsd) } : jobRequest,
         reservedUsd: decision.reserveUsd > 0 ? decision.reserveUsd : null,
       },
       clock(deps),

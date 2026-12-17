@@ -22,7 +22,7 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 ## Models
 
 - New in the recipe picker: Nano Banana Pro 3 and GPT Image 2.6 Flare and Sunburst (from text and edit), and GPT Image 2 edit, each with one logged real run at 9:16. Sunburst is the Quick Ad's default for images; the others are never a default.
-- Picking a Nano Banana model reserves the top of Router's estimate, 1.23 to 3.63 USD an image on December 17, far above its usual cost, so a small budget refuses it. This is so in 0.3.0 too (TASKS B34).
+- Nano Banana models reserve a realistic amount (TASKS B34, awaiting the maintainer's review). Router's estimate for them is a range whose top, 1.23 to 3.63 USD an image, assumes the model's whole output allowance; measured images cost 8 to 36 credits. At 1K the card now reserves the recipe's expected maximum against your monthly budget (0.06 to 0.28 USD) and shows what it usually costs and Router's worst case. The operator ceiling, GENERATION_ALLOWANCE_USD, still holds the worst case until the run reports its cost, so it is no looser than before. If a run costs more than its expected reservation it settles at the real cost, so the monthly budget can be overshot by that run. The card no longer calls a range's top "About" (D16).
 - GPT Image 2 and later offer 9:16, 16:9, and 4:5.
 - Seedance 2.5 from a first frame sends an adaptive ratio, which is the only one Router accepts there. Before, every such request was one Router refuses.
 
