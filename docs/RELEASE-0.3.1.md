@@ -1,12 +1,29 @@
 # AI Creator Lab 0.3.1 (draft release notes)
 
-Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0.3.md)): dependency upgrades, the Next.js security fix first (task A22). No new features and no database migration.
+Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0.3.md)): dependency upgrades, the Next.js security fix first (task A22), the Quick Ad fix (task A26), and new Router image models with a Seedance fix (task B31). No database migration.
 
 ## Security
 
 - Next.js 16.4.2 to 16.5.1 fixes seven advisories (moderate). It also ends the first-build stop listed under Known limits in 0.3.0: `npm run build` now passes on the first run.
 - `cross-spawn` 7.0.6 to 7.1.2 (critical, Windows only), `hono` 4.13.14 to 4.13.26, and `@hono/node-server` 2.1.5 to 2.1.11. They come with the MCP SDK (`cross-spawn` also with shadcn and ESLint, which are development tools). The studio's MCP server runs over stdio and loads none of the three, so 0.3.0 was not exposed through them.
-- `npm audit` reports no vulnerabilities, with and without development packages.
+- `npm audit --omit=dev` reports no vulnerabilities. With development packages it reports one moderate advisory published after the upgrade (`semver`, [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)), not fixed here.
+
+## Fixed
+
+- A Quick Ad works on credits alone, as the quickstart says. With a Comfy key its frame and Refine default to GPT Image 2.6 Sunburst and its clip to Kling 3.0 Omni, on Comfy Router; before, they went to Comfy Cloud, which needs a plan.
+- **This costs more if you have a Cloud plan or your own ComfyUI:** the four-second clip now reserves 0.56 USD where it reserved 0.06, a composed frame or a Refine 0.40 where it reserved 0.05, and runs that were free on your own ComfyUI use credits. Set a default in Settings or for the project to keep the old models.
+- What a Quick Ad reserves at Router's prices of December 17, 2026: about 0.59 USD from text and 0.96 composed, for one frame and one clip. Each Refine reserves 0.40 more. It is not always under 1 USD: when Router cannot price the clip (0.64 reserved) the composed path is 1.04, and composed with a Refine it is 1.36, or 1.44 without a clip price.
+- What it is likely to cost: about 0.59 USD from text, about 0.60 composed (well under the 0.96 reserved), and about 0.04 more for each Refine. These come from one measured image of each kind and Router's clip price, not from a whole run.
+- When a Quick Ad's default model cannot run, the step is refused with the reason instead of switching to Comfy Cloud.
+- A line or caption that is too long for a Quick Ad says so, with the limit, instead of "Something went wrong while saving your work."
+- The quickstart and README give the repository's clone address.
+
+## Models
+
+- New in the recipe picker: Nano Banana Pro 3 and GPT Image 2.6 Flare and Sunburst (from text and edit), and GPT Image 2 edit, each with one logged real run at 9:16. Sunburst is the Quick Ad's default for images; the others are never a default.
+- Picking a Nano Banana model reserves the top of Router's estimate, 1.23 to 3.63 USD an image on December 17, far above its usual cost, so a small budget refuses it. This is so in 0.3.0 too (TASKS B34).
+- GPT Image 2 and later offer 9:16, 16:9, and 4:5.
+- Seedance 2.5 from a first frame sends an adaptive ratio, which is the only one Router accepts there. Before, every such request was one Router refuses.
 
 ## Upgraded
 
@@ -39,7 +56,7 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 
 ## Known limits
 
-The limits in the 0.3.0 notes still apply, except the first-build stop. On the new versions, one real assistant turn, the free backend checks, and one image on Comfy Cloud passed (docs/VERIFICATION.md, 2026-12-13). No clip and no Router generation has been run on the new Comfy SDK yet; offline tests cover the Router calls.
+The limits in the 0.3.0 notes still apply, except the first-build stop. On the new versions, one real assistant turn, the free backend checks, and one image on Comfy Cloud passed (docs/VERIFICATION.md, 2026-12-13). The Router image and voice calls of 2026-12-17 ran on the new Comfy SDK from the comparison script. No clip, no Router generation through the app, and no whole Quick Ad on its new defaults has been run yet; offline tests cover those.
 
 ## Upgrading from 0.3.0
 
