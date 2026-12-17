@@ -6,8 +6,9 @@
  * (contexts with no backend list, most tests and scripts) a recipe runs wherever its executor points.
  *
  * Offered means placeable, and then one of: a mock (listed only with `MOCK_RECIPES=1`), verified on
- * a real account, verified or found compatible by a probe on the backend it would run on, or a
- * Router model the person switched on in Settings.
+ * a real account, a starter tagged `offered` (unverified, listed so it can be tried), verified or
+ * found compatible by a probe on the backend it would run on, or a Router model the person switched
+ * on in Settings.
  * @packageDocumentation
  */
 import { type BackendRouting, type Capability, type Placement, type Recipe, placeRecipe, placementNote, recipeStatusOn } from "@creator-lab/core/catalog";
@@ -31,6 +32,7 @@ function offered(recipe: Recipe, placement: Placement, context: AvailabilityCont
   if (!placement.ok) return false;
   if (!context.routing && !context.executors.forRecipe(recipe)) return false;
   if (recipe.kind === "mock" || recipe.verified) return true;
+  if (recipe.tags?.includes("offered")) return true;
   if (recipe.kind === "router" && context.routerModels.includes(recipe.model)) return true;
   if (placement.backend) {
     const status = recipeStatusOn(recipe, placement.backend).status;
@@ -45,10 +47,25 @@ export interface AvailableRecipe {
   note: string;
 }
 
-/** Recipes for a capability offered now, verified first and mocks last, with their placement note. */
+/**
+ * Recipes for a capability offered now, verified first and mocks last, with their placement note.
+ * A Router model listed twice (a starter recipe, and the same model's Settings adapter recipe) is
+ * offered once, as the first in that order (a verified one, else the starter, which the catalog
+ * lists before adapter recipes). Only the list is de-duplicated: both ids still resolve.
+ */
 export function availableRecipes(recipes: Recipe[], capability: Capability, context: AvailabilityContext): AvailableRecipe[] {
   const placed = context.routing
     ? recipeAvailability(recipes, capability, context.routing)
     : recipes.filter((recipe) => recipe.capability === capability).map((recipe) => ({ recipe, placement: { ok: true, backend: null } as Placement }));
-  return placed.filter(({ recipe, placement }) => offered(recipe, placement, context)).map(({ recipe, placement }) => ({ recipe, note: placementNote(placement) }));
+  const seen = new Set<string>();
+  return placed
+    .filter(({ recipe, placement }) => offered(recipe, placement, context))
+    .filter(({ recipe }) => {
+      if (recipe.kind !== "router") return true;
+      const key = `${recipe.model}\n${recipe.capability}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map(({ recipe, placement }) => ({ recipe, note: placementNote(placement) }));
 }

@@ -5,6 +5,7 @@
  * @packageDocumentation
  */
 import { type Capability, type RouterRecipe, RouterRecipeSchema } from "@creator-lab/core/catalog";
+import { GEMINI_RATIOS, OPENAI_MAX_IMAGES, geminiImageFieldMap, openaiImageFieldMap, openaiSizes, openaiTakesCustomSizes } from "./router-fieldmaps";
 
 export interface AdapterInfo {
   /** Short name of the family, shown in Settings. */
@@ -13,7 +14,6 @@ export interface AdapterInfo {
 }
 
 const PORTRAIT_RATIOS = ["9:16", "16:9", "1:1", "4:5", "3:4"] as const;
-const GEMINI_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "9:16", "16:9", "21:9"] as const;
 
 function slug(model: string): string {
   return model.toLowerCase().replace(/[^a-z0-9.-]+/g, "-").replace(/^-|-$/g, "");
@@ -41,19 +41,7 @@ function recipe(model: string, capability: Capability, suffix: string, fields: R
 }
 
 function geminiImage(model: string): RouterRecipe[] {
-  const fieldMap = (references?: { min: number; max: number }) => ({
-    template: {
-      contents: [{ role: "user", parts: [] }],
-      generationConfig: { responseModalities: ["IMAGE"], imageConfig: { imageOutputOptions: { mimeType: "image/png" } } },
-      uploadImagesToStorage: true,
-    },
-    prompt: { path: "contents.0.parts.0.text" },
-    ...(references ? { images: { path: "contents.0.parts", mode: "append", encoding: "base64", item: { inlineData: { mimeType: "{mime}", data: "{data}" } }, min: references.min, max: references.max } } : {}),
-    aspectRatio: { path: "generationConfig.imageConfig.aspectRatio" },
-    sizeTier: { path: "generationConfig.imageConfig.imageSize" },
-    seed: { path: "generationConfig.seed" },
-    output: "gemini",
-  });
+  const fieldMap = geminiImageFieldMap;
   const limits = { aspectRatios: [...GEMINI_RATIOS], sizeTiers: ["1K", "2K", "4K"] };
   return [
     recipe(model, "text_to_image", "from text", { ceilingUsd: 0.25, limits: { ...limits, maxReferences: 0 }, defaults: { aspectRatio: "4:5", sizeTier: "1K" }, fieldMap: fieldMap() }),
@@ -131,24 +119,39 @@ function klingTextVideo(model: string): RouterRecipe[] {
 }
 
 const SEEDANCE_DURATIONS = [4, 5, 6, 7, 8, 9, 10, 11, 12];
+const SEEDANCE_RATIOS = ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"] as const;
+
+/**
+ * Seedance 2.5 (and its flash variant) takes the first frame's shape in first-frame and first/last
+ * generation and refuses a concrete `ratio` there with a 400 before dispatch; only `adaptive` (or no
+ * field) is accepted (https://docs.comfy.org/router-schemas/byteplus/dreamina-seedance-2-5-260628.json,
+ * `ratio`). Seedance 2.0 and 1.x accept a concrete ratio in those modes.
+ */
+export function seedanceFollowsFirstFrame(model: string): boolean {
+  return /seedance-2-5(-|$)/.test(model.toLowerCase());
+}
 
 function seedanceVideo(model: string): RouterRecipe[] {
+  const adaptive = seedanceFollowsFirstFrame(model);
   const fieldMap = (references: { min: number; max: number }) => ({
     template: { content: [{ type: "text", text: "" }], resolution: "720p", generate_audio: true, watermark: false },
     prompt: { path: "content.0.text" },
     ...(references.max
       ? { images: { path: "content", mode: "append", encoding: "data_url", item: { type: "image_url", image_url: { url: "{data}" }, role: "{role}" }, roles: ["first_frame", "last_frame"], min: references.min, max: references.max } }
       : {}),
-    aspectRatio: { path: "ratio" },
+    // The requested ratio is still checked against `limits.aspectRatios` and kept on the job for the
+    // retrieval check; from a first frame on 2.5 it travels as `adaptive`.
+    aspectRatio: adaptive && references.max ? { path: "ratio", values: Object.fromEntries(SEEDANCE_RATIOS.map((ratio) => [ratio, "adaptive"])) } : { path: "ratio" },
     duration: { path: "duration" },
     seed: { path: "seed" },
     output: "seedance",
   });
-  const limits = { aspectRatios: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"], durations: SEEDANCE_DURATIONS };
+  const limits = { aspectRatios: [...SEEDANCE_RATIOS], durations: SEEDANCE_DURATIONS };
+  const framed = adaptive ? { notes: "The clip takes the first frame's shape (Router accepts only an adaptive ratio here), so the still must already be in the requested ratio; the output is checked against it." } : {};
   return [
     recipe(model, "text_to_video", "from text", { ceilingUsd: 1, limits: { ...limits, maxReferences: 0 }, defaults: { aspectRatio: "9:16", durationSeconds: 5 }, fieldMap: fieldMap({ min: 0, max: 0 }) }),
-    recipe(model, "image_to_video", "image to video", { ceilingUsd: 1, limits: { ...limits, maxReferences: 1 }, defaults: { aspectRatio: "9:16", durationSeconds: 5 }, fieldMap: fieldMap({ min: 1, max: 1 }) }),
-    recipe(model, "first_last_to_video", "first and last frame", { ceilingUsd: 1, limits: { ...limits, maxReferences: 2 }, defaults: { aspectRatio: "9:16", durationSeconds: 5 }, fieldMap: fieldMap({ min: 2, max: 2 }) }),
+    recipe(model, "image_to_video", "image to video", { ceilingUsd: 1, limits: { ...limits, maxReferences: 1 }, defaults: { aspectRatio: "9:16", durationSeconds: 5 }, ...framed, fieldMap: fieldMap({ min: 1, max: 1 }) }),
+    recipe(model, "first_last_to_video", "first and last frame", { ceilingUsd: 1, limits: { ...limits, maxReferences: 2 }, defaults: { aspectRatio: "9:16", durationSeconds: 5 }, ...framed, fieldMap: fieldMap({ min: 2, max: 2 }) }),
   ];
 }
 
@@ -205,20 +208,28 @@ function ltxVideo(model: string): RouterRecipe[] {
 }
 
 /**
- * The three sizes this adapter sends, by the ratio each one is. It used to offer 9:16, 4:5 and 3:4
- * as 1024x1536 and 16:9 as 1536x1024; those outputs are 2:3 and 3:2, which the retrieval check
- * (3 percent) refuses after the run is paid for, so only the ratios the sizes really are are offered.
+ * GPT Image: generation and edit share one model id, and sending `image` selects the edit. GPT Image 2
+ * and later take custom sizes, so they offer 9:16, 16:9, 4:5, 3:4 and 4:3 besides the three standard
+ * sizes; older models offer only 1:1, 2:3 and 3:2 (see `openaiSizes`).
  */
-const OPENAI_SIZES = { "1:1": "1024x1024", "2:3": "1024x1536", "3:2": "1536x1024" } as const;
-
 function openaiImage(model: string): RouterRecipe[] {
+  const sizes = openaiSizes(model);
+  const ratios = Object.keys(sizes);
+  const shape = openaiTakesCustomSizes(model) ? "Custom sizes: every offered ratio is exact." : "Square, 2:3 and 3:2 only: no 9:16 or 16:9.";
   return [
     recipe(model, "text_to_image", "from text", {
       ceilingUsd: 0.3,
-      limits: { aspectRatios: Object.keys(OPENAI_SIZES), maxReferences: 0 },
+      limits: { aspectRatios: ratios, maxReferences: 0 },
       defaults: { aspectRatio: "1:1" },
-      notes: "Generation only; the edit operation needs image uploads this adapter does not send yet. Square, 2:3 and 3:2 only: no 9:16 or 16:9.",
-      fieldMap: { template: { n: 1, quality: "medium", output_format: "png" }, prompt: { path: "prompt" }, aspectRatio: { path: "size", values: { ...OPENAI_SIZES } }, output: "openai" },
+      notes: shape,
+      fieldMap: openaiImageFieldMap(model),
+    }),
+    recipe(model, "image_edit", "edit", {
+      ceilingUsd: 0.4,
+      limits: { aspectRatios: ratios, maxReferences: OPENAI_MAX_IMAGES },
+      defaults: { aspectRatio: openaiTakesCustomSizes(model) ? "9:16" : "2:3" },
+      notes: `Edits from one to ${OPENAI_MAX_IMAGES} images. ${shape}`,
+      fieldMap: openaiImageFieldMap(model, { min: 1, max: OPENAI_MAX_IMAGES }),
     }),
   ];
 }
@@ -238,11 +249,15 @@ export function adapterFor(model: string): Adapter | null {
   if (provider === "minimax" && n.startsWith("minimax-h")) return { info: { family: "MiniMax video", capabilities: ["text_to_video", "image_to_video", "first_last_to_video"] }, build: minimaxVideo };
   if (provider === "wan" && n.includes("video")) return { info: { family: "Wan video", capabilities: ["text_to_video", "image_to_video", "first_last_to_video"] }, build: wanVideo };
   if (provider === "ltx") return { info: { family: "LTX video", capabilities: ["text_to_video"] }, build: ltxVideo };
-  if (provider === "openai" && n.startsWith("gpt-image")) return { info: { family: "OpenAI image", capabilities: ["text_to_image"] }, build: openaiImage };
+  if (provider === "openai" && n.startsWith("gpt-image")) return { info: { family: "OpenAI image", capabilities: ["text_to_image", "image_edit"] }, build: openaiImage };
   return null;
 }
 
-/** Recipes for every enabled model that has an adapter; unknown ids are skipped. */
+/**
+ * Recipes for every enabled model that has an adapter; unknown ids are skipped. Every id is kept,
+ * even for a model a starter recipe also covers, because saved defaults, preferences, proposals and
+ * regenerations name these ids; the recipe selector lists such a model once (`availableRecipes`).
+ */
 export function adapterRecipes(models: readonly string[]): RouterRecipe[] {
   const out: RouterRecipe[] = [];
   for (const model of models) {

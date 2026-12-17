@@ -206,6 +206,10 @@ describe("prompt style inference", () => {
     assert.equal(style("router-nano-banana-pro-t2i"), "gemini-image");
     assert.equal(style("router-openai-gpt-image-2-text-to-image"), "gpt-image");
     assert.equal(style("router-vertexai-gemini-3-pro-image-image-edit"), "gemini-image");
+    for (const id of ["router-nano-banana-pro-3-t2i", "router-nano-banana-pro-3-edit"]) assert.equal(style(id), "gemini-image", id);
+    for (const id of ["router-gpt-image-2.6-flare-t2i", "router-gpt-image-2.6-flare-edit", "router-gpt-image-2.6-sunburst-t2i", "router-gpt-image-2.6-sunburst-edit", "router-gpt-image-2-edit", "router-openai-gpt-image-2-image-edit"]) {
+      assert.equal(style(id), "gpt-image", id);
+    }
     assert.equal(style("minimax-h3-i2v"), "minimax-h3");
     assert.equal(style("minimax-h3-flf2v"), "minimax-h3");
     assert.equal(style("minimax-h3-t2i"), "standard", "the H3 still model reads the house prompt");
