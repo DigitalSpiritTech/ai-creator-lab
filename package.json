@@ -22,6 +22,8 @@
     "spike:v02": "node --import tsx --conditions=react-server apps/creator/scripts/spike/v02.ts",
     "spike:f14": "node --import tsx --conditions=react-server apps/creator/scripts/spike/f14.ts",
     "spike:upscale": "node --import tsx --conditions=react-server apps/creator/scripts/spike/upscale.ts",
+    "spike:compare": "node --import tsx --conditions=react-server apps/creator/scripts/spike/compare.ts",
+    "spike:quotes": "node --import tsx --conditions=react-server apps/creator/scripts/spike/quotes.ts",
     "mcp": "node --import tsx apps/creator/scripts/mcp.ts",
     "live-check": "node --import tsx --conditions=react-server apps/creator/scripts/live-check.ts",
     "e2e-real": "node --import tsx --conditions=react-server apps/creator/scripts/e2e-real.ts",
