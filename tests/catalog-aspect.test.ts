@@ -37,6 +37,7 @@ const graphOf = (recipe: WorkflowRecipe) => WorkflowGraphSchema.parse(JSON.parse
 const ALL = AspectRatioSchema.options;
 const FOUR = ["9:16", "16:9", "1:1", "4:5"];
 const GEMINI = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "9:16", "16:9", "21:9"];
+const OPENAI_CUSTOM = ["1:1", "2:3", "3:2", "9:16", "16:9", "4:5", "3:4", "4:3"];
 
 /** What each starter recipe offers, from its sidecar sizes (2 percent) or its Router limits. */
 const EXPECTED: Record<string, string[]> = {
@@ -75,6 +76,13 @@ const EXPECTED: Record<string, string[]> = {
   "router-wan-3-flf2v": ["9:16", "16:9", "1:1"],
   // An upscaler keeps its clip's shape; this one takes the Short's 9:16 crop only.
   "router-pruna-p-video-upscale": ["9:16"],
+  "router-nano-banana-pro-3-t2i": GEMINI,
+  "router-nano-banana-pro-3-edit": GEMINI,
+  "router-gpt-image-2.6-flare-t2i": OPENAI_CUSTOM,
+  "router-gpt-image-2.6-flare-edit": OPENAI_CUSTOM,
+  "router-gpt-image-2.6-sunburst-t2i": OPENAI_CUSTOM,
+  "router-gpt-image-2.6-sunburst-edit": OPENAI_CUSTOM,
+  "router-gpt-image-2-edit": OPENAI_CUSTOM,
 };
 
 /** The ratios docs/VERIFICATION.md records a passing run at, per verified starter recipe. */
@@ -103,7 +111,18 @@ const VERIFIED: Record<string, string[]> = {
   "router-nano-banana-pro-edit": ["9:16"],
   "router-kling-3-omni-i2v": ["9:16"],
   "router-pruna-p-video-upscale": ["9:16"],
+  // spike compare, December 17, 2026: 864x1536.
+  "router-gpt-image-2.6-flare-t2i": ["9:16"],
+  "router-gpt-image-2.6-flare-edit": ["9:16"],
+  "router-gpt-image-2.6-sunburst-t2i": ["9:16"],
+  "router-gpt-image-2.6-sunburst-edit": ["9:16"],
+  "router-gpt-image-2-edit": ["9:16"],
+  "router-nano-banana-pro-3-t2i": ["9:16"],
+  "router-nano-banana-pro-3-edit": ["9:16"],
 };
+
+const STARTERS_BY_MODEL = new Map<string, RouterRecipe[]>();
+for (const recipe of ROUTER_RECIPES) STARTERS_BY_MODEL.set(recipe.model, [...(STARTERS_BY_MODEL.get(recipe.model) ?? []), recipe]);
 
 async function starterCatalog(): Promise<Recipe[]> {
   return defaultRecipes(workflowsDir, { mocks: true });
@@ -198,15 +217,38 @@ test("every ratio a Router recipe offers builds a body, and every other ratio is
   }
 });
 
-test("the OpenAI image adapter offers only the ratios its three sizes are, so no 16:9 or 9:16", () => {
-  const [gpt] = adapterRecipes(["openai/gpt-image-2"]);
-  assert.deepEqual(recipeAspectRatios(gpt), ["1:1", "2:3", "3:2"]);
-  assert.equal(supportsAspectRatio(gpt, "16:9"), false);
-  assert.equal(supportsAspectRatio(gpt, "9:16"), false);
-  assert.deepEqual(routerBody(gpt, "2:3"), { n: 1, quality: "medium", output_format: "png", prompt: "p", size: "1024x1536" });
+test("GPT Image 1.5 offers only the ratios its three standard sizes are, so no 16:9 or 9:16", () => {
+  for (const gpt of adapterRecipes(["openai/gpt-image-1.5"])) {
+    assert.deepEqual(recipeAspectRatios(gpt), ["1:1", "2:3", "3:2"], gpt.id);
+    assert.equal(supportsAspectRatio(gpt, "16:9"), false);
+    assert.equal(supportsAspectRatio(gpt, "9:16"), false);
+  }
+  const [t2i] = adapterRecipes(["openai/gpt-image-1.5"]);
+  assert.deepEqual(routerBody(t2i, "2:3"), { n: 1, quality: "medium", output_format: "png", prompt: "p", size: "1024x1536" });
   for (const [ratio, size] of Object.entries({ "1:1": "1024x1024", "2:3": "1024x1536", "3:2": "1536x1024" })) {
     const [width, height] = size.split("x").map(Number);
     assert.equal(namedAspectRatio(width, height), ratio, "each size is the ratio it is offered as");
+  }
+});
+
+test("GPT Image 2, 2.5 and 2.6 take custom sizes: each offered size is a legal custom size and exactly its ratio", () => {
+  for (const model of ["openai/gpt-image-2", "openai/gpt-image-2.5-flare", "openai/gpt-image-2.6-flare", "openai/gpt-image-2.6-sunburst"]) {
+    const recipes = [...adapterRecipes([model]), ...(STARTERS_BY_MODEL.get(model) ?? [])];
+    assert.ok(recipes.length >= 2, model);
+    for (const recipe of recipes) {
+      assert.deepEqual(recipeAspectRatios(recipe), OPENAI_CUSTOM, recipe.id);
+      for (const ratio of ["9:16", "16:9", "4:5"] as const) assert.equal(supportsAspectRatio(recipe, ratio), true, `${recipe.id} ${ratio}`);
+      const target = [recipe.fieldMap.aspectRatio ?? []].flat()[0];
+      for (const [ratio, size] of Object.entries(target.values ?? {})) {
+        const [width, height] = String(size).split("x").map(Number);
+        assert.ok(width % 16 === 0 && height % 16 === 0, `${recipe.id} ${size} sides are multiples of 16`);
+        assert.ok(Math.max(width, height) / Math.min(width, height) <= 3, `${recipe.id} ${size} is at most 3:1`);
+        assert.ok(width * height >= 655_360 && width * height <= 8_294_400, `${recipe.id} ${size} pixel count`);
+        const [w, h] = ratio.split(":").map(Number);
+        assert.ok(Math.abs(width / height - w / h) / (w / h) < 1e-9, `${recipe.id} ${size} is exactly ${ratio}`);
+        assert.equal(namedAspectRatio(width, height), ratio);
+      }
+    }
   }
 });
 

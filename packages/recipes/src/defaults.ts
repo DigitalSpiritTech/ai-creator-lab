@@ -19,6 +19,7 @@ import {
   placeRecipes,
 } from "@creator-lab/core/catalog";
 import { loadWorkflowRecipes, type WorkflowMeta } from "./workflows";
+import { GEMINI_RATIOS, OPENAI_CUSTOM_SIZES, OPENAI_MAX_IMAGES, geminiImageFieldMap, openaiImageFieldMap } from "./router-fieldmaps";
 
 export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "z-image-turbo-t2i": {
@@ -250,39 +251,6 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   },
 };
 
-const GEMINI_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "9:16", "16:9", "21:9"] as const;
-
-/**
- * The Gemini image request shape (Nano Banana family on Vertex AI): prompt text plus inline reference
- * parts; with no `references` the recipe generates from the prompt alone.
- */
-function geminiImageFieldMap(references?: { min: number; max: number }) {
-  return {
-    template: {
-      contents: [{ role: "user", parts: [] }],
-      generationConfig: { responseModalities: ["IMAGE"], imageConfig: { imageOutputOptions: { mimeType: "image/png" } } },
-      uploadImagesToStorage: true,
-    },
-    prompt: { path: "contents.0.parts.0.text" },
-    ...(references
-      ? {
-          images: {
-            path: "contents.0.parts",
-            mode: "append",
-            encoding: "base64",
-            item: { inlineData: { mimeType: "{mime}", data: "{data}" } },
-            min: references.min,
-            max: references.max,
-          },
-        }
-      : {}),
-    aspectRatio: { path: "generationConfig.imageConfig.aspectRatio" },
-    sizeTier: { path: "generationConfig.imageConfig.imageSize" },
-    seed: { path: "generationConfig.seed" },
-    output: "gemini",
-  };
-}
-
 /** Kling 3.0 Omni: reference images as first (and optionally last) frame, 720p std or 1080p pro, native sound. */
 function klingOmniFieldMap(references: { min: number; max: number }) {
   return {
@@ -302,6 +270,95 @@ function klingOmniFieldMap(references: { min: number; max: number }) {
     output: "kling",
   };
 }
+
+/**
+ * Premium hosted image models the maintainer asked for (December 17, 2026): Nano Banana Pro 3, GPT
+ * Image 2.6 Flare and Sunburst (from text and edit), and GPT Image 2 edit (B31). All seven passed
+ * their first real runs on December 17, 2026 at 9:16 (docs/VERIFICATION.md, spike compare: GPT at
+ * 864x1536 and medium quality, Pro 3 at 756x1344 and 1K, the edits with two references) and are
+ * verified. None of them is a starter default: they come after every other Router recipe, text to
+ * image names Nano Banana Pro from text as its hosted fallback (`DEFAULT_RECIPE_IDS`), and image
+ * edit keeps Nano Banana 2.1, so outside the Quick Ad every pick is what it was before they existed.
+ * The Quick Ad's mode names GPT Image 2.6 Sunburst as its defaults (`QUICK_AD_RECIPES` in the UGC
+ * Ad plugin), a choice made there, not here. Ceilings (kept as first set) and their sources:
+ * - Nano Banana Pro 3: the partner pricing page (https://docs.comfy.org/tutorials/partner-nodes/pricing,
+ *   read December 17, 2026) has no row for it; the nearest, "Gemini Nano Banana 3", is 10.14 to 13.87
+ *   credits an image at 1K before references. The ceiling is Nano Banana Pro's (0.25 USD), whose
+ *   three-reference still measured about 36 credits.
+ * - GPT Image 2.6 Flare and Sunburst: 13.12 credits an image at 1024x1024, medium quality, plus 2.47
+ *   to 3.71 credits a reference. At about 1.3 megapixels that is about 15 credits from text (ceiling
+ *   0.11 USD, 1.5 times) and at most 15 + 16 x 3.71 = 75 credits with 16 references (0.40 USD).
+ * - GPT Image 2 edit: token rates only (2,025.6 credits per million input tokens, 7,600 per million
+ *   output image tokens); about 12 credits of output plus about 3 a reference, at most about 62 with
+ *   16 references (0.40 USD).
+ * The partner page prices nodes; Router may differ, and a live Router quote replaces the ceiling
+ * when the model offers one.
+ */
+function premiumImageRecipes(): RouterRecipe[] {
+  const openaiRatios = Object.keys(OPENAI_CUSTOM_SIZES);
+  const gemini = (capability: "text_to_image" | "image_edit") =>
+    RouterRecipeSchema.parse({
+      id: capability === "image_edit" ? "router-nano-banana-pro-3-edit" : "router-nano-banana-pro-3-t2i",
+      kind: "router",
+      title: capability === "image_edit" ? "Nano Banana Pro 3 on Comfy Router" : "Nano Banana Pro 3 from text on Comfy Router",
+      capability,
+      openWeights: false,
+      verified: "2026-12-17",
+      // VERIFICATION: spike compare, December 17, 2026, 756x1344 (9:16 at 1K).
+      verifiedAspectRatios: ["9:16"],
+      costHint:
+        capability === "image_edit"
+          ? "About 9 credits (0.04 USD) for a two-reference edit at 1K (measured December 17, 2026). Router's estimate reserves about 1.23 USD until it settles."
+          : "About 8 credits (0.04 USD) an image at 1K (measured December 17, 2026). Router's estimate reserves about 1.23 USD until it settles.",
+      ceilingUsd: 0.25,
+      limits: { aspectRatios: [...GEMINI_RATIOS], sizeTiers: ["1K", "2K", "4K"], maxReferences: capability === "image_edit" ? 14 : 0 },
+      defaults: { aspectRatio: capability === "image_edit" ? "9:16" : "4:5", sizeTier: "1K" },
+      notes: "Google's Nano Banana Pro 3 (vertexai/gemini-nano-banana-pro-3), beside Nano Banana Pro. Takes up to 14 references. Verified at 9:16 and 1K, the edit with two references.",
+      provider: "vertexai",
+      model: "vertexai/gemini-nano-banana-pro-3",
+      fieldMap: capability === "image_edit" ? geminiImageFieldMap({ min: 1, max: 14 }) : geminiImageFieldMap(),
+    });
+  const gpt = (model: string, name: string, slug: string, capability: "text_to_image" | "image_edit", ceilingUsd: number, costHint: string, verified: string) =>
+    RouterRecipeSchema.parse({
+      id: `router-${slug}-${capability === "image_edit" ? "edit" : "t2i"}`,
+      kind: "router",
+      title: capability === "image_edit" ? `${name} edit on Comfy Router` : `${name} from text on Comfy Router`,
+      capability,
+      openWeights: false,
+      verified,
+      // VERIFICATION: spike compare, December 17, 2026, 864x1536 (9:16).
+      verifiedAspectRatios: ["9:16"],
+      costHint,
+      ceilingUsd,
+      limits: { aspectRatios: openaiRatios, maxReferences: capability === "image_edit" ? OPENAI_MAX_IMAGES : 0 },
+      defaults: { aspectRatio: capability === "image_edit" ? "9:16" : "4:5" },
+      notes:
+        capability === "image_edit"
+          ? `OpenAI ${name} (${model}) editing from one to ${OPENAI_MAX_IMAGES} images; sending images is what selects the edit. Custom sizes, so 9:16, 16:9 and 4:5 come back exact. Verified at 9:16 with two references.`
+          : `OpenAI ${name} (${model}) from a prompt alone. Custom sizes, so 9:16, 16:9 and 4:5 come back exact. Verified at 9:16.`,
+      provider: "openai",
+      model,
+      fieldMap: capability === "image_edit" ? openaiImageFieldMap(model, { min: 1, max: OPENAI_MAX_IMAGES }) : openaiImageFieldMap(model),
+    });
+  const flare = "openai/gpt-image-2.6-flare";
+  const sunburst = "openai/gpt-image-2.6-sunburst";
+  // Measured by Router's credits header (docs/VERIFICATION.md, December 17, 2026), 864x1536, medium.
+  const t2iHint = "About 6 credits (0.03 USD) an image at 864x1536, medium quality (measured December 17, 2026).";
+  const editHint = "About 9 credits (0.04 USD) for a two-reference edit at 864x1536, medium quality (measured December 17, 2026).";
+  const verified = "2026-12-17";
+  return [
+    gemini("text_to_image"),
+    gemini("image_edit"),
+    gpt(flare, "GPT Image 2.6 Flare", "gpt-image-2.6-flare", "text_to_image", 0.11, t2iHint, verified),
+    gpt(flare, "GPT Image 2.6 Flare", "gpt-image-2.6-flare", "image_edit", 0.4, editHint, verified),
+    gpt(sunburst, "GPT Image 2.6 Sunburst", "gpt-image-2.6-sunburst", "text_to_image", 0.11, t2iHint, verified),
+    gpt(sunburst, "GPT Image 2.6 Sunburst", "gpt-image-2.6-sunburst", "image_edit", 0.4, editHint, verified),
+    gpt("openai/gpt-image-2", "GPT Image 2", "gpt-image-2", "image_edit", 0.4, "About 12 credits (0.06 USD) for a two-reference edit at 864x1536, medium quality (measured December 17, 2026).", verified),
+  ];
+}
+
+/** The premium image recipes, in the order the selector lists them; see `premiumImageRecipes`. */
+export const PREMIUM_IMAGE_RECIPES: RouterRecipe[] = premiumImageRecipes();
 
 export const ROUTER_RECIPES: RouterRecipe[] = [
   RouterRecipeSchema.parse({
@@ -512,6 +569,7 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
       output: "pruna",
     },
   }),
+  ...PREMIUM_IMAGE_RECIPES,
 ];
 
 const MOCK_CAPABILITIES: Capability[] = ["text_to_image", "image_edit", "image_to_video", "first_last_to_video", "text_to_video", "speech_to_video", "text_to_speech", "speech_to_text", "video_upscale"];
@@ -536,7 +594,9 @@ export const MOCK_RECIPES: MockRecipe[] = MOCK_CAPABILITIES.map((capability) =>
  * tried next), the hosted alternative, and the mock, by recipe id.
  */
 export const DEFAULT_RECIPE_IDS: Partial<Record<Capability, { primary: string; siblings?: string[]; hosted?: string; mock: string }>> = {
-  text_to_image: { primary: "z-image-turbo-t2i", mock: "mock-text-to-image" },
+  // `hosted` names the pick text to image already fell back to when no open-weights workflow could
+  // run (the first hosted recipe in catalog order), so verifying a later hosted recipe changes nothing.
+  text_to_image: { primary: "z-image-turbo-t2i", hosted: "router-nano-banana-pro-t2i", mock: "mock-text-to-image" },
   image_edit: { primary: "qwen-image-edit-2511-2ref", siblings: ["qwen-image-edit-2511-1ref", "qwen-image-edit-2511-3ref"], hosted: "router-nano-banana-2.1-edit", mock: "mock-image-edit" },
   image_to_video: { primary: "ltx-2.5-i2v", hosted: "router-kling-3-omni-i2v", mock: "mock-image-to-video" },
   first_last_to_video: { primary: "ltx-2.5-flf2v", hosted: "router-kling-3-omni-flf2v", mock: "mock-first-last-to-video" },

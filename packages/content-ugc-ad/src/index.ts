@@ -54,6 +54,21 @@ export const UGC_AD_STEPS = [
 export type UgcAdStepId = (typeof UGC_AD_STEPS)[number]["id"];
 
 /**
+ * The models a Quick Ad runs on unless a person chose others: hosted on Comfy Router, so credits
+ * alone are enough (docs/QUICKSTART.md). This is the one place to change an id. A frame from text,
+ * a frame composed or refined from images, and the clip.
+ *
+ * Judge a candidate by what the gate reserves, not by its catalog ceiling: the top of Router's live
+ * estimate, else the ceiling (`tests/quick-ad-price.test.ts`). Nano Banana was replaced for that
+ * reason: its estimates reserve 1.23 to 3.63 USD an image (docs/TASKS.md B34).
+ */
+export const QUICK_AD_RECIPES = {
+  text_to_image: "router-gpt-image-2.6-sunburst-t2i",
+  image_edit: "router-gpt-image-2.6-sunburst-edit",
+  image_to_video: "router-kling-3-omni-i2v",
+} as const;
+
+/**
  * The Quick Ad, a mode of the Ad (v0.2 F11): the same Ad, shots, and export with three approvals
  * (the frame, the clip, the export). Its id is the Ad's `mode` (`quick`).
  */
@@ -63,7 +78,8 @@ export const QUICK_AD_MODE = {
   description: "Two lines about what you sell and who it's for, one composed frame, one talking clip, and the export. Three approvals.",
   panel: UGC_AD_PANELS.quick,
   steps: ["quick", "stills", "clips", "assemble"],
-} as const satisfies { id: string; label: string; description: string; panel: UgcAdPanelId; steps: readonly UgcAdStepId[] };
+  defaultRecipes: QUICK_AD_RECIPES,
+} as const satisfies { id: string; label: string; description: string; panel: UgcAdPanelId; steps: readonly UgcAdStepId[]; defaultRecipes: typeof QUICK_AD_RECIPES };
 
 export const ugcAdPlugin = definePlugin({
   id: UGC_AD_PLUGIN_ID,

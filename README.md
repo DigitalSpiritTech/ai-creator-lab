@@ -14,7 +14,7 @@ Two accounts and two pieces of software. Everything else, ffmpeg included, comes
 
 - A Comfy account and API key from https://platform.comfy.org. Two ways to use it:
   - A Comfy Cloud plan with API access (the free tier does not include it). This unlocks the open-weights workflows that ship with the app: Z-Image for text to image, Qwen Image Edit for compositions, LTX 2.5 for video, and Chatterbox and Qwen3-TTS for voice-overs.
-  - Or credits only, no plan, using hosted models through Comfy Router. Router models draw from the same credit balance. The starter catalog includes Nano Banana 2.1 and Nano Banana Pro for stills and Kling 3.0 Omni for clips, and Settings lists every other Router model: switch one on and it joins the recipe pickers (FLUX by BFL, Kling, Seedance, MiniMax, Wan, LTX, Gemini and OpenAI image families have adapters today). Settings picks the default per step, and you can ask the assistant for a specific model on any proposal.
+  - Or credits only, no plan, using hosted models through Comfy Router. Router models draw from the same credit balance. The starter catalog includes Nano Banana 2.1 and Nano Banana Pro for stills and Kling 3.0 Omni for clips. GPT Image 2.6 Flare and Sunburst (from text and edit), GPT Image 2 edit, and Nano Banana Pro 3 are listed in the recipe picker too. Each has one logged real run at 9:16 (December 17, 2026). Sunburst is the Quick Ad's default for images; none of the others is picked by default. A Nano Banana pick reserves the top of Router's estimate, 1.23 to 3.63 USD an image when checked on December 17, far above its usual cost, so a small budget refuses it. Settings lists every other Router model: switch one on and it joins the recipe pickers (FLUX by BFL, Kling, Seedance, MiniMax, Wan, LTX, Gemini and OpenAI image families have adapters today). A Quick Ad uses hosted models by default. For the other flows, whose starter defaults need a plan, Settings picks the default per step, and you can ask the assistant for a specific model on any proposal.
 - An Anthropic API key for the assistant, from https://console.anthropic.com. Usage is small compared with generation. (Settings can also run the assistant through Comfy Router on your Comfy credits, with no Anthropic key.)
 
 ### Software
@@ -34,7 +34,7 @@ Which ffmpeg runs, first match wins: `FFMPEG_PATH` and `FFPROBE_PATH` in `.env.l
 ## Install
 
 ```
-git clone <the address of this repository>
+git clone https://github.com/DigitalSpiritTech/ai-creator-lab.git
 cd ai-creator-lab
 npm ci
 npx ai-creator-lab
@@ -124,7 +124,7 @@ Each step decides what the shot should show once (the beat, your character, the 
 - "Just this run" is the default. "Use for the rest of this project" makes that model the project's choice for this kind of step from then on. You can also say it in the chat: "use Nano Banana for product shots from now on".
 - On a candidate you do not like, "Regenerate with…" proposes the same shot with another model, with the same references and the same place in the ad.
 
-Which model a step uses, first match wins: the one you pick for this run, this project's choice, the default in Settings, then the app's starter default. A project's choice never changes other projects.
+Which model a step uses, first match wins: the one you pick for this run, this project's choice, the default in Settings, the Quick Ad's hosted default (in a Quick Ad only), then the app's starter default. A project's choice never changes other projects.
 
 ### One continuous recording with b-roll cut in
 
@@ -140,7 +140,17 @@ If you change a beat's on-screen text in the script later, its caption follows (
 Transcription runs through the same proposal card and monthly budget as every generation. Two recipes are planned for it, Whisper on Comfy Router and open-weights Whisper on Comfy Cloud, and neither is verified yet: Router's catalog had no Whisper model when the app was built, and no Cloud node for transcribing with word timestamps has been confirmed. Until one is, `list_recipes` shows both with what they are waiting for, and transcription runs on the mock recipe only (`MOCK_RECIPES=1`), which the tests and the acceptance smoke use.
 ## A Quick Ad
 
-For an ad in a few minutes, press Quick Ad on Projects (or ask the assistant for one). Write two lines: what you're selling, and who it's for. The studio saves the brief and a one-beat talking script, then asks for three approvals: one frame, one four-second talking clip, and the export, each on the Quick Ad tab. Every generation still shows its card in the chat and waits for Approve and generate. With a Library character (locked face) and a product with a photo linked to the project, the frame is composed from them; otherwise it is made from your two lines. On Comfy Router the whole Quick Ad reserves under 1 USD from the catalog's price ceilings (about 0.79 USD composed, 0.89 USD from text). [docs/QUICKSTART.md](docs/QUICKSTART.md) walks through it from a fresh install.
+For an ad in a few minutes, press Quick Ad on Projects (or ask the assistant for one). Write two lines: what you're selling, and who it's for. The studio saves the brief and a one-beat talking script, then asks for three approvals: one frame, one four-second talking clip, and the export, each on the Quick Ad tab. Every generation still shows its card in the chat and waits for Approve and generate. With a Library character (locked face) and a product with a photo linked to the project, the frame is composed from them; otherwise it is made from your two lines. Whenever a Comfy key is set, the frame and a Refine of it default to GPT Image 2.6 Sunburst and the clip to Kling 3.0 Omni, both on Comfy Router, even if you have a Cloud plan or your own ComfyUI; a model you pick for the run, for the project, or in Settings wins. If a default cannot be used (Settings' Router check no longer lists it, say), the step is refused with the reason instead of moving to Comfy Cloud. Without a key, the usual starter chain applies.
+
+At Router's prices of December 17, 2026, one frame and one clip:
+
+| Quick Ad | Reserved | Reserved if Router cannot price the clip | Likely cost |
+| --- | --- | --- | --- |
+| Frame from your two lines | about 0.59 USD | about 0.67 USD | about 0.59 USD |
+| Frame composed from references | 0.96 USD | **1.04 USD** | about 0.60 USD |
+| Each Refine adds | 0.40 USD | 0.40 USD | about 0.04 USD |
+
+Reserved is what the budget must have room for when each step starts: the top of Router's estimate, or the model's ceiling when Router gives none (it gives none for a Sunburst edit). If Router prices nothing at all, a frame from text and the clip reserve 0.75 USD. A finished image settles at the credits Router reports, or at the whole reservation if it reports none. The likely cost is worked out from one measured image of each kind (the Refine from a two-reference edit) and Router's price for the clip; a whole Quick Ad on these models has not been run. [docs/QUICKSTART.md](docs/QUICKSTART.md) walks through it from a fresh install.
 
 ## A social post
 
@@ -211,7 +221,7 @@ The app converts at 210 credits per US dollar, which is the rate observed on Rou
 
 ## The monthly budget and auto-approve
 
-The budget is a hard stop. Before a paid job runs, the app reserves its quoted cost (or the recipe's ceiling when the model gives no quote) against what is left of this month's budget. A recipe without a quote asks for your explicit confirmation. Free and mock runs always pass.
+The budget is a hard stop. Before a paid job runs, the app reserves its quoted cost (the top, when Router quotes a range, or the recipe's ceiling when the model gives no quote) against what is left of this month's budget. The reservation can be far more than the run costs. A recipe without a quote asks for your explicit confirmation. Free and mock runs always pass.
 
 When approving a proposal would go over what is left, nothing runs and a dialog shows what you have spent this month, what remains, and what this action costs. You can type an amount under "Add to this month" and generate: the extra raises the current period only, and next period starts from your monthly budget again. You can also add to this month in Settings. Neither can go past the operator ceiling; when the ceiling is what stands in the way, the dialog says so. Only a click in the app extends a month: the assistant and the MCP server cannot.
 

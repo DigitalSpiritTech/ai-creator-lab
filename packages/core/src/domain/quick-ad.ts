@@ -12,6 +12,7 @@ import { z } from "zod";
 import type { Capability } from "./capability";
 import { text, wordCount } from "./common";
 import type { ContentPiece } from "./content";
+import { fail } from "./failure";
 import { type Brief, BriefSchema } from "./project";
 import { type BeatInput, BeatInputSchema, WORDS_PER_SECOND, maxWords } from "./script";
 
@@ -22,8 +23,9 @@ export const QUICK_AD = {
   frameCount: 1,
   clipCount: 1,
   /**
-   * The talking clip's length. Four seconds holds a ten-word line, and keeps the whole Quick Ad
-   * under one dollar on Comfy Router even when the frame comes from text (see `tests/quick-ad.test.ts`).
+   * The talking clip's length. Four seconds holds a ten-word line and keeps the clip to 0.56 USD at
+   * Router's live price, so a frame and a clip reserve under one dollar while Router quotes the
+   * clip (see `tests/quick-ad-price.test.ts`).
    */
   durationSeconds: 4,
   aspectRatio: "9:16",
@@ -32,7 +34,11 @@ export const QUICK_AD = {
   setting: "a bright kitchen counter by a window",
   /** The three approvals, in order. */
   approvals: ["frame", "clip", "export"],
-  /** What a whole Quick Ad may reserve on Comfy Router, priced by the catalog's ceilings. */
+  /**
+   * What one frame and one clip should reserve at most on Comfy Router, by what the gate reserves
+   * (the top of a live estimate, else the ceiling), never by ceilings alone. It is a design target,
+   * not a limit: a composed frame with an unquoted clip reserves 1.04, and a Refine adds to it.
+   */
   routerBudgetUsd: 1,
 } as const;
 
@@ -45,12 +51,22 @@ export const QuickBriefSchema = z
   .strict();
 export type QuickBrief = z.infer<typeof QuickBriefSchema>;
 
+/**
+ * What a person is told when one of the two editable texts does not fit: the field and all its
+ * limits (words are checked by the beat's schema, characters here too). Either text, left out,
+ * comes from the first line, so a default can be what does not fit.
+ */
+const FIELD_LIMITS = {
+  spokenLine: `What the creator says (spokenLine) is at most ${maxWords(QUICK_AD.durationSeconds)} words and 300 characters, to fit the ${QUICK_AD.durationSeconds}-second clip. Shorten it, or write one if it was taken from the first line.`,
+  onScreenText: "On-screen text (onScreenText) is at most six words a line, two lines, and 80 characters. Shorten it, or write one if it was taken from the first line.",
+} as const;
+
 /** What starts a Quick Ad. Everything but the two lines has a default the person can change. */
 export const QuickAdInputSchema = z
   .object({
     brief: QuickBriefSchema,
-    spokenLine: text(300).optional().describe("What the creator says on camera; about ten words fit the four-second clip. Defaults to the first line, shortened."),
-    onScreenText: z.string().trim().max(80).optional().describe("The caption burned in (two lines of six words at most). Defaults to the start of the first line; an empty string means no caption."),
+    spokenLine: z.string().trim().min(1).max(300, FIELD_LIMITS.spokenLine).optional().describe("What the creator says on camera; about ten words fit the four-second clip. Defaults to the first line, shortened."),
+    onScreenText: z.string().trim().max(80, FIELD_LIMITS.onScreenText).optional().describe("The caption burned in (two lines of six words at most). Defaults to the start of the first line; an empty string means no caption."),
     setting: text(200).optional().describe("Where the creator stands, for example 'a car interior'."),
     platforms: z.array(text(40)).min(1).max(6).optional(),
     tone: text(200).optional(),
@@ -116,12 +132,13 @@ export interface QuickAdCast {
  * The Quick Ad's one beat: a talking hook of `QUICK_AD.durationSeconds`, the creator holding the
  * product up to the camera. With a linked character and product, the still tool adds the sheet or
  * face, the product photo, and the appearance line; without them, the visual names them in words.
+ * A line or caption that does not fit, given or defaulted, fails as `invalid` with its limit.
  */
 export function quickAdBeat(input: QuickAdInput, cast: QuickAdCast): BeatInput {
   const data = QuickAdInputSchema.parse(input);
   const who = cast.character ? "The creator" : "A friendly creator in their early 30s";
   const what = cast.product ? "the product" : `the product (${data.brief.productSummary.slice(0, 200)})`;
-  return BeatInputSchema.parse({
+  const beat = BeatInputSchema.safeParse({
     type: "talking",
     purpose: "hook",
     spokenLine: data.spokenLine ?? defaultSpokenLine(data.brief.productSummary),
@@ -131,6 +148,10 @@ export function quickAdBeat(input: QuickAdInput, cast: QuickAdCast): BeatInput {
     productVisible: true,
     durationSeconds: QUICK_AD.durationSeconds,
   });
+  if (beat.success) return beat.data;
+  const limits: Partial<Record<string, string>> = FIELD_LIMITS;
+  const problems = new Set(beat.error.issues.map((issue) => limits[String(issue.path[0])] ?? `${issue.path.join(".")}: ${issue.message}`));
+  return fail("invalid", [...problems].join(" "));
 }
 
 /**

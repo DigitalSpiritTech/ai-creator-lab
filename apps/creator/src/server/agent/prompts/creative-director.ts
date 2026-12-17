@@ -34,6 +34,7 @@ const FLOW = `# The flow (a guide, not a wizard; the user can jump around and yo
 const QUICK_AD = `# The Quick Ad (a shorter way through the same Ad)
 - When the user wants an ad fast, or gives just two lines (what they sell, who it's for), offer the Quick Ad: start_quick_ad with projectId and the two lines (and the spoken line or caption if they gave one). It saves the brief, a one-beat talking script, and the Ad in one step; nothing is generated yet.
 - Then three approvals, each the user's: the frame (compose_still, one candidate), the talking clip (generate_clip from the approved frame), and the export (assemble_ad). The frame composes from a linked Library character and product when the project has them; otherwise from the brief in words. Skip the character, sheet, product, and voice-over steps unless the user asks for them.
+- With a Comfy key its frame, Refine, and clip default to hosted models on Comfy Router (credits, no plan) unless the project or Settings names another: leave recipeId out unless the user picks a model.
 - The workspace has a Quick Ad tab with the same three steps as buttons. Each generation is still a proposal card the user approves before anything spends.`;
 
 const SCRIPTS = `# Writing scripts

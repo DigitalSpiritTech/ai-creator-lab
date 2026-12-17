@@ -16,7 +16,7 @@
     {
       "step": "frame",
       "capability": "text_to_image",
-      "recipeId": "router-nano-banana-pro-t2i",
+      "recipeId": "router-gpt-image-2.6-sunburst-t2i",
       "backend": "Comfy Router",
       "note": "Planned: a new Library has no locked face, so the frame comes from the bible's visual core and the product's appearance line."
     },

@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 import { createHash } from "node:crypto";
-import { type AspectRatio, type BackendRouting, type Capability, type Placement, type PromptStyle, type Recipe, bindRecipe, capabilityMedia, imageSlotNames, inferPromptStyle, placeRecipe, placedTitle, placementNote, supportsAspectRatio } from "@creator-lab/core/catalog";
+import { type AspectRatio, type BackendRouting, type Capability, type PromptStyle, type Recipe, bindRecipe, capabilityMedia, imageSlotNames, inferPromptStyle, placeRecipe, placedTitle, placementNote, supportsAspectRatio } from "@creator-lab/core/catalog";
 import { AspectRatioSchema } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import { fail } from "@creator-lab/core/domain/failure";
@@ -23,6 +23,7 @@ import type { RunDeps } from "@/server/generation/run";
 import { chainPromptSummary } from "@creator-lab/recipes/chain";
 import { renderPrompt } from "@creator-lab/recipes/render";
 import { serverPlugins } from "@/plugins/server";
+import type { Store } from "@/server/store";
 import type { ToolContext } from "@/server/tools/registry";
 import { requireGeneration } from "@/server/tools/registry";
 import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput } from "@/server/tools/chain";
@@ -75,44 +76,64 @@ export function ratioMatters(capability: Capability): boolean {
 }
 
 /**
- * Picks the recipe for a step: the requested one, else the workspace default, else the starter
- * primary, then the hosted alternative, then any runnable recipe, then the mock. Only recipes whose
+ * A preferred recipe: an id to use when it can run, or one that must run once the choices before it
+ * are exhausted (`requiredBy` names whose default it is, for the refusal).
+ */
+type RecipeChoice = string | undefined | { id: string; requiredBy: string };
+
+/**
+ * Picks the recipe for a step: the requested one, else the first runnable of the other preferred
+ * ids (see `proposalRecipe` for their order), else the starter primary and its siblings, then open
+ * weights, then the hosted alternative, then any runnable recipe, then the mock. Only recipes whose
  * executor is configured and that take this many references qualify. With `routing`, a recipe also
  * needs a backend that can run it (the default backend or the Comfy Cloud fallback), so a workflow
  * the default backend lacks nodes for is skipped, and a requested one is refused with the reason.
  * With `ratio` (an image or video step's aspect ratio), a recipe that cannot make that shape is
- * skipped too, and a requested one is refused ("<recipe> does not make 16:9 output.").
+ * skipped too, and a requested one is refused ("<recipe> does not make 16:9 output."). A choice with
+ * `requiredBy` ends the search: it runs, or it is refused with the reason and what to do instead.
  */
 export function pickRecipe(
   recipes: Recipe[],
   executors: ExecutorSet,
   capability: Capability,
   references: number,
-  preferred: (string | undefined)[],
+  preferred: [requested: string | undefined, ...others: RecipeChoice[]],
   routing?: BackendRouting,
   ratio?: AspectRatio,
 ): Recipe {
-  const placeable = (recipe: Recipe): Placement => (routing ? placeRecipe(recipe, routing) : { ok: true, backend: null });
-  const canRun = (recipe: Recipe) => (routing ? placeable(recipe).ok : !!executors.forRecipe(recipe));
-  const shaped = (recipe: Recipe) => !ratio || !ratioMatters(capability) || supportsAspectRatio(recipe, ratio);
-  const runnable = (recipe: Recipe | undefined): recipe is Recipe =>
-    !!recipe && recipe.capability === capability && canRun(recipe) && fits(recipe, references) && shaped(recipe);
+  /** Why a recipe cannot make this step here, or undefined when it can. */
+  const problemWith = (recipe: Recipe): string | undefined => {
+    if (recipe.capability !== capability) return `${recipe.title} does ${recipe.capability.replaceAll("_", " ")}, not ${capability.replaceAll("_", " ")}.`;
+    if (routing) {
+      const placement = placeRecipe(recipe, routing);
+      if (!placement.ok) return placement.reason;
+    } else if (!executors.forRecipe(recipe)) return `${recipe.title} needs a Comfy API key in .env.local before it can run.`;
+    if (!fits(recipe, references)) return `${recipe.title} takes ${referenceRange(recipe).join(" to ")} reference images; this step has ${references}.`;
+    if (ratio && ratioMatters(capability) && !supportsAspectRatio(recipe, ratio)) return `${recipe.title} does not make ${ratio} output.`;
+    return undefined;
+  };
+  const runnable = (recipe: Recipe | undefined): recipe is Recipe => !!recipe && problemWith(recipe) === undefined;
   const byId = (id: string | undefined) => (id ? recipes.find((recipe) => recipe.id === id) : undefined);
   const [requested, ...others] = preferred;
   if (requested) {
     const recipe = byId(requested);
     if (!recipe) fail("not_found", `There is no recipe ${requested}.`);
-    if (recipe.capability !== capability) fail("invalid", `${recipe.title} does ${recipe.capability.replaceAll("_", " ")}, not ${capability.replaceAll("_", " ")}.`);
-    if (routing) {
-      const placement = placeable(recipe);
-      if (!placement.ok) fail("invalid", placement.reason);
-    } else if (!executors.forRecipe(recipe)) fail("invalid", `${recipe.title} needs a Comfy API key in .env.local before it can run.`);
-    if (!fits(recipe, references)) fail("invalid", `${recipe.title} takes ${referenceRange(recipe).join(" to ")} reference images; this step has ${references}.`);
-    if (!shaped(recipe)) fail("invalid", `${recipe.title} does not make ${ratio} output.`);
+    const problem = problemWith(recipe);
+    if (problem) fail("invalid", problem);
     return recipe;
   }
+  for (const choice of others) {
+    const required = typeof choice === "object" ? choice : undefined;
+    const id = typeof choice === "object" ? choice.id : choice;
+    const recipe = byId(id);
+    if (runnable(recipe)) return recipe;
+    if (required) {
+      const problem = recipe ? problemWith(recipe) : `There is no recipe ${id}.`;
+      fail("invalid", `${problem} It is the ${required.requiredBy} default for this step, so nothing else was picked for you. Pick another model on this step or in Settings.`);
+    }
+  }
   const starter = DEFAULT_RECIPE_IDS[capability];
-  for (const id of [...others, starter?.primary, ...(starter?.siblings ?? [])]) {
+  for (const id of [starter?.primary, ...(starter?.siblings ?? [])]) {
     const recipe = byId(id);
     if (runnable(recipe)) return recipe;
   }
@@ -212,12 +233,39 @@ export function isFaceLock(spec: Pick<ProposalSpec, "capability" | "target">): b
   return spec.capability === "text_to_image" && spec.target.kind === "character_reference" && spec.target.slot === "face";
 }
 
+/** The default recipe of the mode the target's content piece was made in, with the mode's label, as its plugin declares it. */
+function modeDefault(store: Store, spec: Pick<ProposalSpec, "capability" | "target">): { id: string; label: string } | undefined {
+  const { target, capability } = spec;
+  if (target.kind !== "shot" && target.kind !== "take") return undefined;
+  const content = store.content.get(target.contentId);
+  if (!content) return undefined;
+  const type = serverPlugins.contentTypes().find((entry) => entry.pieceType === content.type);
+  const mode = type?.modes.find((entry) => entry.id === content.mode);
+  const id = mode?.defaultRecipes[capability];
+  return mode && id ? { id, label: mode.label } : undefined;
+}
+
 /**
- * The recipe a proposal runs, first match wins (documented in `@/lib/domain/preferences`): the
- * requested one, else this project's preference for the capability, else the workspace default,
- * else the purpose default (`character_start` for a face lock, when configured and verified), else
- * the capability's starter chain. Only the requested recipe is strict; the rest are skipped when
- * they cannot run here or cannot take this many references.
+ * The mode default when it must run: with a Comfy key set, a step that has one never falls through
+ * to the starter chain (Comfy Cloud, which needs a plan). Undefined without a key, so the mock and
+ * self-hosted setups keep the chain.
+ */
+export function requiredDefault(context: ToolContext, spec: Pick<ProposalSpec, "capability" | "target">): { id: string; requiredBy: string } | undefined {
+  const found = modeDefault(context.store, spec);
+  if (!found) return undefined;
+  const { routing, executors } = requireGeneration(context);
+  const hasKey = routing ? routing().hasComfyKey : !!executors.router;
+  return hasKey ? { id: found.id, requiredBy: found.label } : undefined;
+}
+
+/**
+ * The recipe a proposal runs, first match wins (documented in `@creator-lab/core/domain/preferences`):
+ * the requested one, else this project's preference for the capability, else the workspace default,
+ * else the default of the piece's mode (its plugin declares it), else the purpose default
+ * (`character_start` for a face lock, when configured and verified), else the capability's starter
+ * chain. The requested recipe is strict, and so is the mode's default when a Comfy key is set
+ * (`requiredDefault`); the rest are skipped when they cannot run here, cannot take this many
+ * references, or cannot make the ratio.
  */
 export async function proposalRecipe(
   context: ToolContext,
@@ -235,6 +283,7 @@ export async function proposalRecipe(
       spec.recipeId,
       spec.projectId ? context.store.preferences.get(spec.projectId).recipes[spec.capability] : undefined,
       context.store.workspace.get().defaultRecipes[spec.capability],
+      requiredDefault(context, spec) ?? modeDefault(context.store, spec)?.id,
       isFaceLock(spec) ? purposeRecipe(recipes, "character_start")?.id : undefined,
     ],
     generation.routing?.(),
@@ -304,8 +353,11 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
   const estimated = take
     ? await estimateTake(executor, { requestId: id, projectId: spec.projectId, recipe, take, base: { aspectRatio: spec.aspectRatio, seed: spec.seed, slots } })
     : summarizeEstimate(await executor.estimate({ requestId: id, projectId: spec.projectId, recipe, input: generationInput({ ...spec, prompt, slots }, assets), spec: shot }));
+  // The card's selector does not list an unverified recipe, so a mode default without a logged run says so here.
+  const untried = !recipe.verified && recipe.id === modeDefault(context.store, spec)?.id ? "Not verified on a real account yet." : "";
   // Where it runs comes first, so a fallback to Comfy Cloud is never silent.
-  const estimate = placed.note ? { ...estimated, note: `${placed.note} ${estimated.note}`.trim().slice(0, 600) } : estimated;
+  const lead = [placed.note, untried].filter(Boolean).join(" ");
+  const estimate = lead ? { ...estimated, note: `${lead} ${estimated.note}`.trim().slice(0, 600) } : estimated;
   return GenerationProposalSchema.parse({
     id,
     projectId: spec.projectId,

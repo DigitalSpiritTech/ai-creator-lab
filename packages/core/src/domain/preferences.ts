@@ -7,10 +7,13 @@
  * 1. the explicit per-run choice (a `recipeId` on the tool, the proposal card's selector);
  * 2. this project's preference for the capability;
  * 3. the workspace default for the capability (Settings);
- * 4. the purpose default (`character_start` for a face lock, when configured and verified);
- * 5. the capability's starter default, its siblings, open weights, the hosted alternative, the mock.
- * Steps 2 to 5 are skipped when the recipe cannot run here or cannot take the step's reference
- * count; an explicit choice that cannot is refused instead. See `proposalRecipe` in the server tools.
+ * 4. the default of the mode the content piece was made in (the Quick Ad's hosted models);
+ * 5. the purpose default (`character_start` for a face lock, when configured and verified);
+ * 6. the capability's starter default, its siblings, open weights, the hosted alternative, the mock.
+ * A step is skipped when the recipe cannot run here, cannot take the step's reference count, or
+ * cannot make its ratio, with two exceptions that are refused instead: an explicit choice, and with
+ * a Comfy key set a mode default (4), so a Quick Ad never falls through to Comfy Cloud. See
+ * `proposalRecipe` in the server tools.
  * @packageDocumentation
  */
 import { z } from "zod";
