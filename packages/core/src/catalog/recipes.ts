@@ -161,7 +161,7 @@ export const RouterRecipeSchema = z.object({
    * own `reservedUsd` stays Router's worst case, which the operator ceiling counts. Never in the
    * catalog and never taken from a client: the gate strips any it receives and sets it from the
    * server's own estimate. A build before B34 strips the key (this schema is not strict) and counts
-   * the worst case on both sides, which is never looser.
+   * the worst case on both sides. Reading is safe, but resubmitting across builds conflicts (TASKS B37).
    */
   admission: z.object({ budgetReservedUsd: z.number().nonnegative() }).strict().optional(),
 }).refine((recipe) => recipe.fieldMap.video?.encoding !== "url" || recipe.delivery === "queued", {
