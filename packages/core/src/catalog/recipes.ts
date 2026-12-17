@@ -26,6 +26,10 @@ export const RecipeLimitsSchema = z
     maxReferences: z.number().int().nonnegative().optional(),
     durations: z.array(z.number().positive()).optional(),
     fps: z.number().positive().optional(),
+    /** The voice sample must be longer than this many seconds, not merely as long (see `./voice`). */
+    voiceSampleOverSeconds: z.number().positive().max(30).optional(),
+    /** The model needs the words spoken in the voice sample (the `refText` slot), not only its sound. */
+    voiceSampleNeedsTranscript: z.boolean().optional(),
   })
   .default({});
 

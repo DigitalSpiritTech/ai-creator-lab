@@ -217,14 +217,20 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     verified: "2026-10-28",
     costHint: "About 4 credits per line (about 40 s).",
     ceilingUsd: 0.03,
-    notes: "Zero-shot clone from the character's voice sample. Inline tags such as [laugh] are read as expression.",
+    // resemble-ai/chatterbox tts_turbo.py asserts `len(wav) / sr > 5.0`; FL_ChatterboxTurboTTS
+    // catches that and returns one silent sample as a success, so it must be checked before a run.
+    voiceSampleOverSeconds: 5,
+    notes: "Zero-shot clone from the character's voice sample, which must be longer than 5 seconds. Inline tags such as [laugh] are read as expression.",
   },
   "qwen3-tts-voice-clone": {
     title: "Qwen3-TTS voice clone on Comfy Cloud",
     verified: "2026-10-28",
     costHint: "About 2 credits per line (about 40 s).",
     ceilingUsd: 0.02,
-    notes: "1.7B model; the sample's transcript (a talking clip's line) is passed as refText when known.",
+    // The graph sets x_vector_only false (ICL mode), where the model refuses an empty ref_text:
+    // "ref_text is required when x_vector_only_mode=False (ICL mode)". x_vector_only has no logged run.
+    voiceSampleNeedsTranscript: true,
+    notes: "1.7B model; needs the words spoken in the sample (a talking clip's line), passed as refText from the sample itself. An uploaded recording has no transcript, so it cannot use this recipe.",
   },
   "ltx-2.5-i2v": {
     title: "LTX 2.5 image to video on Comfy Cloud",

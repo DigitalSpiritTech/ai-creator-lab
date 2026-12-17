@@ -124,7 +124,7 @@ function clipLine(store: Store, projectId: string, clipAssetId: string): string 
 export const generateVoiceOver = defineTool({
   name: "generate_voice_over",
   description:
-    "Propose a voice recording for one beat: its line read in the creator's cloned voice (from the character's voice sample, taken from the first approved talking clip when none is set). On a b-roll or text card beat the approved recording is the voice-over the export mixes over the clip. On a talking beat it is the speech a lip-synced clip is made from (generate_clip with mode speech), for one voice across the whole ad. Nothing is generated until the user approves the proposal. Example: beat 2 is b-roll with a line and has no approved voice-over.",
+    "Propose a voice recording for one beat: its line read in the creator's cloned voice (from the character's voice sample, taken from the first approved talking clip when none is set). On a b-roll or text card beat the approved recording is the voice-over the export mixes over the clip. On a talking beat it is the speech a lip-synced clip is made from (generate_clip with mode speech), for one voice across the whole ad. Chatterbox Turbo needs a sample longer than 5.0 s and Qwen3-TTS needs the words spoken in it (a talking clip's sample has them, an uploaded recording has none): without a recipeId one that can use the sample is proposed and the card says why; naming one that cannot, or a sample neither can use (a short upload), is refused with the fix. Nothing is generated until the user approves the proposal. Example: beat 2 is b-roll with a line and has no approved voice-over.",
   input: z
     .object({
       projectId: IdSchema,
@@ -144,7 +144,6 @@ export const generateVoiceOver = defineTool({
     if (!beat.spokenLine.trim()) fail("invalid", `Beat ${beat.index} has no line. Add a line to the script first.`);
     const character = linkedCharacter(store, input.projectId);
     const { sample } = await ensureVoiceSample(context, input.projectId, character);
-    const transcript = sample.audio?.transcript?.trim();
     return buildProposal(context, {
       projectId: input.projectId,
       capability: "text_to_speech",
@@ -154,7 +153,6 @@ export const generateVoiceOver = defineTool({
       count: input.count,
       target: { kind: "shot", contentId: content.id, beatIndex: beat.index, slot: "voice" },
       durationSeconds: beat.durationSeconds,
-      ...(transcript ? { slots: { refText: transcript } } : {}),
     });
   },
 });

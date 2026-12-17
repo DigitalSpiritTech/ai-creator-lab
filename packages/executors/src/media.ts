@@ -275,6 +275,24 @@ export function isEmptyOutput(error: { providerCode?: string }): boolean {
   return error.providerCode === EMPTY_OUTPUT_CODE;
 }
 
+/** Audio too short to be speech: a node that failed without saying so, so never retried. */
+export const NO_SPEECH_CODE = "no_speech";
+export const NO_SPEECH_MESSAGE =
+  "The model returned no speech: its audio is too short to be a word, which is how a voice node fails without reporting an error. The credits for it were spent. It was not retried, since a new seed would fail the same way; try another recipe or voice sample.";
+/** Audio of a speech's length with nothing in it: may be a bad seed, so one retry follows. */
+export const SILENT_OUTPUT_CODE = "silent_output";
+export const SILENT_OUTPUT_MESSAGE = "The model returned no speech, only silence; the credits for it were spent.";
+/** Shorter than any spoken word. */
+const MIN_SPEECH_SECONDS = 0.1;
+
+/**
+ * Whether one automatic run with a new seed may fix a failure: a black or empty picture, or silent
+ * audio. Never audio too short to be speech.
+ */
+export function retriesWithNewSeed(error: { providerCode?: string }): boolean {
+  return isEmptyOutput(error) || error.providerCode === SILENT_OUTPUT_CODE;
+}
+
 /** What a finished output must look like; unset fields are not checked. */
 export interface AudioInfo {
   mime: "audio/flac" | "audio/mpeg" | "audio/wav";
@@ -297,6 +315,22 @@ export async function probeAudio(path: string): Promise<AudioInfo> {
   return { mime, codec: audio.codec_name, durationSeconds };
 }
 
+const DECODE_RATE = 24_000;
+
+/**
+ * An audio file's decoded length in seconds. An MP3's container counts the encoder's padding (a
+ * 4.99 s recording probes as 5.04 s), so a check against a minimum must count decoded samples.
+ */
+export async function decodedAudioSeconds(path: string): Promise<number> {
+  const { stdout } = await execute(ffmpegPath(), ["-nostdin", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", String(DECODE_RATE), "-f", "s16le", "-"], {
+    env: childEnv(),
+    timeout: 120_000,
+    maxBuffer: 32_000_000,
+    encoding: "buffer",
+  });
+  return stdout.length / 2 / DECODE_RATE;
+}
+
 const SILENT_DB = -50;
 
 /** Mean loudness in dBFS, from ffmpeg's volumedetect. */
@@ -315,7 +349,8 @@ export async function assertNotSilent(path: string): Promise<void> {
   const mean = await meanVolumeDb(path).catch(() => {
     throw new ExecutorFailure(jobError("provider", "The output's audio could not be read. Check that ffmpeg is installed.", true));
   });
-  if (mean < SILENT_DB) throw new ExecutorFailure(jobError("provider", EMPTY_OUTPUT_MESSAGE, true, EMPTY_OUTPUT_CODE));
+  // Not retryable as a retrieval (the same file would come back); the run may retry with a new seed.
+  if (mean < SILENT_DB) throw new ExecutorFailure(jobError("provider", SILENT_OUTPUT_MESSAGE, false, SILENT_OUTPUT_CODE));
 }
 
 export interface OutputExpectation {
@@ -356,6 +391,7 @@ export async function commitOutput(temporary: string, absolute: string, relative
       const info = await probeAudio(temporary).catch(() => {
         throw new ExecutorFailure(jobError("provider", "The audio output could not be decoded. Check that ffmpeg and ffprobe are installed.", true));
       });
+      if (info.durationSeconds < MIN_SPEECH_SECONDS) throw new ExecutorFailure(jobError("provider", NO_SPEECH_MESSAGE, false, NO_SPEECH_CODE));
       await assertNotSilent(temporary);
       output = { relativePath: relative, mime: info.mime, width: 0, height: 0, sha256: sha256(bytes), audio: { durationSeconds: info.durationSeconds, codec: info.codec } };
     } else {

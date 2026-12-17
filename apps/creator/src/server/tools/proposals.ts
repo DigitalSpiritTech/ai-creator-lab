@@ -4,13 +4,14 @@
  * @packageDocumentation
  */
 import { createHash } from "node:crypto";
-import { type AspectRatio, type BackendRouting, type Capability, type PromptStyle, type Recipe, bindRecipe, capabilityMedia, imageSlotNames, inferPromptStyle, placeRecipe, placedTitle, placementNote, supportsAspectRatio } from "@creator-lab/core/catalog";
+import { type AspectRatio, type BackendRouting, type Capability, type PromptStyle, type Recipe, type VoiceSample, bindRecipe, capabilityMedia, imageSlotNames, inferPromptStyle, placeRecipe, placedTitle, placementNote, supportsAspectRatio, voiceSampleGap } from "@creator-lab/core/catalog";
 import { AspectRatioSchema } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import { fail } from "@creator-lab/core/domain/failure";
 import {
   type EstimateSummary,
   type GenerationInput,
+  GenerationInputSchema,
   type GenerationProposal,
   GenerationProposalSchema,
   type GenerationTarget,
@@ -28,6 +29,7 @@ import type { ToolContext } from "@/server/tools/registry";
 import { requireGeneration } from "@/server/tools/registry";
 import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput } from "@/server/tools/chain";
 import { linkedReferenceIds, referenceableIn } from "@/server/tools/shared";
+import { sampleRefusal, sampleSkipNote, slotsFor, voiceSampleOf } from "@/server/tools/voice-sample";
 
 export interface ProposalSpec {
   projectId: string;
@@ -91,6 +93,9 @@ type RecipeChoice = string | undefined | { id: string; requiredBy: string };
  * With `ratio` (an image or video step's aspect ratio), a recipe that cannot make that shape is
  * skipped too, and a requested one is refused ("<recipe> does not make 16:9 output."). A choice with
  * `requiredBy` ends the search: it runs, or it is refused with the reason and what to do instead.
+ * With `voice` (a voice-over's sample), a recipe that cannot use that sample (too short, or no
+ * transcript for a model that needs one) is skipped, and a requested one is refused with what to do.
+ * When only the sample rules the real recipes out, the step is refused, never given to the mock.
  */
 export function pickRecipe(
   recipes: Recipe[],
@@ -100,9 +105,10 @@ export function pickRecipe(
   preferred: [requested: string | undefined, ...others: RecipeChoice[]],
   routing?: BackendRouting,
   ratio?: AspectRatio,
+  voice?: VoiceSample,
 ): Recipe {
-  /** Why a recipe cannot make this step here, or undefined when it can. */
-  const problemWith = (recipe: Recipe): string | undefined => {
+  /** Why a recipe cannot make this step here whatever the voice sample. */
+  const blockerFor = (recipe: Recipe): string | undefined => {
     if (recipe.capability !== capability) return `${recipe.title} does ${recipe.capability.replaceAll("_", " ")}, not ${capability.replaceAll("_", " ")}.`;
     if (routing) {
       const placement = placeRecipe(recipe, routing);
@@ -111,6 +117,14 @@ export function pickRecipe(
     if (!fits(recipe, references)) return `${recipe.title} takes ${referenceRange(recipe).join(" to ")} reference images; this step has ${references}.`;
     if (ratio && ratioMatters(capability) && !supportsAspectRatio(recipe, ratio)) return `${recipe.title} does not make ${ratio} output.`;
     return undefined;
+  };
+  const cannotUseSample = (recipe: Recipe) => voiceSampleGap(recipe, voice) !== undefined;
+  /** Why a recipe cannot make this step here, or undefined when it can. */
+  const problemWith = (recipe: Recipe): string | undefined => {
+    const blocker = blockerFor(recipe);
+    if (blocker || !cannotUseSample(recipe)) return blocker;
+    const real = recipes.filter((other) => other.kind !== "mock" && !blockerFor(other));
+    return sampleRefusal(recipe, voice!, real.find((other) => !cannotUseSample(other)), real.filter(cannotUseSample));
   };
   const runnable = (recipe: Recipe | undefined): recipe is Recipe => !!recipe && problemWith(recipe) === undefined;
   const byId = (id: string | undefined) => (id ? recipes.find((recipe) => recipe.id === id) : undefined);
@@ -145,6 +159,9 @@ export function pickRecipe(
   if (openWeights) return openWeights;
   const hosted = byId(starter?.hosted);
   if (runnable(hosted)) return hosted;
+  if (ranked[0] && ranked[0].kind !== "mock") return ranked[0];
+  const ruledOutBySample = recipes.find((recipe) => recipe.kind !== "mock" && !blockerFor(recipe) && cannotUseSample(recipe));
+  if (ruledOutBySample) fail("invalid", problemWith(ruledOutBySample)!);
   if (ranked[0]) return ranked[0];
   const shape = ratio && ratioMatters(capability) ? ` at ${ratio}` : "";
   return fail("invalid", `No configured recipe can do ${capability.replaceAll("_", " ")}${shape} with ${references} reference image${references === 1 ? "" : "s"}.`);
@@ -265,12 +282,13 @@ export function requiredDefault(context: ToolContext, spec: Pick<ProposalSpec, "
  * (`character_start` for a face lock, when configured and verified), else the capability's starter
  * chain. The requested recipe is strict, and so is the mode's default when a Comfy key is set
  * (`requiredDefault`); the rest are skipped when they cannot run here, cannot take this many
- * references, or cannot make the ratio.
+ * references, cannot make the ratio, or cannot use the `voice` sample.
  */
 export async function proposalRecipe(
   context: ToolContext,
   spec: Pick<ProposalSpec, "capability" | "recipeId" | "target" | "aspectRatio"> & { projectId?: string },
   references: number,
+  voice?: VoiceSample,
 ): Promise<Recipe> {
   const generation = requireGeneration(context);
   const recipes = await generation.recipes();
@@ -288,6 +306,7 @@ export async function proposalRecipe(
     ],
     generation.routing?.(),
     spec.aspectRatio,
+    voice,
   );
 }
 
@@ -338,7 +357,10 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
     if (!piece.slots[spec.target.slot]) fail("invalid", `This ${piece.type} has no ${spec.target.slot} slot. Its slots: ${Object.keys(piece.slots).join(", ")}.`);
   }
   const assets = referenceAssets(context, spec.projectId, spec.references, spec.capability);
-  const picked = await proposalRecipe(context, spec, imageAssets(assets, spec.capability).length);
+  const voice = await voiceSampleOf(context, assets, spec.capability, spec.slots);
+  const images = imageAssets(assets, spec.capability).length;
+  const picked = await proposalRecipe(context, spec, images, voice);
+  const skipped = voice && !spec.recipeId ? sampleSkipNote(await proposalRecipe(context, spec, images), picked, voice) : "";
   const placed = placeForProposal(context, picked);
   const recipe = placed.recipe;
   const shot = shotOf(spec);
@@ -349,14 +371,14 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
   const { prompt, style } = take ? { prompt: chainPromptSummary(take.plan, take.prompts), style: inferPromptStyle(recipe) } : renderFor(recipe, shot);
   const id = context.newId();
   const executor = generation.executors.forRecipe(recipe) ?? fail("invalid", `${placed.title} cannot run with the keys and backends configured now.`);
-  const slots = recipe.kind === "workflow" ? Object.fromEntries(Object.entries(spec.slots ?? {}).filter(([name]) => name in recipe.sidecar.slots)) : {};
+  const slots = slotsFor(recipe, spec.slots, voice);
   const estimated = take
     ? await estimateTake(executor, { requestId: id, projectId: spec.projectId, recipe, take, base: { aspectRatio: spec.aspectRatio, seed: spec.seed, slots } })
     : summarizeEstimate(await executor.estimate({ requestId: id, projectId: spec.projectId, recipe, input: generationInput({ ...spec, prompt, slots }, assets), spec: shot }));
   // The card's selector does not list an unverified recipe, so a mode default without a logged run says so here.
   const untried = !recipe.verified && recipe.id === modeDefault(context.store, spec)?.id ? "Not verified on a real account yet." : "";
   // Where it runs comes first, so a fallback to Comfy Cloud is never silent.
-  const lead = [placed.note, untried].filter(Boolean).join(" ");
+  const lead = [skipped, placed.note, untried].filter(Boolean).join(" ");
   const estimate = lead ? { ...estimated, note: `${lead} ${estimated.note}`.trim().slice(0, 600) } : estimated;
   return GenerationProposalSchema.parse({
     id,
@@ -451,9 +473,32 @@ export async function proposalRequest(
   if (listed.capability !== proposal.capability) fail("invalid", "The proposal's recipe does not match its capability.");
   const recipe = boundForSubmit(generation.routing?.(), listed, proposal.backendId);
   const assets = referenceAssets(context, proposal.projectId, proposal.references, proposal.capability);
+  const voice = await voiceSampleOf(context, assets, proposal.capability, proposal.slots);
+  if (voiceSampleGap(recipe, voice)) {
+    // A card saved before the sample was checked: naming its recipe refuses it as a fresh pick would be.
+    await proposalRecipe(context, { ...proposal, recipeId: recipe.id }, imageAssets(assets, proposal.capability).length, voice);
+  }
   const inputs = assets.map((asset, index) => ({ role: proposal.references[index].role, assetId: asset.id, sha256: asset.sha256 }));
   // The server renders the prompt from the spec for the recipe that runs; only a prompt the person
   // edited on the card (bounded by EditedPromptSchema at the gate) replaces it.
   const prompt = proposal.spec && !proposal.promptEdited ? renderFor(recipe, proposal.spec).prompt : proposal.prompt;
-  return { recipe, input: generationInput({ ...proposal, prompt }, assets), inputs, ...(proposal.spec ? { spec: proposal.spec } : {}) };
+  const spec = proposal.spec ? { spec: proposal.spec } : {};
+  if (!voice) return { recipe, input: generationInput({ ...proposal, prompt }, assets), inputs, ...spec };
+  // Derived here as well, so a card saved without the slot (or with another recipe's) still works.
+  const input = generationInput({ ...proposal, prompt, slots: slotsFor(recipe, proposal.slots, voice) }, assets);
+  return { ...(admittedRun(context, proposal, recipe, input) ?? { recipe, input }), inputs, ...spec };
+}
+
+/**
+ * The recipe and input a voice-over card was admitted with, when all of its candidates already were
+ * and differ from today's only by what is derived (the transcript) or declared (the recipe's
+ * limits): resubmitting the card then returns those jobs, as always, instead of a conflict.
+ */
+function admittedRun(context: ToolContext, proposal: GenerationProposal, recipe: Recipe, input: GenerationInput): { recipe: Recipe; input: GenerationInput } | undefined {
+  const jobs = Array.from({ length: proposal.count }, (_, index) => context.store.jobs.getByRequest(candidateRequestId(proposal.id, index)));
+  const first = jobs[0];
+  if (!first || !jobs.every(Boolean) || first.recipeId !== recipe.id) return undefined;
+  const withoutTranscript = (value: GenerationInput) =>
+    JSON.stringify(GenerationInputSchema.parse({ ...value, slots: Object.fromEntries(Object.entries(value.slots ?? {}).filter(([name]) => name !== "refText")) }));
+  return withoutTranscript(first.request.input) === withoutTranscript(input) ? { recipe: first.request.recipe, input: first.request.input } : undefined;
 }
