@@ -10,10 +10,12 @@ import {
   type BudgetCrossing,
   type SpendPolicy,
   budgetCrossing,
+  ceilingCrossing,
   budgetPeriod,
   composeSpendPolicy,
   creditsToUsd,
   describeCrossing,
+  describeWorstCaseCrossing,
   usdToCredits,
 } from "@creator-lab/core/domain/spend";
 import { jobError } from "./jobs";
@@ -41,25 +43,68 @@ export interface AllowanceState {
 }
 
 export type AllowanceDecision =
-  | { kind: "allowed"; reserveUsd: number; remainingUsd: number }
-  | { kind: "confirm"; reserveUsd: number; remainingUsd: number; reason: string }
+  /**
+   * `reserveUsd` is what the job reserves and the operator ceiling holds: the most the run can cost.
+   * `budgetReserveUsd` (B34) is set when the monthly budget counts less: a measured recipe's expected
+   * reservation for a Router range at its size tier.
+   */
+  | { kind: "allowed"; reserveUsd: number; remainingUsd: number; budgetReserveUsd?: number }
+  | { kind: "confirm"; reserveUsd: number; remainingUsd: number; reason: string; budgetReserveUsd?: number }
   /** `budget` is set when the run would cross this period's remaining budget: the extend modal's numbers. */
   | { kind: "blocked"; error: JobError; budget?: BudgetCrossing };
 
 export const PAID_GENERATION_OFF = "Paid generation is off. Set GENERATION_ALLOWANCE_USD in .env.local to allow it.";
 
-/** What an estimate reserves: zero when free, the quote, else the ceiling; undefined when there is neither. */
+/**
+ * What an estimate reserves: zero when free, the quote (for a range, its top), else the ceiling;
+ * undefined when there is neither. This is the most the run can cost: the job reserves it and the
+ * operator ceiling holds it, as before B34.
+ */
 export function reservationUsd(estimate: EstimateOutcome, recipe: Pick<Recipe, "ceilingUsd">): number | undefined {
   if (estimate.kind === "free" || estimate.kind === "rejected") return 0;
   const reserve = estimate.kind === "quoted" ? estimate.usd : (estimate.ceilingUsd ?? recipe.ceilingUsd);
   return reserve === null || reserve === undefined ? undefined : reserve;
 }
 
+/** B34: what the monthly budget counts for an estimate: its expected reservation when lower, else `reservationUsd`. */
+export function budgetReservationUsd(estimate: EstimateOutcome, recipe: Pick<Recipe, "ceilingUsd">): number | undefined {
+  const reserve = reservationUsd(estimate, recipe);
+  if (reserve === undefined) return undefined;
+  return estimate.kind === "quoted" && estimate.expectedUsd !== undefined ? Math.min(reserve, estimate.expectedUsd) : reserve;
+}
+
+/** Whether the operator ceiling's calendar month can hold this estimate's worst case. */
+export function ceilingAdmits(policy: SpendPolicy, estimate: EstimateOutcome, recipe: Pick<Recipe, "ceilingUsd"> = {}): boolean {
+  if (estimate.kind === "free") return true;
+  const worst = reservationUsd(estimate, recipe);
+  return worst !== undefined && policy.ceilingUsd > 0 && ceilingCrossing(policy, worst) === null;
+}
+
+/**
+ * The crossing for `count` new runs of one estimate and the sentence for it, or null when they fit.
+ * Without an expected reservation this is exactly `budgetCrossing` on the reservations, as before.
+ * With one (B34), their worst cases must fit what the operator ceiling's month still allows (no
+ * extension raises it, and the message says the worst case is the reason), and their expected
+ * reservations must fit this period's budget.
+ */
+export function spendCrossing(policy: SpendPolicy, estimate: EstimateOutcome, recipe: Pick<Recipe, "ceilingUsd">, count = 1): { crossing: BudgetCrossing; message: string } | null {
+  const worst = reservationUsd(estimate, recipe);
+  const expected = budgetReservationUsd(estimate, recipe);
+  if (worst === undefined || expected === undefined) return null;
+  if (expected < worst) {
+    const ceiling = ceilingCrossing(policy, worst * count);
+    if (ceiling) return { crossing: ceiling, message: describeWorstCaseCrossing(ceiling, expected * count) };
+  }
+  const crossing = budgetCrossing(policy, expected * count);
+  return crossing ? { crossing, message: describeCrossing(crossing) } : null;
+}
+
 /**
  * Decides whether a priced (or unpriced) request may run under the spend policy.
  * Free runs always pass; a quote reserves its amount; an unquoted run reserves the recipe ceiling and
  * needs the user's explicit confirmation; a zero operator ceiling blocks every paid run; anything
- * over the remaining budget is blocked with the crossing the extend modal shows.
+ * over the remaining budget is blocked with the crossing the extend modal shows. A measured recipe's
+ * expected reservation (B34) counts against the budget, and its worst case against the ceiling.
  */
 export function checkSpend(policy: SpendPolicy, estimate: EstimateOutcome, recipe: Pick<Recipe, "ceilingUsd" | "title">): AllowanceDecision {
   if (estimate.kind === "free") return { kind: "allowed", reserveUsd: 0, remainingUsd: policy.remainingUsd };
@@ -69,13 +114,15 @@ export function checkSpend(policy: SpendPolicy, estimate: EstimateOutcome, recip
   if (reserveUsd === undefined) {
     return { kind: "blocked", error: jobError("budget", `${recipe.title} has no price or ceiling, so it cannot be reserved against the budget.`) };
   }
-  const crossing = budgetCrossing(policy, reserveUsd);
-  if (crossing) return { kind: "blocked", error: jobError("budget", describeCrossing(crossing)), budget: crossing };
-  const remainingUsd = Math.round((policy.remainingUsd - reserveUsd) * 1e6) / 1e6;
+  const refused = spendCrossing(policy, estimate, recipe);
+  if (refused) return { kind: "blocked", error: jobError("budget", refused.message), budget: refused.crossing };
+  const expected = budgetReservationUsd(estimate, recipe)!;
+  const budget = expected < reserveUsd ? { budgetReserveUsd: expected } : {};
+  const remainingUsd = Math.round((policy.remainingUsd - expected) * 1e6) / 1e6;
   if (estimate.kind === "unquoted") {
-    return { kind: "confirm", reserveUsd, remainingUsd, reason: `${estimate.note} Up to $${reserveUsd.toFixed(2)} will be reserved.` };
+    return { kind: "confirm", reserveUsd, remainingUsd, reason: `${estimate.note} Up to $${reserveUsd.toFixed(2)} will be reserved.`, ...budget };
   }
-  return { kind: "allowed", reserveUsd, remainingUsd };
+  return { kind: "allowed", reserveUsd, remainingUsd, ...budget };
 }
 
 /**
@@ -148,7 +195,12 @@ export async function quoteRouter(apiKey: string, model: string, body: Record<st
   const quote = QuoteSchema.safeParse(await response.json().catch(() => undefined));
   if (!quote.success) return unquoted("Router's price could not be read.");
   if (quote.data.source === "unknown") return unquoted("Router cannot price this request before it runs.");
-  const usd = Number(quote.data.source === "exact" ? quote.data.amount : quote.data.max_amount);
-  const note = quote.data.source === "exact" ? "Live Router quote." : `Router estimates $${quote.data.min_amount} to $${quote.data.max_amount}; the upper bound is reserved.`;
-  return { kind: "quoted", usd, credits: usdToCredits(usd), source: "live", note };
+  if (quote.data.source === "exact") {
+    const usd = Number(quote.data.amount);
+    return { kind: "quoted", usd, credits: usdToCredits(usd), source: "live", note: "Live Router quote." };
+  }
+  const minUsd = Number(quote.data.min_amount);
+  const maxUsd = Number(quote.data.max_amount);
+  const note = `Router estimates $${quote.data.min_amount} to $${quote.data.max_amount}; the upper bound is reserved.`;
+  return { kind: "quoted", usd: maxUsd, credits: usdToCredits(maxUsd), source: "live", note, range: { minUsd, maxUsd } };
 }

@@ -237,6 +237,67 @@ export function budgetCrossing(policy: SpendPolicy, costUsd: number): BudgetCros
   });
 }
 
+/** What the operator ceiling's calendar month still allows: the ceiling less its spent and reserved (worst cases). */
+export function ceilingLeftUsd(policy: SpendPolicy): number {
+  return roundUsd(Math.max(0, policy.ceilingUsd - policy.ceilingSpentUsd - policy.ceilingReservedUsd));
+}
+
+/**
+ * B34: the crossing when the operator ceiling cannot hold an action's worst case (`worstUsd`, all of
+ * a proposal's new candidates), or null when it can. It has the shape every build reads: the cost is
+ * the worst case and it is not extendable, since no budget extension raises the ceiling. The reason
+ * in words is `describeWorstCaseCrossing`.
+ */
+export function ceilingCrossing(policy: SpendPolicy, worstUsd: number): BudgetCrossing | null {
+  const left = ceilingLeftUsd(policy);
+  if (worstUsd <= left + EPSILON_USD) return null;
+  return BudgetCrossingSchema.parse({
+    periodKey: policy.period.key,
+    periodEndsAt: policy.period.endsAt,
+    spentUsd: policy.spentUsd,
+    reservedUsd: policy.reservedUsd,
+    remainingUsd: Math.min(policy.remainingUsd, left),
+    costUsd: roundUsd(worstUsd),
+    limitUsd: policy.limitUsd,
+    extensionUsd: policy.extensionUsd,
+    effectiveLimitUsd: policy.effectiveLimitUsd,
+    ceilingUsd: policy.ceilingUsd,
+    neededUsd: roundUsd(worstUsd - left),
+    maxExtensionUsd: policy.maxExtensionUsd,
+    extendable: false,
+  });
+}
+
+/**
+ * B34: an estimate's note when a measured recipe's expected reservation applies. The estimate's
+ * `usd` stays Router's worst case (what every build, script, and the operator ceiling read as the
+ * most a run can cost); the lower figure the monthly budget counts travels in this sentence, which
+ * older builds simply show. `readEstimateNote` reads it back for the card and the assistant. Display
+ * only: the gate re-estimates on the server and never reads a note.
+ */
+export function expectedReservationNote(input: { minUsd: number; worstUsd: number; expectedUsd: number; typicalUsd: number }): string {
+  return `Router estimates $${input.minUsd} to $${input.worstUsd}. Expected reservation $${input.expectedUsd.toFixed(2)} against your budget (usually about $${input.typicalUsd.toFixed(2)}); the operator ceiling holds Router's worst case, $${input.worstUsd}, until the real cost is reported.`;
+}
+
+export type EstimateNoteReading = { kind: "expected"; expectedUsd: number; typicalUsd: number; worstUsd: number } | { kind: "range"; minUsd: number; topUsd: number } | null;
+
+/** What an estimate's note says beyond its `usd`: an expected reservation (B34), a Router range's top, or nothing. */
+export function readEstimateNote(note: string): EstimateNoteReading {
+  const expected = /Expected reservation \$(\d+(?:\.\d+)?) against your budget \(usually about \$(\d+(?:\.\d+)?)\); the operator ceiling holds Router's worst case, \$(\d+(?:\.\d+)?),/.exec(note);
+  if (expected) return { kind: "expected", expectedUsd: Number(expected[1]), typicalUsd: Number(expected[2]), worstUsd: Number(expected[3]) };
+  // Anywhere in the note: a proposal puts its placement and verification note in front (`withLead`).
+  const range = /Router estimates \$(\d+(?:\.\d+)?) to \$(\d+(?:\.\d+)?)/.exec(note);
+  if (range) return { kind: "range", minUsd: Number(range[1]), topUsd: Number(range[2]) };
+  return null;
+}
+
+/** B34: the gate's message when the operator ceiling refuses Router's worst case for a run expected to cost less. */
+export function describeWorstCaseCrossing(crossing: BudgetCrossing, expectedUsd: number): string {
+  const usd = (value: number) => `$${value.toFixed(2)}`;
+  const left = Math.max(0, crossing.costUsd - crossing.neededUsd);
+  return `Router's worst case for this run is ${usd(crossing.costUsd)} (it is expected to cost at most ${usd(expectedUsd)}), more than the ${usd(left)} left under the operator ceiling of ${usd(crossing.ceilingUsd)} a month. The ceiling holds every run at its worst case until its cost is reported, so it cannot start now.`;
+}
+
 /** The person-facing sentence for a crossing (the gate's blocked message). */
 export function describeCrossing(crossing: BudgetCrossing): string {
   const usd = (value: number) => `$${value.toFixed(2)}`;

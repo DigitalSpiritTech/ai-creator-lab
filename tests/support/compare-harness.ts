@@ -99,7 +99,9 @@ async function quote(model: string, body: Record<string, unknown>): Promise<Esti
   const pro3 = edit ? 1.232916 : 1.229355;
   const pro = limit ? (edit ? 1.0 : 0.99) : edit ? 3.637926 : 3.633937;
   const max = model === "vertexai/gemini-nano-banana-pro-3" ? pro3 : model === "vertexai/gemini-3-pro-image" ? pro : 0.2;
-  return { kind: "quoted", usd: max, credits: Math.round(max * 210 * 100) / 100, source: "live", note: `Router estimates a range up to $${max}; the upper bound is reserved.` };
+  // A range, as quoteRouter reads Router's answer: the B34 expected reservation applies to it, and
+  // the spike's caps must still count the top.
+  return { kind: "quoted", usd: max, credits: Math.round(max * 210 * 100) / 100, source: "live", note: `Router estimates $0.0003 to $${max}; the upper bound is reserved.`, range: { minUsd: 0.0003, maxUsd: max } };
 }
 
 /** Router: images inline in each family's native shape, speech as audio bytes. */

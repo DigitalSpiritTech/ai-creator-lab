@@ -3,6 +3,7 @@
  * user's terms, from its input and output. Falls back to the tool name when a shape is unknown.
  * @packageDocumentation
  */
+import { readEstimateNote } from "@creator-lab/core/domain/spend";
 
 type Dict = Record<string, unknown>;
 
@@ -33,8 +34,15 @@ function proposal(output: Dict): string {
   const credits = num(estimate.credits);
   const usd = num(estimate.usd);
   const count = num(output.count);
-  const about = estimate.source === "hint" || estimate.kind === "unquoted" ? "up to" : "about";
-  const cost = estimate.kind === "free" ? "free" : credits !== undefined ? `${about} ${Math.round(credits * (count ?? 1))} credits` : usd !== undefined ? `up to $${(usd * (count ?? 1)).toFixed(2)}` : undefined;
+  // B34: a range's top and an expected maximum are reservations, so "up to"; only an exact quote is "about".
+  const reading = typeof estimate.note === "string" ? readEstimateNote(estimate.note) : null;
+  const about = estimate.source === "hint" || estimate.kind === "unquoted" || reading ? "up to" : "about";
+  const times = count ?? 1;
+  let cost: string | undefined;
+  if (estimate.kind === "free") cost = "free";
+  else if (reading?.kind === "expected") cost = `up to $${(reading.expectedUsd * times).toFixed(2)} reserved (worst case $${((usd ?? reading.worstUsd) * times).toFixed(2)})`;
+  else if (credits !== undefined) cost = `${about} ${Math.round(credits * times)} credits`;
+  else if (usd !== undefined) cost = `up to $${(usd * times).toFixed(2)}`;
   return join([str(output.recipeTitle), count ? `${count} candidate${count === 1 ? "" : "s"}` : undefined, cost]);
 }
 

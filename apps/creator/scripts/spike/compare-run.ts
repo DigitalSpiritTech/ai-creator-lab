@@ -690,8 +690,9 @@ async function runImage(run: Run, call: PlannedCall, store: Store, proposal: Gen
     // (its earlier image runs count against the flat cap it is given). The comparison-wide checks
     // (the session cap and the month) ran before this call. The cap closes once this proposal's
     // one job exists, so the automatic black-output retry and a resumed run find no budget.
+    // Held at worst cases (the ceiling side, B34), and this call's ceiling is its estimate's worst case.
     const held = currentSpendPolicy({ store, allowanceUsd: () => Number.MAX_SAFE_INTEGER });
-    const capUsd = held.spentUsd + held.reservedUsd + call.ceilingCredits / CREDITS_PER_USD;
+    const capUsd = held.ceilingSpentUsd + held.ceilingReservedUsd + call.ceilingCredits / CREDITS_PER_USD;
     const allowanceUsd = () => (store.jobs.getByRequest(requestId) ? 0 : capUsd);
     const { results } = await tool<{ results: { outcome: string; message: string | null; assetIds: string[]; job: Job | null }[] }>(context(allowanceUsd), "submit_proposal", { proposal, wait: true, confirmUnquoted: true });
     const result = results[0];

@@ -1,0 +1,371 @@
+{
+  "crossing": [
+    "ceilingUsd",
+    "costUsd",
+    "effectiveLimitUsd",
+    "extendable",
+    "extensionUsd",
+    "limitUsd",
+    "maxExtensionUsd",
+    "neededUsd",
+    "periodEndsAt",
+    "periodKey",
+    "remainingUsd",
+    "reservedUsd",
+    "spentUsd"
+  ],
+  "job": [
+    "capability",
+    "completedAt",
+    "createdAt",
+    "creditsUsed",
+    "error",
+    "executor",
+    "failedAt",
+    "id",
+    "notice",
+    "outputs",
+    "ownerId",
+    "progress",
+    "projectId",
+    "providerRef",
+    "recipeId",
+    "request",
+    "requestId",
+    "reservedUsd",
+    "retrieved",
+    "revision",
+    "status",
+    "updatedAt"
+  ],
+  "job.error": [
+    "code",
+    "message",
+    "providerCode",
+    "retryable"
+  ],
+  "job.request": [
+    "input",
+    "inputs",
+    "recipe",
+    "spec",
+    "target"
+  ],
+  "job.request.input": [
+    "aspectRatio",
+    "audio",
+    "durationSeconds",
+    "height",
+    "images",
+    "length",
+    "prompt",
+    "seed",
+    "sizeTier",
+    "slots",
+    "video",
+    "width"
+  ],
+  "job.request.inputs[]": [
+    "assetId",
+    "role",
+    "sha256"
+  ],
+  "job.request.recipe.fieldMap": [
+    "aspectRatio",
+    "duration",
+    "images",
+    "output",
+    "prompt",
+    "seed",
+    "sizeTier",
+    "template",
+    "video"
+  ],
+  "job.request.recipe.fieldMap.aspectRatio": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.aspectRatio[]": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.duration": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.duration[]": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.images": [
+    "encoding",
+    "item",
+    "max",
+    "min",
+    "mode",
+    "path",
+    "paths",
+    "roles"
+  ],
+  "job.request.recipe.fieldMap.prompt": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.prompt[]": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.seed": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.seed[]": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.sizeTier": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.sizeTier[]": [
+    "path",
+    "values"
+  ],
+  "job.request.recipe.fieldMap.video": [
+    "encoding",
+    "path"
+  ],
+  "job.request.recipe.length": [
+    "longer",
+    "native",
+    "nativeMaxSeconds"
+  ],
+  "job.request.spec": [
+    "backdrop",
+    "beat",
+    "body",
+    "build",
+    "character",
+    "durationSeconds",
+    "face",
+    "format",
+    "garment",
+    "instruction",
+    "kind",
+    "language",
+    "line",
+    "lines",
+    "mode",
+    "photographed",
+    "product",
+    "prompt",
+    "recompose",
+    "set",
+    "setting",
+    "subject",
+    "visual",
+    "visualCore",
+    "vocabulary",
+    "wardrobe"
+  ],
+  "job.request.spec.beat": [
+    "durationSeconds",
+    "index",
+    "notes",
+    "onScreenText",
+    "productVisible",
+    "purpose",
+    "section",
+    "setting",
+    "spokenLine",
+    "type",
+    "visual"
+  ],
+  "job.request.spec.character": [
+    "body",
+    "face",
+    "image",
+    "mode",
+    "name",
+    "photographed",
+    "visualCore",
+    "voice",
+    "wardrobe"
+  ],
+  "job.request.spec.lines[]": [
+    "beatIndex",
+    "text"
+  ],
+  "job.request.spec.product": [
+    "appearance",
+    "image",
+    "name"
+  ],
+  "job.request.spec.set": [
+    "image",
+    "name",
+    "photo"
+  ],
+  "job.request.target": [
+    "beatIndex",
+    "characterId",
+    "contentId",
+    "kind",
+    "productId",
+    "slot"
+  ],
+  "job.retrieved[]": [
+    "audio",
+    "height",
+    "mime",
+    "relativePath",
+    "sha256",
+    "transcription",
+    "video",
+    "width"
+  ],
+  "job.retrieved[].audio": [
+    "codec",
+    "durationSeconds"
+  ],
+  "job.retrieved[].transcription": [
+    "durationSeconds",
+    "language",
+    "wordCount"
+  ],
+  "job.retrieved[].video": [
+    "durationSeconds",
+    "fps",
+    "frames",
+    "hasAudio"
+  ],
+  "message": [
+    "content",
+    "createdAt",
+    "id",
+    "projectId",
+    "role",
+    "usage"
+  ],
+  "message.content[]": [
+    "content",
+    "id",
+    "input",
+    "is_error",
+    "name",
+    "text",
+    "tool_use_id",
+    "type"
+  ],
+  "message.usage": [
+    "cacheCreationInputTokens",
+    "cacheReadInputTokens",
+    "inputTokens",
+    "outputTokens"
+  ],
+  "proposal": [
+    "aspectRatio",
+    "backendId",
+    "capability",
+    "count",
+    "durationSeconds",
+    "estimate",
+    "id",
+    "projectId",
+    "prompt",
+    "promptEdited",
+    "promptStyle",
+    "recipeId",
+    "recipeTitle",
+    "references",
+    "seed",
+    "slots",
+    "spec",
+    "target"
+  ],
+  "proposal.estimate": [
+    "credits",
+    "kind",
+    "note",
+    "source",
+    "usd"
+  ],
+  "proposal.references[]": [
+    "assetId",
+    "role"
+  ],
+  "proposal.spec": [
+    "backdrop",
+    "beat",
+    "body",
+    "build",
+    "character",
+    "durationSeconds",
+    "face",
+    "format",
+    "garment",
+    "instruction",
+    "kind",
+    "language",
+    "line",
+    "lines",
+    "mode",
+    "photographed",
+    "product",
+    "prompt",
+    "recompose",
+    "set",
+    "setting",
+    "subject",
+    "visual",
+    "visualCore",
+    "vocabulary",
+    "wardrobe"
+  ],
+  "proposal.spec.beat": [
+    "durationSeconds",
+    "index",
+    "notes",
+    "onScreenText",
+    "productVisible",
+    "purpose",
+    "section",
+    "setting",
+    "spokenLine",
+    "type",
+    "visual"
+  ],
+  "proposal.spec.character": [
+    "body",
+    "face",
+    "image",
+    "mode",
+    "name",
+    "photographed",
+    "visualCore",
+    "voice",
+    "wardrobe"
+  ],
+  "proposal.spec.lines[]": [
+    "beatIndex",
+    "text"
+  ],
+  "proposal.spec.product": [
+    "appearance",
+    "image",
+    "name"
+  ],
+  "proposal.spec.set": [
+    "image",
+    "name",
+    "photo"
+  ],
+  "proposal.target": [
+    "beatIndex",
+    "characterId",
+    "contentId",
+    "kind",
+    "productId",
+    "slot"
+  ]
+}

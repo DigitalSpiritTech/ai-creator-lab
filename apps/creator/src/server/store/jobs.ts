@@ -6,11 +6,18 @@
 import type { DatabaseSync } from "node:sqlite";
 import { type Asset, AssetSchema } from "@creator-lab/core/domain/asset";
 import { fail } from "@creator-lab/core/domain/failure";
+import { withoutAdmission } from "@creator-lab/core/catalog";
 import { type Job, JobSchema, sameRequest } from "@creator-lab/core/domain/job";
 import { decode, decodeAll, encode, transaction } from "@/server/store/connection";
 
+/**
+ * Whether two admissions are the same generation. The gate's admission record (B34) is left out: two
+ * racing submits of one request id can price differently (a range, then no live price), and the
+ * second must get the saved job, as before B34, not a conflict.
+ */
 function sameJobRequest(a: Job, b: Job): boolean {
-  return a.projectId === b.projectId && sameRequest(a.request, b.request);
+  const plain = (job: Job) => ({ ...job.request, recipe: withoutAdmission(job.request.recipe) });
+  return a.projectId === b.projectId && sameRequest(plain(a), plain(b));
 }
 
 export function jobRepository(database: DatabaseSync) {

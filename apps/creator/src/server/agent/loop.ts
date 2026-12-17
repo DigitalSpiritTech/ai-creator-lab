@@ -16,6 +16,7 @@ import {
 } from "@creator-lab/core/domain/conversation";
 import { ServiceError } from "@creator-lab/core/domain/failure";
 import { type GenerationProposal, GenerationProposalSchema } from "@creator-lab/core/domain/job";
+import { readEstimateNote } from "@creator-lab/core/domain/spend";
 import { type LlmModel, type StreamParams, type Usage, addUsage, anthropicModel, emptyUsage } from "@/server/agent/model";
 import { STATE_CLOSE, STATE_OPEN, stagePrompt, systemPrompt } from "@/server/agent/prompts/creative-director";
 import { loadSnapshot, renderSnapshot } from "@/server/agent/state";
@@ -101,13 +102,20 @@ export function describeModelError(error: unknown): string {
   return "The assistant stopped unexpectedly. Try again.";
 }
 
-function estimateText(proposal: GenerationProposal): string {
+export function estimateText(proposal: GenerationProposal): string {
   const { estimate } = proposal;
   switch (estimate.kind) {
     case "free":
       return "free";
-    case "quoted":
+    case "quoted": {
+      // B34: a range's top and an expected maximum are reservations, never "about" the price.
+      const reading = readEstimateNote(estimate.note);
+      if (reading?.kind === "expected") {
+        return `up to $${reading.expectedUsd.toFixed(2)} per candidate reserved against the budget (usually about $${reading.typicalUsd.toFixed(2)}; Router's worst case $${estimate.usd?.toFixed(2)} is held against the operator ceiling until the cost is reported)`;
+      }
+      if (reading?.kind === "range") return `up to $${estimate.usd?.toFixed(3)} per candidate (the top of Router's range; usually less)`;
       return `about $${estimate.usd?.toFixed(3)} per candidate${estimate.credits !== null ? ` (${estimate.credits} credits)` : ""}`;
+    }
     case "unquoted":
       return `up to $${estimate.usd?.toFixed(3)} per candidate (no live price; the user confirms a reservation)`;
     case "rejected":

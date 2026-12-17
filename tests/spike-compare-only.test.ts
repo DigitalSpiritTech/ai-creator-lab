@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import sharp from "sharp";
 import { type CallRecord, type Ledger, LedgerSchema, SCRIPT_TEXT, admittedCredits } from "../apps/creator/scripts/spike/compare-plan";
+import { readEstimateNote } from "@creator-lab/core/domain/spend";
 import { openStore } from "@/server/store";
 
 const KEY = "comfyui-PLACEHOLDER-KEY-for-the-harness-0000";
@@ -158,6 +159,18 @@ test("the four Nano Banana calls run one at a time in order, each within 570, wi
     assert.match(rows, /this invocation\) \| router \+ cloud \| image-/);
   }
   assert.deepEqual(totals, [259, 259, 208, 210], "Pro 3 at its live range, Pro re-priced on the 8192-token body");
+  // B34: the expected reservation applied to these proposals (it is in their notes), yet the 570 cap
+  // and the per-image caps counted Router's worst case, the estimate's usd.
+  const priced = JSON.parse(readFileSync(join(seeded.runDir, "proposals.json"), "utf8")) as Record<string, { estimate: { usd: number; note: string } }>;
+  for (const [key, top, expected] of [
+    ["router-nano-banana-pro-3-t2i", 1.229355, 0.06],
+    ["router-nano-banana-pro-3-edit", 1.232916, 0.1],
+    ["router-nano-banana-pro-t2i@maxOutputTokens=8192", 0.99, 0.26],
+    ["router-nano-banana-pro-edit@maxOutputTokens=8192", 1.0, 0.28],
+  ] as const) {
+    const reading = readEstimateNote(priced[key].estimate.note);
+    assert.deepEqual([priced[key].estimate.usd, reading?.kind === "expected" ? reading.expectedUsd : null], [top, expected], key);
+  }
 
   const ledger = ledgerOf(seeded.runDir);
   assert.equal(Object.values(ledger.calls).filter((record) => record.status === "done").length, 20);
