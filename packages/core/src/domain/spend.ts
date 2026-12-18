@@ -124,14 +124,19 @@ export const SpendPolicySchema = z
     effectiveLimitUsd: Usd,
     spentUsd: Usd,
     reservedUsd: Usd,
-    /** What the next run may still reserve, under both this period's budget and the ceiling window. */
+    /** What the next run may still reserve, under both this period's budget and the ceiling's amount. */
     remainingUsd: Usd,
     ceilingPeriod: BudgetPeriodSchema,
     ceilingSpentUsd: Usd,
     ceilingReservedUsd: Usd,
     /**
+     * What the ceiling's amount still holds for a new run's worst case: the ceiling less the worst
+     * cases of the calendar month, or of this budget period when that leaves less (B36).
+     */
+    ceilingRoomUsd: Usd,
+    /**
      * The most an extension can usefully add this period: before the effective limit meets the
-     * ceiling, and before what remains meets what the ceiling's calendar month still allows.
+     * ceiling, and before what remains meets `ceilingRoomUsd`.
      */
     maxExtensionUsd: Usd,
     warning: SpendWarningSchema,
@@ -166,13 +171,19 @@ export function composeSpendPolicy(input: {
   extensionUsd: number;
   totals: SpendTotals;
   ceilingTotals: SpendTotals;
+  /** This budget period's spend at worst case, which the ceiling's amount also bounds (B36). */
+  periodWorstTotals: SpendTotals;
 }): SpendPolicy {
   const limitUsd = sanitizeUsd(input.limitUsd);
   const ceilingUsd = sanitizeUsd(input.ceilingUsd);
   const extensionUsd = sanitizeUsd(input.extensionUsd);
   const effectiveLimitUsd = roundUsd(Math.min(limitUsd + extensionUsd, ceilingUsd));
   const budgetLeft = effectiveLimitUsd - input.totals.spentUsd - input.totals.reservedUsd;
-  const ceilingLeft = ceilingUsd - input.ceilingTotals.spentUsd - input.ceilingTotals.reservedUsd;
+  // The budget counts expected costs, so the period's worst cases are bounded here too: a reset day
+  // other than the 1st makes a period span two calendar months.
+  const monthLeft = ceilingUsd - input.ceilingTotals.spentUsd - input.ceilingTotals.reservedUsd;
+  const periodLeft = ceilingUsd - input.periodWorstTotals.spentUsd - input.periodWorstTotals.reservedUsd;
+  const ceilingLeft = Math.min(monthLeft, periodLeft);
   return SpendPolicySchema.parse({
     period: input.period,
     limitUsd,
@@ -185,7 +196,8 @@ export function composeSpendPolicy(input: {
     ceilingPeriod: input.ceilingPeriod,
     ceilingSpentUsd: roundUsd(input.ceilingTotals.spentUsd),
     ceilingReservedUsd: roundUsd(input.ceilingTotals.reservedUsd),
-    // Room under the ceiling for this period's limit, and no more than the ceiling's calendar month
+    ceilingRoomUsd: roundUsd(Math.max(0, ceilingLeft)),
+    // Room under the ceiling for this period's limit, and no more than the ceiling's amount
     // still allows beyond what the budget already leaves: an extension past that would buy nothing.
     maxExtensionUsd: roundUsd(Math.max(0, Math.min(ceilingUsd - limitUsd - extensionUsd, ceilingLeft - budgetLeft))),
     warning: spendWarning(input.totals.spentUsd + input.totals.reservedUsd, effectiveLimitUsd),
@@ -219,7 +231,7 @@ export type BudgetCrossing = z.infer<typeof BudgetCrossingSchema>;
 export function budgetCrossing(policy: SpendPolicy, costUsd: number): BudgetCrossing | null {
   if (costUsd <= policy.remainingUsd + EPSILON_USD) return null;
   const neededUsd = roundUsd(costUsd - policy.remainingUsd);
-  const ceilingLeft = policy.ceilingUsd - policy.ceilingSpentUsd - policy.ceilingReservedUsd;
+  const ceilingLeft = ceilingLeftUsd(policy);
   return BudgetCrossingSchema.parse({
     periodKey: policy.period.key,
     periodEndsAt: policy.period.endsAt,
@@ -237,9 +249,9 @@ export function budgetCrossing(policy: SpendPolicy, costUsd: number): BudgetCros
   });
 }
 
-/** What the operator ceiling's calendar month still allows: the ceiling less its spent and reserved (worst cases). */
+/** What the operator ceiling still allows a new run's worst case (`ceilingRoomUsd`). */
 export function ceilingLeftUsd(policy: SpendPolicy): number {
-  return roundUsd(Math.max(0, policy.ceilingUsd - policy.ceilingSpentUsd - policy.ceilingReservedUsd));
+  return policy.ceilingRoomUsd;
 }
 
 /**

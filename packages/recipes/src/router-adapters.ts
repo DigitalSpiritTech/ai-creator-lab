@@ -5,7 +5,7 @@
  * @packageDocumentation
  */
 import { type Capability, type RouterRecipe, RouterRecipeSchema } from "@creator-lab/core/catalog";
-import { GEMINI_RATIOS, expectedCostFor, OPENAI_MAX_IMAGES, geminiImageFieldMap, openaiImageFieldMap, openaiSizes, openaiTakesCustomSizes } from "./router-fieldmaps";
+import { GEMINI_RATIOS, OPENAI_MAX_IMAGES, geminiImageFieldMap, openaiImageFieldMap, openaiSizes, openaiTakesCustomSizes } from "./router-fieldmaps";
 
 export interface AdapterInfo {
   /** Short name of the family, shown in Settings. */
@@ -43,14 +43,9 @@ function recipe(model: string, capability: Capability, suffix: string, fields: R
 function geminiImage(model: string): RouterRecipe[] {
   const fieldMap = geminiImageFieldMap;
   const limits = { aspectRatios: [...GEMINI_RATIOS], sizeTiers: ["1K", "2K", "4K"] };
-  // B34: adapter recipes of exactly the measured model ids reserve the same expected cost as the starters.
-  const expected = (capability: Capability) => {
-    const cost = expectedCostFor(model, capability);
-    return cost ? { expectedCost: cost } : {};
-  };
   return [
-    recipe(model, "text_to_image", "from text", { ceilingUsd: 0.25, limits: { ...limits, maxReferences: 0 }, defaults: { aspectRatio: "4:5", sizeTier: "1K" }, ...expected("text_to_image"), fieldMap: fieldMap() }),
-    recipe(model, "image_edit", "edit", { ceilingUsd: 0.25, limits: { ...limits, maxReferences: 14 }, defaults: { aspectRatio: "9:16", sizeTier: "1K" }, ...expected("image_edit"), fieldMap: fieldMap({ min: 1, max: 14 }) }),
+    recipe(model, "text_to_image", "from text", { ceilingUsd: 0.25, limits: { ...limits, maxReferences: 0 }, defaults: { aspectRatio: "4:5", sizeTier: "1K" }, fieldMap: fieldMap() }),
+    recipe(model, "image_edit", "edit", { ceilingUsd: 0.25, limits: { ...limits, maxReferences: 14 }, defaults: { aspectRatio: "9:16", sizeTier: "1K" }, fieldMap: fieldMap({ min: 1, max: 14 }) }),
   ];
 }
 

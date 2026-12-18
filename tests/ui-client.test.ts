@@ -175,7 +175,7 @@ describe("format", () => {
   test("a budget block counts the candidates that already ran, so the card never says nothing ran when some did", () => {
     const now = Date.UTC(2026, 10, 20);
     const totals = { spentUsd: 4.8, reservedUsd: 0 };
-    const spend = composeSpendPolicy({ period: budgetPeriod(now, 1), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 10, extensionUsd: 0, totals, ceilingTotals: totals });
+    const spend = composeSpendPolicy({ period: budgetPeriod(now, 1), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 10, extensionUsd: 0, totals, ceilingTotals: totals, periodWorstTotals: totals });
     const crossing = budgetCrossing(spend, 0.5)!;
     const job = { id: randomUUID() } as unknown as SubmitResult["job"];
     const base = { requestId: randomUUID(), assetIds: [], message: null, reserveUsd: null, budget: null };
@@ -320,7 +320,7 @@ describe("product appearance and assistant provider", () => {
   test("the monthly budget section shows the period, credits, the 80 percent notice, and the ceiling read-only", () => {
     const now = Date.UTC(2026, 10, 20);
     const totals = { spentUsd: 4, reservedUsd: 0.2 };
-    const spend = composeSpendPolicy({ period: budgetPeriod(now, 15), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 6, extensionUsd: 0, totals, ceilingTotals: totals });
+    const spend = composeSpendPolicy({ period: budgetPeriod(now, 15), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 6, extensionUsd: 0, totals, ceilingTotals: totals, periodWorstTotals: totals });
     const workspace = { ...DEFAULT_WORKSPACE_SETTINGS, monthlyBudgetUsd: 5, budgetResetDay: 15 };
     const view = { workspace, keys: {} as SettingsView["keys"], spend, creditsPerUsd: 210, dataDirectory: "/data" };
     const html = renderToStaticMarkup(createElement(MonthlyBudget, { view, busy: false, onSave: () => undefined, onExtended: () => undefined, onError: () => undefined }));

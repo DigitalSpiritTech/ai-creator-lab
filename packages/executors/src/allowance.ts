@@ -132,7 +132,7 @@ export function checkSpend(policy: SpendPolicy, estimate: EstimateOutcome, recip
 export function checkAllowance(state: AllowanceState, estimate: EstimateOutcome, recipe: Pick<Recipe, "ceilingUsd" | "title">): AllowanceDecision {
   const period = budgetPeriod(0, 1);
   const totals = { spentUsd: state.spentUsd, reservedUsd: state.reservedUsd };
-  const policy = composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: state.allowanceUsd, ceilingUsd: state.allowanceUsd, extensionUsd: 0, totals, ceilingTotals: totals });
+  const policy = composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: state.allowanceUsd, ceilingUsd: state.allowanceUsd, extensionUsd: 0, totals, ceilingTotals: totals, periodWorstTotals: totals });
   return checkSpend(policy, estimate, recipe);
 }
 
