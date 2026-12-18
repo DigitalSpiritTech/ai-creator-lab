@@ -19,7 +19,7 @@ import {
   placeRecipes,
 } from "@creator-lab/core/catalog";
 import { loadWorkflowRecipes, type WorkflowMeta } from "./workflows";
-import { GEMINI_RATIOS, expectedCostFor, OPENAI_CUSTOM_SIZES, OPENAI_MAX_IMAGES, geminiImageFieldMap, openaiImageFieldMap } from "./router-fieldmaps";
+import { GEMINI_RATIOS, OPENAI_CUSTOM_SIZES, OPENAI_MAX_IMAGES, geminiImageFieldMap, openaiImageFieldMap } from "./router-fieldmaps";
 
 export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "z-image-turbo-t2i": {
@@ -314,9 +314,8 @@ function premiumImageRecipes(): RouterRecipe[] {
       verifiedAspectRatios: ["9:16"],
       costHint:
         capability === "image_edit"
-          ? "About 9 credits (0.04 USD) for a two-reference edit at 1K (one run, measured December 17, 2026)."
-          : "About 8 credits (0.04 USD) an image at 1K (one run, measured December 17, 2026).",
-      expectedCost: expectedCostFor("vertexai/gemini-nano-banana-pro-3", capability),
+          ? "About 9 credits (0.04 USD) for a two-reference edit at 1K (measured December 17, 2026). Router's estimate reserves about 1.23 USD until it settles."
+          : "About 8 credits (0.04 USD) an image at 1K (measured December 17, 2026). Router's estimate reserves about 1.23 USD until it settles.",
       ceilingUsd: 0.25,
       limits: { aspectRatios: [...GEMINI_RATIOS], sizeTiers: ["1K", "2K", "4K"], maxReferences: capability === "image_edit" ? 14 : 0 },
       defaults: { aspectRatio: capability === "image_edit" ? "9:16" : "4:5", sizeTier: "1K" },
@@ -377,8 +376,7 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
     verified: "2026-10-26",
     // VERIFICATION: the October 26 spike composite, 768x1376 (no ratio stated; that is Gemini's 1K 9:16 size).
     verifiedAspectRatios: ["9:16"],
-    costHint: "About 13 credits (0.06 USD) for a two-reference still at 1K; one measured run (October 26, 2026).",
-    expectedCost: expectedCostFor("vertexai/gemini-nano-banana-2.1", "image_edit"),
+    costHint: "About 13 credits for a two-reference still at 1K.",
     ceilingUsd: 0.15,
     limits: { aspectRatios: [...GEMINI_RATIOS], sizeTiers: ["1K", "2K", "4K"], maxReferences: 14 },
     defaults: { aspectRatio: "9:16", sizeTier: "1K" },
@@ -395,8 +393,7 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
     verified: "2026-10-27",
     // VERIFICATION: the October 27 09:24 live-premium still, 9:16 at 1K (768x1376).
     verifiedAspectRatios: ["9:16"],
-    costHint: "About 25 to 36 credits (0.12 to 0.17 USD) a still at 1K: 36 with three references, 24.88 with two (two measured runs).",
-    expectedCost: expectedCostFor("vertexai/gemini-3-pro-image", "image_edit"),
+    costHint: "About 36 credits (0.17 USD) for a three-reference still at 1K.",
     ceilingUsd: 0.25,
     limits: { aspectRatios: [...GEMINI_RATIOS], sizeTiers: ["1K", "2K", "4K"], maxReferences: 14 },
     defaults: { aspectRatio: "9:16", sizeTier: "1K" },
@@ -412,8 +409,7 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
     capability: "text_to_image",
     openWeights: false,
     verified: null,
-    costHint: "About 25 credits (0.12 USD) an image at 1K; one measured run (December 17, 2026, under a spike-only output limit).",
-    expectedCost: expectedCostFor("vertexai/gemini-3-pro-image", "text_to_image"),
+    costHint: "Expected near the edit price, about 36 credits (0.17 USD) at 1K; not yet measured.",
     ceilingUsd: 0.25,
     limits: { aspectRatios: [...GEMINI_RATIOS], sizeTiers: ["1K", "2K", "4K"], maxReferences: 0 },
     defaults: { aspectRatio: "4:5", sizeTier: "1K" },

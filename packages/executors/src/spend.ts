@@ -145,11 +145,12 @@ export function currentSpendPolicy(deps: SpendDeps, options: { heldFor?: string 
   const jobs = deps.store.jobs.listAll();
   const holds = Math.max(0, deps.store.holds?.outstandingUsd(options.heldFor) ?? 0);
   const totals = withHolds(windowTotals(jobs, period, now, budgetChargedUsd), holds);
-  // The operator ceiling counts every job at its worst case until its credits are reported (B34).
+  // The operator ceiling counts every job at its worst case until its credits are reported (B34), over
+  // the calendar month and, for its amount, over this budget period too (B36).
+  const periodWorstTotals = withHolds(windowTotals(jobs, period, now), holds);
   if (deps.allowanceUsd) {
     const cap = deps.allowanceUsd();
-    const capTotals = withHolds(windowTotals(jobs, period, now), holds);
-    return composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: cap, ceilingUsd: cap, extensionUsd: 0, totals, ceilingTotals: capTotals });
+    return composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: cap, ceilingUsd: cap, extensionUsd: 0, totals, ceilingTotals: periodWorstTotals, periodWorstTotals });
   }
   const ceiling = ceilingPeriod(now);
   const ceilingTotals = withHolds(windowTotals(jobs, ceiling, now), holds);
@@ -161,6 +162,7 @@ export function currentSpendPolicy(deps: SpendDeps, options: { heldFor?: string 
     extensionUsd: periodExtensionUsd(deps.store.budget.listForPeriod(period.key), period.key),
     totals,
     ceilingTotals,
+    periodWorstTotals,
   });
 }
 

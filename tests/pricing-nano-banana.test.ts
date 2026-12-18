@@ -393,12 +393,12 @@ describe("the operator ceiling is never looser than before", () => {
         const worst = Math.round((0.1 + random() * 4) * 1e6) / 1e6;
         const expected = optIn ? Math.min(worst, Math.round((0.01 + random() * 0.4) * 100) / 100) : undefined;
         const estimate: EstimateOutcome = { kind: "quoted", usd: worst, credits: worst * 210, source: "live", note: "range", range: { minUsd: 0, maxUsd: worst }, ...(expected !== undefined && expected < worst ? { expectedUsd: expected } : {}) };
-        const policy = composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: budgetUsd, ceilingUsd, extensionUsd: 0, totals: windowTotals(jobs, period, now, budgetChargedUsd), ceilingTotals: windowTotals(jobs, period, now) });
+        const policy = composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: budgetUsd, ceilingUsd, extensionUsd: 0, totals: windowTotals(jobs, period, now, budgetChargedUsd), ceilingTotals: windowTotals(jobs, period, now), periodWorstTotals: windowTotals(jobs, period, now) });
         // 9db97bc: the same jobs without the admission record, every total and check on the top.
         const old = jobs.map(as9db97bc);
         const oldTotals = windowTotals(old, period, now, budgetChargedUsd);
         const oldCeiling = windowTotals(old, period, now);
-        const oldPolicy = composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: budgetUsd, ceilingUsd, extensionUsd: 0, totals: oldTotals, ceilingTotals: oldCeiling });
+        const oldPolicy = composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: budgetUsd, ceilingUsd, extensionUsd: 0, totals: oldTotals, ceilingTotals: oldCeiling, periodWorstTotals: oldCeiling });
         assert.deepEqual([policy.ceilingSpentUsd, policy.ceilingReservedUsd], [oldPolicy.ceilingSpentUsd, oldPolicy.ceilingReservedUsd], `seed ${seed} step ${step}: ceiling totals`);
         const oldLeft = oldPolicy.ceilingUsd - oldPolicy.ceilingSpentUsd - oldPolicy.ceilingReservedUsd;
         assert.equal(ceilingAdmits(policy, estimate), worst <= oldLeft + 1e-9, `seed ${seed} step ${step}: same ceiling decision`);

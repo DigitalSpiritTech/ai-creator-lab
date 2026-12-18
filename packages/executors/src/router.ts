@@ -58,6 +58,7 @@ import type {
 } from "./types";
 import { isTerminal, type JobUpdate } from "@creator-lab/core/domain/job";
 import { expectedReservationNote } from "@creator-lab/core/domain/spend";
+import { expectedCostFor } from "@creator-lab/recipes/router-fieldmaps";
 
 /** The slice of `comfy.models` this executor uses; tests substitute a fake with recorded responses. */
 export interface RouterModelsPort {
@@ -212,14 +213,15 @@ export function ceilingFor(recipe: RouterRecipe, input: GenerationInput): number
 
 /**
  * B34: the expected reservation for a measured recipe. When Router answers an estimated range at the
- * recipe's `expectedCost.sizeTier`, the monthly budget counts min(range top, `expectedCost.maxUsd`)
+ * size tier measured for the recipe's model and capability (`expectedCostFor`, looked up here so the
+ * recipe snapshot does not change), the monthly budget counts min(range top, the measured `maxUsd`)
  * (`expectedUsd`), while `usd` stays the range top: the worst case the job reserves and the operator
  * ceiling holds.
- * Exact quotes, other size tiers, and recipes without `expectedCost` are returned unchanged. The
- * numbers come from the recipe and Router's answer on the server, never from a client.
+ * Exact quotes, other size tiers, and unmeasured models are returned unchanged. The numbers come from
+ * the server's table and Router's answer, never from a client.
  */
 export function expectedReservation(recipe: RouterRecipe, input: Pick<GenerationInput, "sizeTier">, quote: EstimateOutcome): EstimateOutcome {
-  const expected = recipe.expectedCost;
+  const expected = expectedCostFor(recipe.model, recipe.capability);
   if (!expected || quote.kind !== "quoted" || !quote.range) return quote;
   const tier = input.sizeTier ?? recipe.defaults.sizeTier;
   if (tier !== expected.sizeTier) return quote;

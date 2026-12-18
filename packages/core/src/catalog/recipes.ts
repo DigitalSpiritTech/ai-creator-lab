@@ -145,19 +145,8 @@ export const RouterRecipeSchema = z.object({
    */
   delivery: z.enum(["sync", "queued"]).optional(),
   /**
-   * B34: a measured recipe's expected cost, used when Router answers an estimated range at this size
-   * tier: the run reserves min(range top, `maxUsd`) against the monthly budget and shows it, and
-   * the range top still counts against the operator ceiling. `maxUsd` is at least 1.5 times the
-   * highest measured cost plus room for the maximum reference count; `typicalUsd` is what a measured
-   * run usually costs. Exact quotes, unknown prices, and other size tiers are unchanged.
-   */
-  expectedCost: z
-    .object({ maxUsd: z.number().positive(), typicalUsd: z.number().positive(), sizeTier: z.string().min(1).max(8) })
-    .strict()
-    .optional(),
-  /**
    * B34: set only on a job's recipe snapshot, at admission, when the expected reservation applied to
-   * that run (a range at `expectedCost.sizeTier`): what the monthly budget counts for it. The job's
+   * that run (a range at a measured size tier): what the monthly budget counts for it. The job's
    * own `reservedUsd` stays Router's worst case, which the operator ceiling counts. Never in the
    * catalog and never taken from a client: the gate strips any it receives and sets it from the
    * server's own estimate. A build before B34 strips the key (this schema is not strict) and counts

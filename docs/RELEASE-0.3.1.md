@@ -2,13 +2,6 @@
 
 Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0.3.md)): dependency upgrades, the Next.js security fix first (task A22), the Quick Ad fix (task A26), and new Router image models with a Seedance fix (task B31). No database migration.
 
-## Release blockers
-
-Do not tag 0.3.1 until these are fixed, or B34 is reverted. qa-reviewer failed B34 on both.
-
-- **B36, spend gate:** with a budget reset day other than the 1st, Nano Banana runs can put up to twice the operator ceiling's worst case inside one budget period that spans two months.
-- **B37, idempotency:** resubmitting a Nano Banana card admitted by a build from before B34 (or the reverse, on switching builds) says "already used for a different generation" instead of returning its job. Nothing is paid twice.
-
 ## Security
 
 - Next.js 16.4.2 to 16.5.1 fixes seven advisories (moderate). It also ends the first-build stop listed under Known limits in 0.3.0: `npm run build` now passes on the first run.
@@ -29,7 +22,8 @@ Do not tag 0.3.1 until these are fixed, or B34 is reverted. qa-reviewer failed B
 ## Models
 
 - New in the recipe picker: Nano Banana Pro 3 and GPT Image 2.6 Flare and Sunburst (from text and edit), and GPT Image 2 edit, each with one logged real run at 9:16. Sunburst is the Quick Ad's default for images; the others are never a default.
-- Nano Banana models reserve a realistic amount (TASKS B34, unfinished: see Release blockers). Router's estimate for them is a range whose top, 1.23 to 3.63 USD an image, assumes the model's whole output allowance; measured images cost 8 to 36 credits. At 1K the card now reserves the recipe's expected maximum against your monthly budget (0.06 to 0.28 USD) and shows what it usually costs and Router's worst case. The operator ceiling, GENERATION_ALLOWANCE_USD, still holds the worst case for each calendar month until the run reports its cost; with a reset day other than the 1st it is looser than before (B36). If a run costs more than its expected reservation it settles at the real cost, so the monthly budget can be overshot by that run. The card no longer calls a range's top "About" (D16).
+- Nano Banana models reserve a realistic amount (TASKS B34). Router's estimate for them is a range whose top, 1.23 to 3.63 USD an image, assumes the model's whole output allowance; measured images cost 8 to 36 credits. At 1K the card now reserves the recipe's expected maximum against your monthly budget (0.06 to 0.28 USD) and shows what it usually costs and Router's worst case. The operator ceiling, GENERATION_ALLOWANCE_USD, still holds the worst case for each calendar month until the run reports its cost; a budget period that spans two months is held to the ceiling amount too. If a run costs more than its expected reservation it settles at the real cost, so the monthly budget can be overshot by that run. The card no longer calls a range's top "About" (D16).
+- Switching builds: a Nano Banana card admitted on a `develop` build from between B34 and its fix does not resubmit on this one ("already used for a different generation"). No released version is affected.
 - GPT Image 2 and later offer 9:16, 16:9, and 4:5.
 - Seedance 2.5 from a first frame sends an adaptive ratio, which is the only one Router accepts there. Before, every such request was one Router refuses.
 
