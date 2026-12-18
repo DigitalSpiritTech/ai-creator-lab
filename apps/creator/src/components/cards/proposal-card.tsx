@@ -218,7 +218,8 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
 
   const summary = gate.state === "submitted" ? summarizeSubmit(gate.results) : null;
   const budgetNotice = gate.state === "submitted" ? describeSpendWarning(warning, null) : null;
-  const written = styleNote(proposal.promptStyle);
+  // A free prompt is sent unchanged to every model, so no model's style can be claimed for it.
+  const written = proposal.spec?.kind === "free" ? "Sent as written" : styleNote(proposal.promptStyle);
   const canPick = pending && !!project && optionsWanted;
 
   return (
