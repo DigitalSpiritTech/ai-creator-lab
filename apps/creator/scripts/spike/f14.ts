@@ -35,6 +35,7 @@ import { createProject } from "@creator-lab/core/domain/project";
 import { createExecutors } from "@creator-lab/executors";
 import { CREDITS_PER_BALANCE_CENT, CREDITS_PER_USD, creditsToUsd, readAllowanceUsd, readCreditBalance } from "@creator-lab/executors/allowance";
 import { currentSpendPolicy } from "@creator-lab/executors/spend";
+import { monthShare, shareNotes } from "./compare-plan";
 import { defaultRecipes } from "@creator-lab/recipes/defaults";
 import { normalizeImage, importImage } from "@/server/media/images";
 import { writeAtomic } from "@/server/media/files";
@@ -268,7 +269,6 @@ async function paidStep(step: StepId): Promise<void> {
     const requestId = candidateRequestId(proposal.id, 0);
     const policy = appPolicy();
     const measured = () => Object.values(ledger.runs).reduce((sum, run) => sum + (run.deltaCredits ?? run.ceilingCredits), 0);
-    const monthShare = () => Math.round(((policy.spentUsd + policy.reservedUsd + creditsToUsd(measured())) / policy.effectiveLimitUsd) * 100);
     if (!store.jobs.getByRequest(requestId)) {
       const admitted = Object.entries(ledger.runs).filter(([key]) => key !== ledgerKey).reduce((sum, [, run]) => sum + run.ceilingCredits, 0);
       if (admitted + ceilingCredits > STEPS_CAP_CREDITS) throw new Error(`${step} would cross the session cap: ${admitted} credits of ceilings admitted, ${ceilingCredits} more, cap ${STEPS_CAP_CREDITS}.`);
@@ -306,13 +306,10 @@ async function paidStep(step: StepId): Promise<void> {
     writeFileSync(join(runDir, `${step}-row.md`), `${row}\n`);
     console.log(`\n${row}\n`);
     if (delta <= 0) log("the balance has not moved yet; the ledger counts this run at its ceiling until it is read again");
-    const share = monthShare();
-    log(`session total ${total} credits; about ${share} percent of this month's budget is used`);
-    for (const notice of [80, 50]) {
-      if (share < notice) continue;
-      log(`NOTE: past ${notice} percent of this month's budget.`);
-      break;
-    }
+    const share = monthShare(policy, measured());
+    log(`session total ${total} credits; about ${share} percent of this month's operator ceiling is used`);
+    const [note] = shareNotes(share);
+    if (note) log(note);
     if (problems.length) process.exitCode = 2;
   } finally {
     store.close();

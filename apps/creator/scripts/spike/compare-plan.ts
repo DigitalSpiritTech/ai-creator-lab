@@ -266,9 +266,10 @@ export function environmentRefusal(env: PaidEnvironment): string | null {
 export interface MonthPolicy {
   /** The app's remaining budget this month (its spend policy, capped by the operator ceiling). */
   remainingUsd: number;
-  effectiveLimitUsd: number;
-  spentUsd: number;
-  reservedUsd: number;
+  /** The operator ceiling and what its calendar month holds, every run at its worst case (B34). */
+  ceilingUsd: number;
+  ceilingSpentUsd: number;
+  ceilingReservedUsd: number;
 }
 
 export interface BudgetCheck {
@@ -360,15 +361,19 @@ export function confirmDecision(confirm: string | undefined, totalCredits: numbe
   return { ok: true };
 }
 
-/** Share of the month's limit used, in percent, counting this spike's calls. */
-export function monthShare(policy: MonthPolicy, spikeCredits: number): number {
-  if (!(policy.effectiveLimitUsd > 0)) return 100;
-  return Math.round(((policy.spentUsd + policy.reservedUsd + spikeCredits / CREDITS_PER_USD) / policy.effectiveLimitUsd) * 100);
+/**
+ * Share of the operator ceiling used this month, in percent, counting this spike's calls. The
+ * ceiling is the cap the 50 and 80 percent notes are about, so this reads its worst-case totals, not
+ * the monthly budget's expected ones.
+ */
+export function monthShare(policy: Pick<MonthPolicy, "ceilingUsd" | "ceilingSpentUsd" | "ceilingReservedUsd">, spikeCredits: number): number {
+  if (!(policy.ceilingUsd > 0)) return 100;
+  return Math.round(((policy.ceilingSpentUsd + policy.ceilingReservedUsd + spikeCredits / CREDITS_PER_USD) / policy.ceilingUsd) * 100);
 }
 
 /** The 50 and 80 percent notes a share crosses, highest first. */
 export function shareNotes(share: number): string[] {
-  return [80, 50].filter((mark) => share >= mark).map((mark) => `NOTE: past ${mark} percent of this month's budget.`);
+  return [80, 50].filter((mark) => share >= mark).map((mark) => `NOTE: past ${mark} percent of this month's operator ceiling.`);
 }
 
 // ---------------------------------------------------------------------------------------------
