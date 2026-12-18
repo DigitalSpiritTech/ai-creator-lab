@@ -219,6 +219,21 @@ describe("cards", () => {
     assert.equal(summarizeTool("regenerate_with", {}, { recipeTitle: "GPT Image 2", count: 1, estimate: { kind: "free", usd: 0, credits: 0, note: "" } }, "ok").title, "Proposed the same shot with another model");
   });
 
+  test("a prompt sent unchanged is not labeled as written for a model", () => {
+    const prompt = "3/4 view headshot of Avery Lane";
+    const html = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal({ recipeTitle: "Nano Banana Pro", spec: { kind: "free", prompt }, promptStyle: "standard" }) }));
+    assert.doesNotMatch(html, /Written for/);
+    assert.match(html, /Prompt · Sent as written/);
+  });
+
+  test("a voice-over line and a transcript vocabulary are not labeled as written for a model", () => {
+    for (const spec of [{ kind: "speech" as const, line: "Still cold at four." }, { kind: "transcript" as const, vocabulary: "Ridgeline", language: "en" }]) {
+      const html = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal({ spec, promptStyle: "standard" }) }));
+      assert.doesNotMatch(html, /Written for/, spec.kind);
+      assert.match(html, /Prompt · Sent as written/, spec.kind);
+    }
+  });
+
   test("auto-approve shows the submission instead of the buttons; a rejected estimate cannot run", () => {
     const auto = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal(), autoApprove: true }));
     assert.match(auto, /Auto-approved under your budget/);
