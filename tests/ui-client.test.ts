@@ -226,6 +226,14 @@ describe("cards", () => {
     assert.match(html, /Prompt · Sent as written/);
   });
 
+  test("a voice-over line and a transcript vocabulary are not labeled as written for a model", () => {
+    for (const spec of [{ kind: "speech" as const, line: "Still cold at four." }, { kind: "transcript" as const, vocabulary: "Ridgeline", language: "en" }]) {
+      const html = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal({ spec, promptStyle: "standard" }) }));
+      assert.doesNotMatch(html, /Written for/, spec.kind);
+      assert.match(html, /Prompt · Sent as written/, spec.kind);
+    }
+  });
+
   test("auto-approve shows the submission instead of the buttons; a rejected estimate cannot run", () => {
     const auto = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal(), autoApprove: true }));
     assert.match(auto, /Auto-approved under your budget/);
