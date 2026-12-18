@@ -26,6 +26,7 @@ import { readAllowanceUsd } from "@creator-lab/executors/allowance";
 import { ffmpegPath, probeAudio } from "@creator-lab/executors/media";
 import { childEnv } from "@creator-lab/executors/process";
 import { buildRouterBody, prepareImages } from "@creator-lab/executors/router-body";
+import type { SpendPolicy } from "@creator-lab/core/domain/spend";
 import { currentSpendPolicy } from "@creator-lab/executors/spend";
 import { defaultRecipes } from "@creator-lab/recipes/defaults";
 import { importImage, normalizeImage } from "@/server/media/images";
@@ -449,7 +450,7 @@ function transcriptInput(id: (typeof STT_INPUTS)[number]["id"]): Pick<ReportTran
 // Paid run.
 
 /** The app's spend policy for this month, from a copy of its database; the app's own file is never opened. */
-function appPolicy(appDataDir: string, env: Record<string, string | undefined>): MonthPolicy {
+function appPolicy(appDataDir: string, env: Record<string, string | undefined>): SpendPolicy {
   const copy = mkdtempSync(join(tmpdir(), "compare-policy-"));
   try {
     for (const suffix of ["", "-wal", "-shm"]) {
@@ -459,7 +460,7 @@ function appPolicy(appDataDir: string, env: Record<string, string | undefined>):
     const store = openStore(copy);
     try {
       const policy = currentSpendPolicy({ store, operatorCeilingUsd: () => readAllowanceUsd(env) });
-      return { remainingUsd: policy.remainingUsd, effectiveLimitUsd: policy.effectiveLimitUsd, spentUsd: policy.spentUsd, reservedUsd: policy.reservedUsd };
+      return policy;
     } finally {
       store.close();
     }
@@ -811,6 +812,7 @@ export async function paid(steps: StepId[], deps: CompareDeps): Promise<void> {
     console.log(`  spent      ${usd(policy.spentUsd)}`);
     console.log(`  reserved   ${usd(policy.reservedUsd)}`);
     console.log(`  remaining  ${usd(policy.remainingUsd)}`);
+    console.log(`  operator ceiling ${usd(policy.ceilingUsd)}: spent ${usd(policy.ceilingSpentUsd)}, reserved ${usd(policy.ceilingReservedUsd)} (worst case, this calendar month)`);
     console.log(`This spike's earlier calls this month: ${earlier} credits (not in the app's database).`);
     if (resumed.length) console.log(`Resumed calls, already counted as admitted: ${resumed.map((call) => call.id).join(", ")}.`);
     console.log(`This run's ceiling total: ${remainingCeilingCredits} credits.\n`);
@@ -1017,7 +1019,7 @@ function verificationRows(run: Run, calls: PlannedCall[], policy: MonthPolicy, o
   const delta = before !== null && after !== null ? Math.round((before - after) * 100) / 100 : null;
   const share = monthShare(policy, spikeCreditsThisMonth(outDir, Date.now()));
   rows.push(
-    `| ${chicagoTime(Date.now())} | spike compare (run ${run.name}, this invocation) | router + cloud | ${calls.map((call) => call.id).join(", ") || "no calls"} | see the rows above | report .data/spike/compare/${run.name}/index.html | ${before ?? "?"} / ${after ?? "?"} / ${delta ?? "?"} | - | ceilings ${planTotals(calls).total} credits; spike this month ${spikeCreditsThisMonth(outDir, Date.now())} credits; about ${share} percent of this month's budget used |`,
+    `| ${chicagoTime(Date.now())} | spike compare (run ${run.name}, this invocation) | router + cloud | ${calls.map((call) => call.id).join(", ") || "no calls"} | see the rows above | report .data/spike/compare/${run.name}/index.html | ${before ?? "?"} / ${after ?? "?"} / ${delta ?? "?"} | - | ceilings ${planTotals(calls).total} credits; spike this month ${spikeCreditsThisMonth(outDir, Date.now())} credits; about ${share} percent of this month's operator ceiling used |`,
   );
   return rows;
 }

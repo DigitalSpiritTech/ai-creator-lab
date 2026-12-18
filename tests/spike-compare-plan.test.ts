@@ -43,7 +43,7 @@ import { escapeHtml, renderReport, safeRelative, type ReportData } from "../apps
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/router/${name}`, import.meta.url), "utf8")).document;
 const ceilingUsd = (id: string) => ROUTER_RECIPES.find((recipe) => recipe.id === id)?.ceilingUsd ?? WORKFLOW_META[id]?.ceilingUsd ?? 0;
-const policy = { remainingUsd: 10, effectiveLimitUsd: 20, spentUsd: 8, reservedUsd: 2 };
+const policy = { remainingUsd: 10, ceilingUsd: 20, ceilingSpentUsd: 8, ceilingReservedUsd: 2 };
 
 function record(patch: Partial<CallRecord> & Pick<CallRecord, "id" | "target">): CallRecord {
   return {
@@ -175,13 +175,17 @@ test("the remaining ceilings plus this spike's earlier calls must fit the app's 
   assert.equal(spent.ok, false);
 });
 
-test("the month share notes 50 and 80 percent, counting the spike", () => {
+test("the month share notes 50 and 80 percent of the operator ceiling at worst case, counting the spike", () => {
   assert.equal(monthShare(policy, 0), 50);
-  assert.deepEqual(shareNotes(50), ["NOTE: past 50 percent of this month's budget."]);
+  assert.deepEqual(shareNotes(50), ["NOTE: past 50 percent of this month's operator ceiling."]);
   // 10 USD spent or reserved plus 1,260 credits (6 USD) of the spike is 16 of 20 USD.
   assert.equal(monthShare(policy, 1260), 80);
-  assert.deepEqual(shareNotes(monthShare(policy, 1260)), ["NOTE: past 80 percent of this month's budget.", "NOTE: past 50 percent of this month's budget."]);
+  assert.deepEqual(shareNotes(monthShare(policy, 1260)), ["NOTE: past 80 percent of this month's operator ceiling.", "NOTE: past 50 percent of this month's operator ceiling."]);
   assert.deepEqual(shareNotes(49), []);
+  // The monthly budget counts expected costs (B34), so its totals and limit are not what the notes measure.
+  const budgetSide = { ...policy, effectiveLimitUsd: 100, spentUsd: 1, reservedUsd: 0 };
+  assert.equal(monthShare(budgetSide, 0), 50);
+  assert.equal(monthShare({ ...policy, ceilingUsd: 0 }, 0), 100);
 });
 
 test("resuming a run never pays twice: finished and failed calls are skipped, uncertain ones wait for the maintainer, saved Cloud jobs are collected", () => {
