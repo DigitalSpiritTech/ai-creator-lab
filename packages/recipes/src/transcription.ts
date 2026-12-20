@@ -3,8 +3,8 @@
  * take-then-cutaways Ad aligns its beats to.
  *
  * The runnable recipe is Fish Audio transcribe-2-pro, a partner node in a Comfy Cloud workflow
- * (`workflows/fish-audio-transcribe-2-pro.*`, chosen after the December 17 comparison; unverified
- * until the maintainer's logged run). It replaces the October plan of hosted Whisper on Comfy Router,
+ * (`workflows/fish-audio-transcribe-2-pro.*`, chosen after the December 17 comparison; verified by the
+ * December 20, 2026 run in docs/VERIFICATION.md, its ceiling and cost hint in `./defaults`). It replaces the October plan of hosted Whisper on Comfy Router,
  * which is dropped: no Whisper model was in the Router catalog, and Fish runs today.
  *
  * Open-weights Whisper on Comfy Cloud stays planned and is never guessed at: the repository records

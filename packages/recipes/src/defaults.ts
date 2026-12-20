@@ -233,18 +233,18 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     voiceSampleNeedsTranscript: true,
     notes: "1.7B model; needs the words spoken in the sample (a talking clip's line), passed as refText from the sample itself. An uploaded recording has no transcript, so it cannot use this recipe.",
   },
-  // Transcription (B32). Not measured alone: the December 17 comparison's first invocation moved the
-  // balance 54.01 credits, of which Router reported 49.73 for its nine calls, so its seven Cloud runs
-  // (three Fish transcriptions, three ElevenLabs ones, one Z-Image still) cost 4.28 together. Counting
-  // all of it against the three Fish runs, which heard at least 41.4 s of speech (last words at 16.08,
-  // 13.2, and 12.16 s), bounds Fish at 0.103 credits a second. The ceiling is about 1.5 times that per
-  // started minute: 9.3 credits, rounded to 0.045 USD (9.45 credits), scaled by the recording's
-  // started minutes at estimate time. Fish lists 0.8 credits a minute (about 0.30 until January 1, 2027).
+  // Transcription (B32). VERIFICATION: the December 20 13:35 run through transcribe_take, 16.99 s of
+  // mono FLAC for 0.08 credits by the balance (3177.70 to 3177.62), about 0.28 credits a minute, in
+  // line with Fish's listed rate of about 0.30 a minute until January 1, 2027. The listed rate after
+  // that is 0.8 credits a minute, so the ceiling is 1.5 times 0.8 = 1.2 credits (0.00571 USD), rounded
+  // up to 0.006 USD (1.26 credits) per started minute, scaled by the recording's started minutes at
+  // estimate time; it stays above the cost on either side of the price change. No chained recording,
+  // recording past one minute, speech under music, or language but English has been run.
   [FISH_TRANSCRIBE_ID]: {
     title: "Fish Audio transcribe-2-pro (partner node) on Comfy Cloud",
-    verified: null,
-    costHint: "Not measured alone: on Dec 17 three Fish runs (41 s of speech) and four other Cloud runs moved the balance 4.28 credits, so at most 0.10 a second. Reserves 9.45 credits a started minute.",
-    ceilingUsd: 0.045,
+    verified: "2026-12-20",
+    costHint: "0.08 credits for 17 s on Dec 20 (0.28 a minute). Reserves 1.26 credits (0.006 USD) a started minute: 1.5 x the 0.8 a minute Fish lists from Jan 1, 2027, rounded up.",
+    ceilingUsd: 0.006,
     tags: ["offered"],
     notes:
       "Word timestamps for a recording with cutaways. A partner node, so it needs a Comfy Cloud plan with API access and runs on Comfy Cloud only, never on a self-hosted ComfyUI or a deployment; the Comfy key goes with the submission. Fish lists 0.8 credits a minute (about 0.30 until January 1, 2027). Words come back without punctuation; the plain text keeps it.",

@@ -56,7 +56,7 @@ async function plannedAd(context: ReturnType<typeof setup>) {
 }
 
 describe("the transcription recipes", () => {
-  test("Fish Audio is in the catalog, unverified; open-weights Whisper is planned, with a ceiling and what is pending", async () => {
+  test("Fish Audio is in the catalog, verified; open-weights Whisper is planned, with a ceiling and what is pending", async () => {
     assert.deepEqual(PLANNED_TRANSCRIPTION_RECIPES.map((recipe) => recipe.id), [CLOUD_WHISPER_ID]);
     for (const recipe of PLANNED_TRANSCRIPTION_RECIPES) {
       PlannedRecipeSchema.parse(recipe);
@@ -69,7 +69,7 @@ describe("the transcription recipes", () => {
     const context = setup();
     const listed = await ok<{ recipes: { id: string; verified: boolean; available: boolean }[]; planned: { id: string; pending: string }[] }>(context.tools, "list_recipes", { capability: "speech_to_text" });
     assert.deepEqual(listed.recipes.map((recipe) => recipe.id), [FISH_TRANSCRIBE_ID, "mock-speech-to-text"]);
-    assert.deepEqual(listed.recipes.map((recipe) => [recipe.verified, recipe.available]), [[false, false], [false, true]], "Fish needs a Comfy key; nothing is verified yet");
+    assert.deepEqual(listed.recipes.map((recipe) => [recipe.verified, recipe.available]), [[true, false], [false, true]], "Fish is verified (December 20) and needs a Comfy key");
     assert.deepEqual(listed.planned.map((recipe) => recipe.id), [CLOUD_WHISPER_ID]);
   });
 

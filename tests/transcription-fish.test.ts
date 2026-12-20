@@ -226,10 +226,13 @@ describe("the Fish Audio workflow", () => {
     const graph = WorkflowGraphSchema.parse(JSON.parse(readFileSync(join(workflowsDir, recipe.file), "utf8")));
     assert.equal(recipe.capability, "speech_to_text");
     assert.equal(recipe.openWeights, false);
-    assert.equal(recipe.verified, null, "unverified until the maintainer's logged run");
+    assert.equal(recipe.verified, "2026-12-20", "the logged run in docs/VERIFICATION.md");
     assert.deepEqual(recipe.tags, ["offered"]);
-    assert.equal(recipe.ceilingUsd, 0.045, "about 1.5 times the 0.103-credit-a-second bound, per started minute");
-    assert.ok(recipe.costHint.length <= 200 && /4\.28 credits/.test(recipe.costHint));
+    assert.equal(recipe.ceilingUsd, 0.006, "1.5 times the 0.8 credits a minute listed from January 1, 2027, rounded up, per started minute");
+    assert.ok(recipe.costHint.length <= 200, `${recipe.costHint.length} characters`);
+    assert.match(recipe.costHint, /0\.08 credits for 17 s/, "the measured run");
+    assert.match(recipe.costHint, /1\.26 credits \(0\.006 USD\) a started minute: 1\.5 x the 0\.8/, "the ceiling's arithmetic");
+    assert.ok(recipe.ceilingUsd! * 210 >= 0.8 && recipe.ceilingUsd! * 210 >= (0.08 / 16.99) * 60, "above the measured cost and the listed rate after January 1, 2027");
     assert.deepEqual(recipe.sidecar.partnerNodes, ["FishAudioSpeechToText"]);
     assert.deepEqual([recipe.sidecar.outputNode, recipe.sidecar.textNode], ["4", "3"]);
     assert.deepEqual(recipe.sidecar.slots, { recording: { node: "1", input: "audio", kind: "audio" } });
@@ -252,7 +255,7 @@ describe("transcription through the workflow executor", () => {
     const { executor, job, jobs, destination, root } = await transcription({ cloud: cloudTarget(cloud) });
 
     const estimate = await executor.estimate({ requestId: job.requestId, projectId: job.projectId, recipe: job.request.recipe, input: job.request.input });
-    assert.deepEqual(estimate.kind === "quoted" && [estimate.usd, estimate.source], [0.045, "hint"], "an 8 s take reserves one started minute");
+    assert.deepEqual(estimate.kind === "quoted" && [estimate.usd, estimate.source], [0.006, "hint"], "an 8 s take reserves one started minute");
     assert.equal((await executor.submit(job)).kind, "accepted");
     assert.equal(cloud.submits.length, 1);
     const [sent] = cloud.submits;
@@ -522,7 +525,7 @@ describe("partner nodes run on Comfy Cloud only", () => {
 
     assert.deepEqual(recipeStatusOn(recipe, local), { status: "unavailable", nodes: [], models: [], partnerNodes: ["FishAudioSpeechToText"] }, "unprobed");
     assert.equal(recipeStatusOn(recipe, probed).status, "unavailable", "a probe that found every node changes nothing");
-    assert.equal(recipeStatusOn(recipe, cloud).status, "unchecked");
+    assert.deepEqual(recipeStatusOn(recipe, cloud), { status: "verified", date: "2026-12-20" }, "the catalog's verified date is a run on Comfy Cloud");
     const placed = placeRecipe(recipe, routing);
     assert.ok(placed.ok && placed.backend?.id === "cloud");
     assert.match(placementNote(placed), /Runs on Comfy Cloud because Studio PC cannot run it \(uses partner node FishAudioSpeechToText, which bills the Comfy account signed in there\)/);
@@ -546,7 +549,7 @@ describe("the transcript from Fish's word list", () => {
   });
 
   test("the ceiling is reserved once for every started minute of the recording", () => {
-    assert.deepEqual([8, 60, 60.4, 61, 600].map((seconds) => scaleByMinutes(0.045, seconds)), [0.045, 0.045, 0.09, 0.09, 0.45]);
+    assert.deepEqual([8, 60, 60.4, 61, 600].map((seconds) => scaleByMinutes(0.006, seconds)), [0.006, 0.006, 0.012, 0.012, 0.06]);
   });
 
   test("times are held inside the recording and words put in time order", () => {
@@ -612,7 +615,7 @@ describe("transcribe_take on a studio with Comfy Cloud configured", () => {
     const proposal = await ok<GenerationProposal>("transcribe_take", { contentId: ad.id });
     assert.deepEqual([proposal.recipeId, proposal.backendId, proposal.capability], [FISH_TRANSCRIBE_ID, "cloud", "speech_to_text"]);
     assert.deepEqual(proposal.references, [{ role: "take", assetId: take.id }], "the approved recording, pinned with the role take");
-    assert.deepEqual(proposal.estimate.kind === "quoted" && [proposal.estimate.usd, proposal.estimate.credits], [0.045, 9.45]);
+    assert.deepEqual(proposal.estimate.kind === "quoted" && [proposal.estimate.usd, proposal.estimate.credits], [0.006, 1.26]);
     assert.equal(proposal.prompt, VOCABULARY, "the script's lines go with it as vocabulary");
 
     const { results } = await ok<{ results: { outcome: string; assetIds: string[]; message: string | null; job: Job | null }[] }>("submit_proposal", { proposal, wait: true, confirmUnquoted: true });

@@ -141,7 +141,7 @@ The acceptance smoke makes a 10 s chained recording on the mock; this check is w
 
 ## Recording with cutaways (no credits with the mock recipes)
 
-The acceptance smoke and `tests/assembly-cutaways.test.ts` cover the render; this check is the part only a browser shows. Start the app with `MOCK_RECIPES=1` to go through without credits. The real transcription recipe, Fish Audio transcribe-2-pro, runs on Comfy Cloud only (a partner node, so it needs a plan with API access) and is not verified until its first logged run; open-weights Whisper on Comfy Cloud is planned.
+The acceptance smoke and `tests/assembly-cutaways.test.ts` cover the render; this check is the part only a browser shows. Start the app with `MOCK_RECIPES=1` to go through without credits. The real transcription recipe, Fish Audio transcribe-2-pro, runs on Comfy Cloud only (a partner node, so it needs a plan with API access); it was verified on December 20, 2026 on a 17-second recording in English (docs/VERIFICATION.md), not yet on one longer than a minute, a chained recording, or speech under music. Open-weights Whisper on Comfy Cloud is planned.
 
 1. In an Ad with approved stills (and approved clips on the b-roll beats), open the Export tab and pick Build: Recording with cutaways.
 2. Make the talking recording, approve the proposal in the chat, then approve the recording. Transcribe the recording the same way, then press Draft the edit decision list.
