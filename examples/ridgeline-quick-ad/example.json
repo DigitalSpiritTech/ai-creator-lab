@@ -1,15 +1,19 @@
 {
   "schemaVersion": 1,
   "id": "ridgeline-quick-ad",
-  "status": "draft",
+  "status": "published",
   "title": "Ridgeline bottle, Quick Ad",
-  "summary": "Avery Lane holds the Ridgeline 32 oz bottle up to the camera in a bright kitchen and says it keeps drinks cold for a whole day. Two lines, one frame, one four-second talking clip, the export. The creator and the product are invented.",
+  "summary": "Avery Lane holds the Ridgeline 32 oz bottle up to the camera in a bright kitchen and says it keeps her drink cold for a whole day. Two lines, one frame, one four-second talking clip, the export: three approvals. The creator and the product are invented.",
   "appId": "ugc-creator",
   "mode": "quick",
   "brief": {
     "productSummary": "Ridgeline 32 oz insulated bottle, keeps drinks cold 24 hours",
     "audience": "Commuters who leave a drink in the car, on TikTok",
-    "platforms": ["TikTok", "Instagram Reels", "YouTube Shorts"],
+    "platforms": [
+      "TikTok",
+      "Instagram Reels",
+      "YouTube Shorts"
+    ],
     "tone": "Warm and direct, like a friend recommending it"
   },
   "recipes": [
@@ -18,14 +22,14 @@
       "capability": "text_to_image",
       "recipeId": "router-gpt-image-2.6-sunburst-t2i",
       "backend": "Comfy Router",
-      "note": "Planned: a new Library has no locked face, so the frame comes from the bible's visual core and the product's appearance line."
+      "note": "One candidate. A new Library has no locked face, so the frame comes from the bible's visual core, the project wardrobe, and the product's appearance line. Router reported 6.11 credits."
     },
     {
       "step": "clip",
       "capability": "image_to_video",
       "recipeId": "router-kling-3-omni-i2v",
       "backend": "Comfy Router",
-      "note": "Planned: four seconds with the line spoken, native sound. The export after it is local ffmpeg assembly with the caption burned in, so no recipe runs."
+      "note": "Four seconds from the approved frame with the line spoken, native sound. Router reported 118.16 credits. The export after it is local ffmpeg assembly with the caption burned in, so no recipe runs."
     }
   ],
   "library": {
@@ -44,16 +48,31 @@
             "distinguishingDetails": "Small silver hoop earrings"
           },
           "build": "Average height, athletic and relaxed",
-          "wardrobeDefaults": ["Olive utility jacket over a white tee", "Oatmeal knit sweater and jeans"],
+          "wardrobeDefaults": [
+            "Olive utility jacket over a white tee",
+            "Oatmeal knit sweater and jeans"
+          ],
           "voice": {
             "style": "Speaks like a friend recommending something, never hype",
             "pace": "Unhurried with natural pauses",
-            "phrasesUsed": ["Honestly", "I checked"],
-            "phrasesAvoided": ["You won't believe"]
+            "phrasesUsed": [
+              "Honestly",
+              "I checked"
+            ],
+            "phrasesAvoided": [
+              "You won't believe"
+            ]
           },
-          "vibe": ["warm", "direct", "grounded"],
+          "vibe": [
+            "warm",
+            "direct",
+            "grounded"
+          ],
           "backstory": "Commutes forty minutes each way and tries things before she talks about them.",
-          "boundaries": ["No claims about health outcomes", "No competitor names"],
+          "boundaries": [
+            "No claims about health outcomes",
+            "No competitor names"
+          ],
           "visualCore": "Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings."
         }
       }
@@ -65,7 +84,11 @@
           "name": "Ridgeline 32 oz insulated bottle",
           "appearance": "a matte dark green steel bottle with a black screw cap",
           "link": "https://example.com/ridgeline",
-          "allowedClaims": ["Keeps drinks cold 24 hours", "Fits a car cup holder", "Dishwasher safe"]
+          "allowedClaims": [
+            "Keeps drinks cold 24 hours",
+            "Fits a car cup holder",
+            "Dishwasher safe"
+          ]
         }
       }
     ],
@@ -79,8 +102,38 @@
       }
     ]
   },
-  "cost": null,
-  "outputs": [],
-  "flaws": [],
-  "madeBy": "Not yet generated: waiting for the maintainer's run on Comfy Router."
+  "cost": {
+    "balanceBeforeCredits": 3178,
+    "balanceAfterCredits": 3053,
+    "credits": 125,
+    "usd": 0.6,
+    "measuredOn": "2026-12-20",
+    "verificationRow": "2026-12-20 13:38, gallery example ridgeline-quick-ad"
+  },
+  "outputs": [
+    {
+      "kind": "export",
+      "file": "ridgeline-quick-ad.mp4",
+      "caption": "The finished Quick Ad: one four-second talking clip with the caption burned in",
+      "sha256": "6c5d6025ceeade4a00d8bb2680125c4543083b79e19b87d8aca9e7146046260d",
+      "width": 1080,
+      "height": 1920,
+      "durationSeconds": 4.04
+    },
+    {
+      "kind": "still",
+      "file": "frame.jpg",
+      "caption": "The frame, made from the bible and the product line with no reference image",
+      "sha256": "07f21f8ae645523781caf1ed234d09e5423710d8deb5f9b39215b87c48b0d259",
+      "width": 576,
+      "height": 1024
+    }
+  ],
+  "flaws": [
+    "No face is locked in a new Library, so this is Avery as one text-to-image run drew her from her description. Another run draws a different woman who fits the same words; lock a face to keep her.",
+    "The bottle has no handle, logo, or size marking, so it reads as a generic green bottle. Nothing in the frame says 32 oz.",
+    "The line fills all four seconds with no pause before or after it, and the clip is nearly the whole cost: 118 of the 125 credits.",
+    "A transcription heard the line word for word; nobody has listened to how the voice sounds."
+  ],
+  "madeBy": "An agent driving the studio's tools with the maintainer's approval; Comfy Router, credits only."
 }

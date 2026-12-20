@@ -1,11 +1,12 @@
 /**
- * The gallery (v0.2 F10): the examples folder schema, the shipped draft, the loader's problems, the
- * static site (drafts "not yet generated"), and "Start from this example" through the routes: the
- * example's Library items into this Library, then `POST /api/projects` with the inbound context.
+ * The gallery (v0.2 F10): the examples folder schema, the shipped examples (published ones with files
+ * that match their recorded hashes), the loader's problems, the static site (drafts "not yet
+ * generated"), and "Start from this example" through the routes: the example's Library items into
+ * this Library, then `POST /api/projects` with the inbound context.
  */
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,11 +29,12 @@ registerHooks({
 const EXAMPLES = resolve("examples");
 const SHA = "a".repeat(64);
 
+/** The shipped Quick Ad example as it was before its real run: a draft, with no outputs, cost, or flaws. */
 async function shippedDraft(): Promise<GalleryExampleInput> {
   const { examples } = await loadGallery(EXAMPLES);
-  const draft = examples.find((example) => example.id === "ridgeline-quick-ad");
-  assert.ok(draft, "the draft example ships in examples/");
-  return draft;
+  const shipped = examples.find((example) => example.id === "ridgeline-quick-ad");
+  assert.ok(shipped, "the Quick Ad example ships in examples/");
+  return { ...shipped, status: "draft", cost: null, outputs: [], flaws: [] };
 }
 
 function published(base: GalleryExampleInput): GalleryExampleInput {
@@ -50,15 +52,28 @@ function published(base: GalleryExampleInput): GalleryExampleInput {
 }
 
 describe("gallery schema", () => {
-  test("the shipped examples all pass; the one draft has no outputs or cost and uses only the invented persona", async () => {
+  test("the shipped examples all pass: a published one has its cost, an export, flaws, and files that match their hashes; a draft has none; only the invented persona", async () => {
     const { examples, problems } = await loadGallery(EXAMPLES);
     assert.deepEqual(problems, []);
     assert.ok(examples.length >= 1);
+    for (const example of examples) {
+      for (const character of example.library.characters) assert.equal(character.bible.name, "Avery Lane", `${example.id} uses the invented persona`);
+      if (example.status === "draft") {
+        assert.equal(example.cost, null);
+        assert.deepEqual(example.outputs, []);
+        continue;
+      }
+      assert.ok(example.cost, `${example.id} records its cost`);
+      assert.ok(example.flaws.length > 0, `${example.id} lists its flaws`);
+      assert.ok(example.outputs.some((output) => output.kind === "export"), `${example.id} includes its export`);
+      for (const output of example.outputs) {
+        const hash = createHash("sha256").update(readFileSync(join(EXAMPLES, example.id, output.file))).digest("hex");
+        assert.equal(hash, output.sha256, `${example.id}/${output.file} matches its recorded SHA-256`);
+      }
+    }
     const draft = await shippedDraft();
-    assert.equal(draft.status, "draft");
-    assert.equal(draft.cost, null);
-    assert.deepEqual(draft.outputs, []);
     assert.equal(exampleStatusLabel({ status: "draft" }), "Not yet generated");
+    assert.equal(exampleStatusLabel({ status: "published" }), "Generated");
     assert.deepEqual(exampleLibraryItems(GalleryExampleSchema.parse(draft)).map((item) => item.name), ["Avery Lane", "Ridgeline 32 oz insulated bottle", "Bright kitchen counter"]);
   });
 
@@ -188,12 +203,17 @@ describe("gallery routes: start from this example", () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
-  test("lists the draft as not yet generated, seeds a project from it, and reuses the Library items the second time", async () => {
-    const listed = (await (await routes.gallery.GET(new Request("http://localhost:3000/api/gallery"))).json()) as { examples: { id: string; statusLabel: string; outputs: unknown[] }[]; problems: unknown[] };
+  test("lists the example with its status and serves its files, seeds a project from it, and reuses the Library items the second time", async () => {
+    const listed = (await (await routes.gallery.GET(new Request("http://localhost:3000/api/gallery"))).json()) as { examples: { id: string; status: string; statusLabel: string; outputs: { file: string }[] }[]; problems: unknown[] };
     assert.deepEqual(listed.problems, []);
-    const draft = listed.examples.find((example) => example.id === "ridgeline-quick-ad");
-    assert.ok(draft);
-    assert.equal(draft.statusLabel, "Not yet generated");
+    const shipped = listed.examples.find((example) => example.id === "ridgeline-quick-ad");
+    assert.ok(shipped);
+    assert.equal(shipped.statusLabel, shipped.status === "draft" ? "Not yet generated" : "Generated");
+    for (const output of shipped.outputs) {
+      const served = await routes.file.GET(new Request(`http://localhost:3000/api/gallery/ridgeline-quick-ad/files/${output.file}`), params({ id: "ridgeline-quick-ad", name: output.file }));
+      assert.equal(served.status, 200, `${output.file} is served`);
+      await served.arrayBuffer();
+    }
 
     const startOnce = async () => {
       const prepared = await routes.start.POST(post("/api/gallery/ridgeline-quick-ad/start", {}), params({ id: "ridgeline-quick-ad" }));
