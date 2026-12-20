@@ -115,7 +115,8 @@ export async function exampleFileResponse(request: Request, example: GalleryExam
  * Makes sure this Library has the example's characters, products, and sets: an unarchived item of
  * the same kind and name owned by the caller is reused unchanged; anything missing is created from
  * the example (with its first document version). Returns the inbound context that starts a project
- * from the example with those items, for `POST /api/projects`.
+ * from the example with those items (and each character's wardrobe from the example, which
+ * `startProject` records on the new project's link), for `POST /api/projects`.
  */
 export function prepareExampleInbound(context: ToolContext, example: GalleryExample): { inbound: InboundContextInput; created: string[]; reused: string[] } {
   const { store } = context;

@@ -10,8 +10,8 @@ import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import { afterEach, describe, test } from "node:test";
 import { toFailure } from "@creator-lab/core/domain/failure";
-import { InboundContextSchema, resolveLibraryRefs } from "@creator-lab/core/domain/inbound";
-import { createCharacter, createProduct, setLibraryItemArchived } from "@creator-lab/core/domain/library";
+import { InboundContextSchema, LibraryRefSchema, resolveLibraryRefs, seedLink } from "@creator-lab/core/domain/inbound";
+import { createCharacter, createProduct, linkToProject, setLibraryItemArchived } from "@creator-lab/core/domain/library";
 import { DEFAULT_OWNER_ID } from "@creator-lab/core/domain/owner";
 import { AppIdSchema, MAX_PROJECT_DEPTH, type Project, checkParent, createProject, setProjectParent } from "@creator-lab/core/domain/project";
 import { createPluginRegistry } from "@creator-lab/core/registry";
@@ -197,6 +197,83 @@ describe("inbound context", () => {
     assert.equal(project.brief, null);
     assert.equal(links.length, 1);
     assert.deepEqual(store.documents.list("brief", project.id), []);
+  });
+});
+
+describe("inbound context: a character's wardrobe (A30)", () => {
+  const source = { kind: "gallery" as const, ref: "ridgeline-quick-ad" };
+  const JACKET = "Olive utility jacket over a white tee";
+
+  test("the schema: a character ref takes an optional wardrobe; a product or set ref cannot; refs from before still parse", () => {
+    const id = randomUUID();
+    const before = { libraryRefs: [{ kind: "character", id }, { kind: "product", id: randomUUID() }, { kind: "set", id: randomUUID() }], source };
+    assert.deepEqual(InboundContextSchema.parse(before).libraryRefs, before.libraryRefs, "a payload from the current build parses unchanged");
+    const parsed = LibraryRefSchema.parse({ kind: "character", id, wardrobe: `  ${JACKET} ` });
+    assert.deepEqual(parsed, { kind: "character", id, wardrobe: JACKET }, "trimmed like every text field");
+    const issues = (ref: unknown) => {
+      const result = InboundContextSchema.safeParse({ libraryRefs: [ref], source });
+      return result.success ? [] : result.error.issues.map((issue) => issue.message);
+    };
+    assert.deepEqual(issues({ kind: "product", id, wardrobe: JACKET }), ["Only a character takes a wardrobe; a product or set ref has none."]);
+    assert.deepEqual(issues({ kind: "set", id, wardrobe: JACKET }), ["Only a character takes a wardrobe; a product or set ref has none."]);
+    assert.equal(issues({ kind: "product", id, color: "green" }).length, 1, "other unknown keys are still refused");
+    assert.equal(issues({ kind: "character", id, wardrobe: "  " }).length, 1, "a blank wardrobe is refused, not stored");
+    assert.equal(issues({ kind: "character", id, wardrobe: "x".repeat(301) }).length, 1);
+    assert.equal(issues({ kind: "person", id }).length, 1);
+  });
+
+  test("seedLink (pure): records a character ref's wardrobe through chooseWardrobe and leaves everything else alone", () => {
+    const now = clock();
+    const avery = createCharacter(randomUUID(), averyBible(), now());
+    const product = createProduct(randomUUID(), ridgelineProduct(), now());
+    const projectId = randomUUID();
+    const link = linkToProject(projectId, avery, now());
+    const seeded = seedLink(link, { kind: "character", id: avery.id, wardrobe: JACKET }, 50);
+    assert.equal(seeded.kind === "character" && seeded.wardrobe, JACKET);
+    assert.equal(seeded.revision, link.revision + 1);
+    assert.equal(seeded.updatedAt, 50);
+    assert.equal(link.kind === "character" && link.wardrobe, null, "the input link is not mutated");
+    assert.equal(seedLink(link, { kind: "character", id: avery.id }, 50), link, "no wardrobe: the same link");
+    assert.equal(seedLink(seeded, { kind: "character", id: avery.id, wardrobe: JACKET }, 60), seeded, "the same wardrobe again is a no-op (chooseWardrobe)");
+    const sheeted = { ...seeded, sheetAssetId: randomUUID(), sheetApprovedAt: 55 } as typeof seeded;
+    const changed = seedLink(sheeted, { kind: "character", id: avery.id, wardrobe: "Oatmeal knit sweater and jeans" }, 70);
+    assert.equal(changed.kind === "character" && changed.sheetAssetId, null, "a different wardrobe withdraws an approved sheet, as chooseWardrobe does");
+    const productLink = linkToProject(projectId, product, now());
+    assert.equal(seedLink(productLink, { kind: "product", id: product.id }, 50), productLink);
+    assert.throws(() => seedLink(productLink, { kind: "character", id: product.id, wardrobe: JACKET }, 50), failure("invalid", /linked as a product/));
+    assert.throws(() => seedLink(link, { kind: "character", id: product.id, wardrobe: JACKET }, 50), failure("invalid", /This link is for/));
+  });
+
+  test("startProject records the wardrobe on the new character link in the same transaction; get_project_state shows it; the Library item is unchanged", async () => {
+    const { store, now, tools } = setup();
+    const avery = store.library.create(createCharacter(randomUUID(), averyBible(), now()));
+    const product = store.library.create(createProduct(randomUUID(), ridgelineProduct(), now()));
+    const { project, links } = startProject(tools, {
+      name: "Ridgeline Quick Ad (from example)",
+      appId: "ugc-creator",
+      inbound: { libraryRefs: [{ kind: "character", id: avery.id, wardrobe: JACKET }, { kind: "product", id: product.id }], source },
+    });
+    assert.equal(links[0].kind === "character" && links[0].wardrobe, JACKET, "the returned link has it");
+    const stored = store.library.getLink(project.id, avery.id);
+    assert.equal(stored?.kind === "character" && stored.wardrobe, JACKET, "and so does the stored one");
+    assert.equal(store.library.getLink(project.id, product.id)?.kind, "product");
+    const state = await callTool(tools, "get_project_state", { projectId: project.id });
+    assert.ok(state.ok);
+    const { characters } = state.output as { characters: { item: { id: string }; link: { wardrobe: string | null } }[] };
+    assert.deepEqual(characters.map((entry) => [entry.item.id, entry.link.wardrobe]), [[avery.id, JACKET]]);
+    assert.deepEqual(store.library.getRequired(avery.id), avery, "the wardrobe belongs to the project link, not the Library character");
+
+    const plain = startProject(tools, { name: "No wardrobe", inbound: { libraryRefs: [{ kind: "character", id: avery.id }], source } });
+    assert.equal(plain.links[0].kind === "character" && plain.links[0].wardrobe, null, "without a wardrobe, exactly as before");
+    assert.equal(plain.links[0].revision, 0);
+  });
+
+  test("a wardrobe on a product ref is refused before anything is created", () => {
+    const { store, now, tools } = setup();
+    const product = store.library.create(createProduct(randomUUID(), ridgelineProduct(), now()));
+    const refused = () => startProject(tools, { name: "Seeded", inbound: { libraryRefs: [{ kind: "product", id: product.id, wardrobe: JACKET } as never], source } });
+    assert.throws(refused, /Only a character takes a wardrobe/);
+    assert.equal(store.projects.list().length, 0);
   });
 });
 
