@@ -5,12 +5,14 @@
  * walks the recording path one step at a time: the recording (chained on the 5 s mock), its
  * approval, the transcription, the edit list and where to review it, the b-roll clips in its
  * windows, and the export. A second eval has no transcription recipe that can run: the refusal is
- * passed on once and the component build is offered. The last tests pick the path up from wherever
+ * passed on once and the component build is offered; a third has Fish Audio in the catalog with no
+ * Comfy key, so only the component build is offered (A31). The last tests pick the path up from wherever
  * a project already is.
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { addTakeCandidates } from "@creator-lab/core/domain/content";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
@@ -19,11 +21,12 @@ import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
 import { CREATIVE_DIRECTOR_PROMPT, type ScriptedModel, loadSnapshot, nextStage, say, scriptedModel, stagePrompt, toolUse } from "@/server/agent";
 import { STATE_OPEN } from "@/server/agent/prompts/creative-director";
 import { importImage } from "@/server/media/images";
-import { callTool } from "@/server/tools";
+import { callTool, createGenerationContext } from "@/server/tools";
 import { type Harness, type TurnResult, agentHarness, approveProposal, latestState, resultJson, runTurn, toolResultFor } from "./support/agent-harness";
 import { CUTAWAY_BEATS } from "./support/cutaway-fixtures";
 import { RIDGELINE_APPEARANCE, averyBible, generateAssets } from "./support/domain-fixtures";
 
+const workflowsDir = fileURLToPath(new URL("../packages/recipes/workflows", import.meta.url));
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   while (cleanups.length) cleanups.pop()!();
@@ -351,6 +354,32 @@ describe("agent evals: a recording with cutaways", () => {
     );
     usage(t, "switch to the component build", component);
     assert.deepEqual(component.proposals[0].target, { kind: "shot", contentId, beatIndex: 1, slot: "clip" });
+  });
+
+  test("no Comfy key on the real catalog: Fish Audio is listed but cannot run, so only the clip-per-beat build is offered (A31)", async (t) => {
+    const harness = cutawayHarness();
+    const contentId = await adWithApprovedStills(harness);
+    // The starter catalog as an install without mocks sees it: Fish Audio transcribe-2-pro is there, no Comfy key is set.
+    const base = createGenerationContext(harness.store, { workflowsDir });
+    const keyless: Harness = { ...harness, tools: { ...harness.tools, generation: { ...base, recipes: async () => (await base.recipes()).filter((recipe) => recipe.kind !== "mock") } } };
+    assert.ok((await keyless.tools.generation!.recipes()).some((recipe) => recipe.capability === "speech_to_text"), "a transcription recipe is in the catalog");
+    const turn = clean(
+      await runTurn(
+        keyless,
+        "The stills are good. What's next?",
+        scriptedModel([
+          (params) => {
+            const state = latestState(params);
+            assert.doesNotMatch(state, /two ways to build/);
+            assert.match(state, /A recording with cutaways cannot be made here yet: no transcription recipe can run/);
+            assert.match(state, new RegExp(`Propose the clip for beat 1: generate_clip with contentId ${contentId} and beatIndex 1`));
+            return say("Next is beat 1's clip from its approved frame. Shall I propose it?");
+          },
+        ]),
+      ),
+    );
+    usage(t, "the offer with no Comfy key", turn);
+    assert.deepEqual(turn.toolCalls, []);
   });
 });
 

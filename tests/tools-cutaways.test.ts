@@ -80,9 +80,11 @@ describe("the transcription recipes", () => {
     const clip = await importClip(context.store, context.project.id, { color: "blue", width: 360, height: 640, rate: 24, seconds: 2, audio: true }, context.now());
     context.store.content.update(addTakeCandidates(context.store.content.getRequired(ad.id), [clip.id], context.now()));
     await ok(context.tools, "approve", { kind: "take", contentId: ad.id, assetId: clip.id });
-    // Without a Comfy key nothing can transcribe: the tools layer's generic refusal (B32 asks it to
-    // name Fish's needs instead), and with Fish named, the placement's reason.
-    assert.match(await refused(context.tools, "transcribe_take", { contentId: ad.id }), /No configured recipe can do speech to text/);
+    // Without a Comfy key nothing can transcribe: what Fish needs (A31), and with Fish named, the placement's reason.
+    assert.equal(
+      await refused(context.tools, "transcribe_take", { contentId: ad.id }),
+      "Transcription uses Fish Audio transcribe-2-pro on Comfy Cloud, which needs a Comfy API key in Settings and a Comfy plan with API access.",
+    );
     assert.match(await refused(context.tools, "transcribe_take", { contentId: ad.id, recipeId: FISH_TRANSCRIBE_ID }), /Fish Audio transcribe-2-pro \(partner node\) on Comfy Cloud cannot run on Comfy Cloud: needs a Comfy API key in Settings\./);
   });
 });

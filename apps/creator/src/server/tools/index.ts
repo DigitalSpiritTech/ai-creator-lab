@@ -45,6 +45,7 @@ import { serverPlugins } from "@/plugins/server";
 
 export { createToolContext, type GenerationContext, type Tool, type ToolContext } from "@/server/tools/registry";
 export { createGenerationContext } from "@/server/tools/generation-context";
+export { type TranscriptionAvailability, transcriptionAvailability } from "@/server/tools/cutaways";
 
 /**
  * Every tool the assistant is offered, in roster order: get_project_state, save_brief,

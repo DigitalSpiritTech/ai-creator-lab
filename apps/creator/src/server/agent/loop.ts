@@ -26,7 +26,7 @@ import { agentToolNames, agentTools } from "@/server/agent/tools";
 import { type ProjectAssistant, pluginState, projectAssistant } from "@/server/agent/plugin-stage";
 import { serverPlugins } from "@/plugins/server";
 import { conversationsOf } from "@/server/store/conversations";
-import { type ToolContext, callTool, getTool } from "@/server/tools";
+import { type ToolContext, callTool, getTool, transcriptionAvailability } from "@/server/tools";
 
 export interface AgentTurnInput {
   projectId: string;
@@ -228,13 +228,16 @@ interface TurnView {
 }
 
 /**
- * Whether any transcription recipe can run, by the same test `transcribe_take` applies (a
- * `speech_to_text` recipe in the catalog). Unknown without a generation context or on a failure.
+ * Whether a transcription of the project's Ad can run, as `transcribe_take` decides it
+ * (`transcriptionAvailability`: the same recipe choice, placement, and executor lookup). Unknown
+ * without a generation context, without an Ad, or on a failure.
  */
-async function turnView(context: ToolContext): Promise<TurnView> {
+async function turnView(context: ToolContext, projectId: string): Promise<TurnView> {
   if (!context.generation) return {};
+  const content = loadSnapshot(context.store, projectId)?.content;
+  if (!content) return {};
   try {
-    return { transcriptionRunnable: (await context.generation.recipes()).some((recipe) => recipe.capability === "speech_to_text") };
+    return { transcriptionRunnable: (await transcriptionAvailability(context, { projectId, contentId: content.id })).runnable };
   } catch {
     return {};
   }
@@ -294,7 +297,7 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
   const project = context.store.projects.getRequired(projectId);
   const contentTypeId = serverPlugins.contentTypeForApp(project.appId)?.id;
   // The state is sent, not stored: it goes ahead of the user's words in the last message.
-  const view = plugin ? {} : await turnView(context);
+  const view = plugin ? {} : await turnView(context, projectId);
   let lastState = stateBlock(context, projectId, window.omittedTurns, plugin, view);
   let messages: ApiMessage[] = toApiMessages(window.messages);
   const last = messages.at(-1)!;
