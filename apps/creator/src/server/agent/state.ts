@@ -2,7 +2,8 @@
  * The project as the creative director sees it each turn: a compact snapshot read from the store,
  * the next step in the 13-step UGC Creator flow, and guidance for that step (the tools to call with
  * their ids, so the model never writes its own identity prompt). A Video Studio project (content
- * type `video`) follows the Video's flow in `video-stage.ts`.
+ * type `video`) follows the Video's flow in `video-stage.ts`; an Ad's second way to build, the
+ * recording with cutaways, is in `recording-stage.ts`.
  * @packageDocumentation
  */
 import type { ContentPiece } from "@creator-lab/core/domain/content";
@@ -16,6 +17,7 @@ import { UGC_AD_STEPS, type UgcAdStepId } from "@creator-lab/content-ugc-ad";
 import type { PluginRegistry } from "@creator-lab/core/registry";
 import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
+import { type RecordingView, loadRecording, recordingStage, recordingStateLine } from "@/server/agent/recording-stage";
 import { beatStage, referenceStage, running, short, waiting } from "@/server/agent/stage-shared";
 import { VIDEO_CONTENT_TYPE, type VideoStepId, isShort, nextVideoStage, videoStateLines } from "@/server/agent/video-stage";
 
@@ -45,6 +47,13 @@ export interface ProjectSnapshot {
   libraryProducts: ProductItem[];
   /** This project's recipe preferences by capability. */
   preferences: ProjectPreferences;
+  /** An Ad's recording-with-cutaways path: the recording, its transcript, the edit list's version, and exports of each kind. */
+  recording?: RecordingView;
+  /**
+   * Whether any transcription (speech to text) recipe can run, as `transcribe_take` decides it. Set by
+   * the agent loop from the generation context each turn; unknown (undefined) is read as runnable.
+   */
+  transcriptionRunnable?: boolean;
 }
 
 /** Reads the snapshot. Returns undefined when the project does not exist. The content type comes from the project's App through `registry`. */
@@ -119,6 +128,7 @@ export function loadSnapshot(store: Store, projectId: string, registry: Pick<Plu
     libraryCharacters: library.filter((item): item is CharacterItem => item.kind === "character"),
     libraryProducts: library.filter((item): item is ProductItem => item.kind === "product"),
     preferences: store.preferences.get(projectId),
+    ...(content && !video ? { recording: loadRecording(store, content) } : {}),
   };
 }
 
@@ -234,12 +244,17 @@ export function nextStage(snapshot: ProjectSnapshot): Stage {
   if (content.scriptVersion !== script.version) {
     return { ...stepOf("shots"), guidance: `The script is at version ${script.version} but the Ad uses ${content.scriptVersion}: call plan_shots with contentId ${content.id} to bring it up to date.` };
   }
-  const beat = beatStage(snapshot, content, script, character.item, stepOf);
-  if (beat) return beat;
-  if (snapshot.completedExports === 0) {
-    return { ...stepOf("assemble"), guidance: `Every beat has an approved clip${content.shots.some((shot) => shot.voice.state === "approved") ? " and the voice-overs are approved" : ""}. Offer to assemble: assemble_ad with contentId ${content.id} (captions on by default).` };
-  }
-  return { ...stepOf("next"), guidance: "Offer another ad in this project, or a new project with the same character." };
+  // The component build: a clip per beat, voice-overs, then the export.
+  const component = (): Stage => {
+    const beat = beatStage(snapshot, content, script, character.item, stepOf);
+    if (beat) return beat;
+    if (snapshot.completedExports === 0) {
+      return { ...stepOf("assemble"), guidance: `Every beat has an approved clip${content.shots.some((shot) => shot.voice.state === "approved") ? " and the voice-overs are approved" : ""}. Offer to assemble: assemble_ad with contentId ${content.id} (captions on by default).` };
+    }
+    return { ...stepOf("next"), guidance: "Offer another ad in this project, or a new project with the same character." };
+  };
+  // The recording with cutaways, when it was chosen or is offered beside the component build.
+  return recordingStage(snapshot, content, script, stepOf, component) ?? component();
 }
 
 /** The snapshot as compact text for the system prompt, ids included so tools can be called. */
@@ -294,6 +309,8 @@ export function renderSnapshot(snapshot: ProjectSnapshot): string {
       return `beat ${shot.beatIndex} still ${describe(shot.still)}, clip ${describe(shot.clip)}${voice}`;
     });
     lines.push(`${content.mode === "quick" ? "Quick Ad" : "Ad"}: "${content.title}" (contentId ${content.id}, script v${content.scriptVersion}): ${shots.join("; ")}.`);
+    const recording = recordingStateLine(snapshot, content);
+    if (recording) lines.push(recording);
   }
   const preferred = Object.entries(snapshot.preferences.recipes);
   if (preferred.length) {

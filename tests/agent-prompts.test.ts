@@ -182,14 +182,17 @@ describe("creative director prompt", () => {
       "what to look for",
       "12. Voice-overs",
       "14. Next piece",
+      "A recording with cutaways",
+      "do not retry, and offer the clip-per-beat build",
       "set_recipe_preference",
       "regenerate_with",
       "never needs a re-brief",
     ]) {
       assert.ok(CREATIVE_DIRECTOR_PROMPT.includes(phrase), phrase);
     }
-    // The model-override rules (F3) added about 650 characters to the cached prompt, the Quick Ad (F11) about 900.
-    assert.ok(CREATIVE_DIRECTOR_PROMPT.length < 14_500, `${CREATIVE_DIRECTOR_PROMPT.length} characters`);
+    // The model-override rules (F3) added about 650 characters to the cached prompt, the Quick Ad (F11) about 900,
+    // the recording with cutaways (C13) about 1,200; its step-by-step guidance travels in the project state instead.
+    assert.ok(CREATIVE_DIRECTOR_PROMPT.length < 15_800, `${CREATIVE_DIRECTOR_PROMPT.length} characters`);
   });
 
   test("stage guidance follows project state and points the face lock at the tool that renders its prompt", async () => {

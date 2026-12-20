@@ -93,7 +93,7 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     "Example: beat 1's talking clip is approved and beat 2 is b-roll with a line.",
   ].join(" "),
   approve: [
-    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, or this project's reference sheet. The other candidates are archived. Only when the user chose that candidate.",
+    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, the Ad's talking recording for a recording with cutaways (kind take, contentId, assetId), or this project's reference sheet. The other candidates are archived. Only when the user chose that candidate.",
     'Example: "approve the first sheet" gives kind sheet, the asset id, projectId, and characterId.',
   ].join(" "),
   archive_asset: [
@@ -106,7 +106,7 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   ].join(" "),
   assemble_ad: [
     "Join the approved clips in order into the final 1080 x 1920 MP4 with the on-screen text burned in (captions false to skip, mute true to drop audio) and approved voice-overs mixed over their clips, and save it as an export. Every beat needs an approved clip first; a beat with a line and no approved voice-over exports with ambient sound only.",
-    "strategy take_cutaways instead keeps the approved talking recording whole with its own sound and cuts the b-roll clips in at the edit decision list's windows; exporting again after an EDL edit regenerates nothing.",
+    "strategy take_cutaways instead keeps the approved talking recording whole with its own sound and cuts the b-roll clips in at the edit decision list's windows (each window's beat needs an approved clip; talking beats need none); exporting again after an EDL edit regenerates nothing.",
     "Example: all clips are approved and the user asks for the final ad.",
   ].join(" "),
   list_assets: ["List assets, newest first, filtered by project, kind, state, or recipe.", 'Example: the user asks "what did I archive?"'].join(" "),
@@ -161,15 +161,15 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     'Example: "quick ad: Ridgeline 32 oz bottle keeps drinks cold 24 hours, for commuters on TikTok" gives productSummary "Ridgeline 32 oz bottle keeps drinks cold 24 hours" and audience "Commuters, on TikTok".',
   ].join(" "),
   generate_take: [
-    `Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order. Approve one with approve kind take. ${PROPOSAL_NOTE}`,
-    'Example: the user wants one natural continuous delivery with b-roll cut over it instead of separate clips per beat.',
+    `Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). Longer than its recipe makes in one run, it is chained in segments and priced as a whole; a recipe that cannot make the length is refused with the ones that can. Leave recipeId out unless the user named a model. Approve one with approve kind take. ${PROPOSAL_NOTE}`,
+    'Example: the stills are approved and the user chose one natural continuous delivery with b-roll cut over it instead of a clip per beat.',
   ].join(" "),
   transcribe_take: [
-    `Propose a transcription of the approved talking recording with word timestamps, so the beats can be placed on it; then save_edl drafts the edit decision list. ${PROPOSAL_NOTE}`,
-    "Example: the recording is approved and the user asks to line the b-roll up with what was said.",
+    `Propose a transcription of the approved talking recording with word timestamps, so the beats can be placed on it; then save_edl drafts the edit decision list. Leave recipeId out. When no transcription recipe can run it is refused with what each is waiting for: say so, do not call it again, and offer the clip-per-beat build. ${PROPOSAL_NOTE}`,
+    "Example: the recording is approved and not transcribed yet.",
   ].join(" "),
   save_edl: [
-    "Draft the Ad's edit decision list from the recording's transcript (draft true, or the first save), or save edited windows ({ beatIndex, start, end } in seconds on the recording, b-roll and text card beats only) and captions ({ start, end, text }). Each save is a new version; nothing is generated. Then assemble_ad with strategy take_cutaways.",
+    "Draft the Ad's edit decision list from the recording's transcript (draft true, or the first save), or save edited windows ({ beatIndex, start, end } in seconds on the recording, b-roll and text card beats only) and captions ({ start, end, text }). Each save is a new version; nothing is generated. The user reviews it in the Documents tab (the edit list). Each beat in a window needs an approved clip, then assemble_ad with strategy take_cutaways.",
     'Example: the user says "start the dishwasher shot two seconds later", so save the windows with that window moved by 2 s and export again.',
   ].join(" "),
   derive_short: [
