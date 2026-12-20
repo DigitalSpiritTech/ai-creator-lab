@@ -14,7 +14,7 @@ import { JobSchema } from "@creator-lab/core/domain/job";
 import { ChainViewSchema } from "@creator-lab/executors/chain";
 import { chainView } from "@/server/generation/chain";
 import { fail } from "@creator-lab/core/domain/failure";
-import { InboundContextSchema, resolveLibraryRefs } from "@creator-lab/core/domain/inbound";
+import { InboundContextSchema, resolveLibraryRefs, seedLink } from "@creator-lab/core/domain/inbound";
 import {
   type CharacterItem,
   CharacterItemSchema,
@@ -180,7 +180,8 @@ function installedApps(registry: Pick<PluginRegistry, "contentTypes">): string {
  * Creates a project in an installed App for the context's owner. With `parentProjectId`, the parent
  * must exist, have the same owner, and not be inside this project. With `inbound`, the project is
  * seeded in the same transaction: the brief is saved as its first document version and each Library
- * item named is linked (each must exist, match its kind, and not be archived), and the origin is
+ * item named is linked (each must exist, match its kind, and not be archived), with a character
+ * ref's wardrobe recorded on its link (`seedLink`, through `chooseWardrobe`), and the origin is
  * recorded on the project. The gallery's "start from example" calls this with an example's context.
  */
 export function startProject(
@@ -207,8 +208,12 @@ export function startProject(
         project = store.projects.update(saveBrief(project, data.inbound.brief, time));
         recordDocument(context, "brief", project.id, briefContent(project.brief!));
       }
-      for (const item of resolveLibraryRefs(data.inbound.libraryRefs, ownerId, (itemId) => store.library.get(itemId))) {
-        links.push(store.library.link(linkToProject(project.id, item, time)));
+      const refs = data.inbound.libraryRefs;
+      for (const [index, item] of resolveLibraryRefs(refs, ownerId, (itemId) => store.library.get(itemId)).entries()) {
+        // The project is new, so each link is too; a character ref's wardrobe is recorded on it here.
+        const linked = store.library.link(linkToProject(project.id, item, time));
+        const seeded = seedLink(linked, refs[index], time);
+        links.push(seeded === linked ? linked : store.library.updateLink(seeded));
       }
     }
     return { project, links };

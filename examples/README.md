@@ -22,13 +22,13 @@ examples/<id>/
 | `appId`, `mode` | The App (`ugc-creator`) and, for an Ad, `full` or `quick` (a Quick Ad) |
 | `brief` | The project brief: product summary, audience, platforms, tone |
 | `recipes` | The recipe for each step, in the order they ran (`step`, `capability`, `recipeId`, optional `backend` and `note`). A draft lists the planned ones |
-| `library` | The Library items it starts from, as their fields: `characters` (key, bible, optional wardrobe), `products` (key, product card without images), `sets` (key, name and notes) |
+| `library` | The Library items it starts from, as their fields: `characters` (key, bible, optional wardrobe: what they wear in this example, carried into the project it starts), `products` (key, product card without images), `sets` (key, name and notes) |
 | `cost` | Settled from the Comfy credit balance read before and after the run, never from estimates: `balanceBeforeCredits`, `balanceAfterCredits`, `credits` (before minus after), `usd` (at 210 credits per USD), `measuredOn`, and the matching `docs/VERIFICATION.md` row. `null` for a draft |
 | `outputs` | The files made: `kind` (export, still, clip, sheet, face, body, product), `file`, `caption`, `sha256`, `width`, `height`, and `durationSeconds` for video. A published example includes its export |
 | `flaws` | What is wrong with the outputs, in plain words. A published example lists at least one line, even if it is "none seen at full size" |
 | `madeBy` | Optional: who made it and with what |
 
-"Start from this example" in the app puts the example's characters, products, and sets into your Library (reusing items with the same kind and name), then creates a project with `POST /api/projects` and the inbound context: the brief as version 1 and those items linked. A Quick Ad example opens on the Quick Ad tab. Nothing is generated until you approve it.
+"Start from this example" in the app puts the example's characters, products, and sets into your Library (reusing items with the same kind and name), then creates a project with `POST /api/projects` and the inbound context: the brief as version 1, those items linked, and each character's `wardrobe` (when the example gives one) recorded as that character's wardrobe in the new project, so the frames are told what they wear. The wardrobe belongs to the project, not the Library character: a reused character keeps its bible as it is. A Quick Ad example opens on the Quick Ad tab. Nothing is generated until you approve it.
 
 ## Publishing an example after a real run
 

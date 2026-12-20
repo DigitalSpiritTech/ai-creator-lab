@@ -4,6 +4,7 @@
  * example's Library items into this Library, then `POST /api/projects` with the inbound context.
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -11,6 +12,7 @@ import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { type GalleryExampleInput, GalleryExampleSchema, exampleInbound, exampleLibraryItems, exampleStatusLabel } from "@creator-lab/core/domain/gallery";
+import { InboundContextSchema } from "@creator-lab/core/domain/inbound";
 import { loadGallery } from "@/server/gallery";
 import { escapeHtml, renderExamplePage, renderGallerySite } from "@/server/gallery-site";
 
@@ -84,12 +86,16 @@ describe("gallery schema", () => {
     assert.deepEqual(exampleInbound(draft, ids), {
       brief: draft.brief,
       libraryRefs: [
-        { kind: "character", id: "c1" },
+        { kind: "character", id: "c1", wardrobe: "Olive utility jacket over a white tee" },
         { kind: "product", id: "p1" },
         { kind: "set", id: "s1" },
       ],
       source: { kind: "gallery", ref: "ridgeline-quick-ad" },
     });
+    const uuids = { "character:avery-lane": randomUUID(), "product:ridgeline-32": randomUUID(), "set:kitchen-counter": randomUUID() };
+    assert.ok(InboundContextSchema.safeParse(exampleInbound(draft, uuids)).success, "the inbound context the start route returns parses");
+    const bare = GalleryExampleSchema.parse({ ...draft, library: { ...draft.library, characters: draft.library.characters.map((entry) => ({ key: entry.key, bible: entry.bible })) } });
+    assert.deepEqual(exampleInbound(bare, ids).libraryRefs?.[0], { kind: "character", id: "c1" }, "a character without a wardrobe sends none");
     assert.throws(() => exampleInbound(draft, {}), /No Library character for avery-lane/);
   });
 });
@@ -153,6 +159,7 @@ describe("gallery routes: start from this example", () => {
     projects: typeof import("@/app/api/projects/route");
     project: typeof import("@/app/api/projects/[id]/route");
     library: typeof import("@/app/api/library/route");
+    tools: typeof import("@/app/api/projects/[id]/tools/[name]/route");
     runtime: typeof import("@/server/runtime");
   };
   const post = (path: string, body: unknown) => new Request(`http://localhost:3000${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -161,6 +168,9 @@ describe("gallery routes: start from this example", () => {
   before(async () => {
     process.env.STUDIO_DATA_DIR = dataDir;
     delete process.env.STUDIO_EXAMPLES_DIR;
+    // No keys and the mock recipes: compose_still below only builds a proposal; nothing runs or spends.
+    for (const name of ["COMFY_API_KEY", "ANTHROPIC_API_KEY", "LLM_MODEL", "GENERATION_ALLOWANCE_USD", "COMFY_BASE_URL"]) delete process.env[name];
+    process.env.MOCK_RECIPES = "1";
     routes = {
       gallery: await import("@/app/api/gallery/route"),
       start: await import("@/app/api/gallery/[id]/start/route"),
@@ -168,6 +178,7 @@ describe("gallery routes: start from this example", () => {
       projects: await import("@/app/api/projects/route"),
       project: await import("@/app/api/projects/[id]/route"),
       library: await import("@/app/api/library/route"),
+      tools: await import("@/app/api/projects/[id]/tools/[name]/route"),
       runtime: await import("@/server/runtime"),
     };
   });
@@ -205,6 +216,41 @@ describe("gallery routes: start from this example", () => {
     assert.deepEqual(second.body.reused.sort(), first.body.created.sort(), "the same Library items, not copies");
     const library = (await (await routes.library.GET(new Request("http://localhost:3000/api/library"))).json()) as { items: unknown[] };
     assert.equal(library.items.length, 3);
+  });
+
+  test("the example's wardrobe reaches the project's character link, get_project_state, and the Quick Ad frame's still spec (A30)", async () => {
+    const WARDROBE = "Olive utility jacket over a white tee";
+    const prepared = (await (await routes.start.POST(post("/api/gallery/ridgeline-quick-ad/start", {}), params({ id: "ridgeline-quick-ad" }))).json()) as {
+      name: string;
+      appId: string;
+      inbound: { libraryRefs: { kind: string; id: string; wardrobe?: string }[] };
+    };
+    const characterRef = prepared.inbound.libraryRefs.find((ref) => ref.kind === "character");
+    assert.equal(characterRef?.wardrobe, WARDROBE, "the start route passes the example's wardrobe");
+    assert.deepEqual(prepared.inbound.libraryRefs.filter((ref) => ref.kind !== "character").map((ref) => ref.wardrobe), [undefined, undefined], "products and sets carry none");
+    const created = await routes.projects.POST(post("/api/projects", { name: prepared.name, appId: prepared.appId, inbound: prepared.inbound }));
+    assert.equal(created.status, 201);
+    const { project, links } = (await created.json()) as { project: { id: string }; links: { kind: string; itemId: string; wardrobe?: string | null }[] };
+    assert.equal(links.find((link) => link.kind === "character")?.wardrobe, WARDROBE);
+
+    const tool = async <T>(name: string, input: unknown): Promise<T> => {
+      const response = await routes.tools.POST(post(`/api/projects/${project.id}/tools/${name}`, input), params({ id: project.id, name }));
+      const body = (await response.json()) as unknown;
+      assert.equal(response.status, 200, `${name}: ${JSON.stringify(body)}`);
+      return body as T;
+    };
+    const state = await tool<{ characters: { item: { id: string }; link: { wardrobe: string | null } }[] }>("get_project_state", { projectId: project.id });
+    assert.deepEqual(state.characters.map((entry) => [entry.item.id, entry.link.wardrobe]), [[characterRef!.id, WARDROBE]]);
+
+    const started = await tool<{ content: { id: string } }>("start_quick_ad", {
+      projectId: project.id,
+      brief: { productSummary: "Ridgeline 32 oz insulated bottle, keeps drinks cold 24 hours", audience: "Commuters who leave a drink in the car, on TikTok" },
+    });
+    const frame = await tool<{ count: number; spec?: { kind: string; wardrobe?: string | null; visualCore?: string } }>("compose_still", { contentId: started.content.id, beatIndex: 1 });
+    assert.equal(frame.count, 1);
+    assert.equal(frame.spec?.kind, "still");
+    assert.equal(frame.spec?.wardrobe, WARDROBE, "the frame is told what she wears");
+    assert.match(frame.spec?.visualCore ?? "", /^Avery Lane/);
   });
 
   test("the gallery routes refuse cross-site requests like every other route", async () => {
