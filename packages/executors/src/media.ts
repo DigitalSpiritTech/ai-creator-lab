@@ -331,6 +331,18 @@ export async function decodedAudioSeconds(path: string): Promise<number> {
   return stdout.length / 2 / DECODE_RATE;
 }
 
+/**
+ * The sound of a recording (a take's MP4 with AAC, or an audio file) as mono 44.1 kHz FLAC, the form
+ * the December 17 transcription runs sent through LoadAudio. Throws when there is no sound to take.
+ */
+export async function extractAudioFlac(source: string, target: string): Promise<void> {
+  await execute(ffmpegPath(), ["-nostdin", "-v", "error", "-y", "-i", source, "-vn", "-ac", "1", "-ar", "44100", "-c:a", "flac", target], {
+    env: childEnv(),
+    timeout: 120_000,
+    maxBuffer: 1_000_000,
+  });
+}
+
 const SILENT_DB = -50;
 
 /** Mean loudness in dBFS, from ffmpeg's volumedetect. */

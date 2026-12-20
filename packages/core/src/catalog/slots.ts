@@ -45,6 +45,18 @@ export const SlotSidecarSchema = z.object({
   verifiedAspectRatios: z.array(AspectRatioSchema).max(9).optional(),
   maxReferences: z.number().int().positive().optional(),
   outputNode: z.string().min(1),
+  /**
+   * For a transcription (`speech_to_text`): the node that saves the plain text, punctuation
+   * included. `outputNode` is then the node that saves the word list with times.
+   */
+  textNode: z.string().min(1).max(64).optional(),
+  /**
+   * Partner (API) node classes the graph uses. Such a workflow runs on Comfy Cloud only (on any
+   * other server it would bill the Comfy account signed in there, outside this app's budget), and
+   * the Comfy key goes with the submission to authenticate them. Absent on open-weights graphs, so
+   * their recipe snapshots stay as they were.
+   */
+  partnerNodes: z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
   slots: z.record(z.string().regex(/^[A-Za-z][\w]*$/), SlotSchema),
   limits: SlotLimitsSchema.default({}),
   notes: z.string().optional(),
@@ -52,6 +64,11 @@ export const SlotSidecarSchema = z.object({
   tags: RecipeTagsSchema.optional(),
 });
 export type SlotSidecar = z.infer<typeof SlotSidecarSchema>;
+
+/** The partner node classes a recipe's graph declares; empty for Router, mock, and open-weights recipes. */
+export function recipePartnerNodes(recipe: { kind: string; sidecar?: { partnerNodes?: readonly string[] } }): string[] {
+  return recipe.kind === "workflow" ? [...(recipe.sidecar?.partnerNodes ?? [])] : [];
+}
 
 /** API-format graph: node id to `{ class_type, inputs }`. */
 export const WorkflowGraphSchema = z.record(
@@ -93,6 +110,11 @@ export function audioSlotNames(sidecar: SlotSidecar): string[] {
 export function sidecarProblems(sidecar: SlotSidecar, graph: WorkflowGraph): string[] {
   const problems: string[] = [];
   if (!graph[sidecar.outputNode]) problems.push(`Output node ${sidecar.outputNode} is missing.`);
+  if (sidecar.textNode !== undefined && !graph[sidecar.textNode]) problems.push(`Text node ${sidecar.textNode} is missing.`);
+  const classes = new Set(Object.values(graph).map((node) => node.class_type));
+  for (const partner of sidecar.partnerNodes ?? []) {
+    if (!classes.has(partner)) problems.push(`Partner node ${partner} is not in the graph.`);
+  }
   for (const [name, slot] of Object.entries(sidecar.slots)) {
     for (const binding of slotBindings(slot)) {
       const node = graph[binding.node];

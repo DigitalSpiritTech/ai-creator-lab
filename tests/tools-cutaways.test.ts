@@ -14,7 +14,7 @@ import { buildRouterBody, lengthSubject } from "@creator-lab/executors/router-bo
 import { renderPrompt } from "@creator-lab/recipes/render";
 import { addTakeCandidates } from "@creator-lab/core/domain/content";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
-import { CLOUD_WHISPER_ID, PLANNED_TRANSCRIPTION_RECIPES, ROUTER_WHISPER_ID } from "@creator-lab/recipes/transcription";
+import { CLOUD_WHISPER_ID, FISH_TRANSCRIBE_ID, PLANNED_TRANSCRIPTION_RECIPES } from "@creator-lab/recipes/transcription";
 import { DATABASE_FILE, openStore } from "@/server/store";
 import { MIGRATIONS } from "@/server/store/migrations";
 import { type ToolContext, callTool, createGenerationContext } from "@/server/tools";
@@ -55,27 +55,35 @@ async function plannedAd(context: ReturnType<typeof setup>) {
   return ok<{ id: string }>(context.tools, "plan_shots", { projectId: context.project.id, scriptId: script.script.id });
 }
 
-describe("the Whisper recipes", () => {
-  test("both are planned: unverified, with a ceiling and what is pending, never in the runnable catalog", async () => {
-    assert.deepEqual(PLANNED_TRANSCRIPTION_RECIPES.map((recipe) => recipe.id), [ROUTER_WHISPER_ID, CLOUD_WHISPER_ID]);
+describe("the transcription recipes", () => {
+  test("Fish Audio is in the catalog, unverified; open-weights Whisper is planned, with a ceiling and what is pending", async () => {
+    assert.deepEqual(PLANNED_TRANSCRIPTION_RECIPES.map((recipe) => recipe.id), [CLOUD_WHISPER_ID]);
     for (const recipe of PLANNED_TRANSCRIPTION_RECIPES) {
       PlannedRecipeSchema.parse(recipe);
       assert.equal(recipe.verified, null);
       assert.ok(recipe.ceilingUsd > 0);
       assert.equal(recipe.capability, "speech_to_text");
     }
-    assert.match(PLANNED_TRANSCRIPTION_RECIPES[1].pending, /node choice is pending verification/);
+    assert.match(PLANNED_TRANSCRIPTION_RECIPES[0].pending, /node choice is pending verification/);
+    assert.doesNotMatch(JSON.stringify(PLANNED_TRANSCRIPTION_RECIPES), /Router/, "hosted Whisper on Router is no longer the plan");
     const context = setup();
-    const listed = await ok<{ recipes: { id: string }[]; planned: { id: string; pending: string }[] }>(context.tools, "list_recipes", { capability: "speech_to_text" });
-    assert.deepEqual(listed.recipes.map((recipe) => recipe.id), ["mock-speech-to-text"]);
-    assert.deepEqual(listed.planned.map((recipe) => recipe.id), [ROUTER_WHISPER_ID, CLOUD_WHISPER_ID]);
+    const listed = await ok<{ recipes: { id: string; verified: boolean; available: boolean }[]; planned: { id: string; pending: string }[] }>(context.tools, "list_recipes", { capability: "speech_to_text" });
+    assert.deepEqual(listed.recipes.map((recipe) => recipe.id), [FISH_TRANSCRIBE_ID, "mock-speech-to-text"]);
+    assert.deepEqual(listed.recipes.map((recipe) => [recipe.verified, recipe.available]), [[false, false], [false, true]], "Fish needs a Comfy key; nothing is verified yet");
+    assert.deepEqual(listed.planned.map((recipe) => recipe.id), [CLOUD_WHISPER_ID]);
   });
 
-  test("transcribe_take names what a planned recipe is waiting for, and says so when nothing can run", async () => {
+  test("transcribe_take names what a planned recipe is waiting for, and why Fish cannot run without a Comfy key", async () => {
     const context = setup({ mocks: false });
     const ad = await plannedAd(context);
-    assert.match(await refused(context.tools, "transcribe_take", { contentId: ad.id, recipeId: ROUTER_WHISPER_ID }), /Whisper on Comfy Router cannot run yet: No Whisper model is in the Router catalog/);
-    assert.match(await refused(context.tools, "transcribe_take", { contentId: ad.id }), /No transcription recipe can run here\. Whisper on Comfy Router is not ready yet .* Whisper \(open weights\) on Comfy Cloud is not ready yet/);
+    assert.match(await refused(context.tools, "transcribe_take", { contentId: ad.id, recipeId: CLOUD_WHISPER_ID }), /Whisper \(open weights\) on Comfy Cloud cannot run yet: The node choice is pending verification/);
+    const clip = await importClip(context.store, context.project.id, { color: "blue", width: 360, height: 640, rate: 24, seconds: 2, audio: true }, context.now());
+    context.store.content.update(addTakeCandidates(context.store.content.getRequired(ad.id), [clip.id], context.now()));
+    await ok(context.tools, "approve", { kind: "take", contentId: ad.id, assetId: clip.id });
+    // Without a Comfy key nothing can transcribe: the tools layer's generic refusal (B32 asks it to
+    // name Fish's needs instead), and with Fish named, the placement's reason.
+    assert.match(await refused(context.tools, "transcribe_take", { contentId: ad.id }), /No configured recipe can do speech to text/);
+    assert.match(await refused(context.tools, "transcribe_take", { contentId: ad.id, recipeId: FISH_TRANSCRIBE_ID }), /Fish Audio transcribe-2-pro \(partner node\) on Comfy Cloud cannot run on Comfy Cloud: needs a Comfy API key in Settings\./);
   });
 });
 

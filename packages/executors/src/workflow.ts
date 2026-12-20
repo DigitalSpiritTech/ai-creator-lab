@@ -22,7 +22,7 @@ import {
   QueueFull,
   Unauthorized,
 } from "@comfyorg/sdk";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultWorkflowsDir } from "@creator-lab/recipes/workflows-dir";
@@ -32,6 +32,7 @@ import {
   capabilityMedia,
   imageSlotNames,
   ratioValue,
+  recipePartnerNodes,
   sidecarProblems,
   slotDefault,
   snapLength,
@@ -40,6 +41,7 @@ import {
   type WorkflowGraph,
   type WorkflowRecipe,
 } from "@creator-lab/core/catalog";
+import { MAX_TRANSCRIPT_SECONDS } from "@creator-lab/core/domain/transcript";
 import { fitImage } from "./image-prep";
 import {
   ExecutorFailure,
@@ -53,7 +55,18 @@ import {
   save,
   toJobError,
 } from "./jobs";
-import { commitOutput, EMPTY_OUTPUT_NOTICE, isEmptyOutput, outputLocation, tempBeside, type OutputExpectation } from "./media";
+import {
+  commitOutput,
+  decodedAudioSeconds,
+  EMPTY_OUTPUT_NOTICE,
+  extractAudioFlac,
+  isEmptyOutput,
+  outputLocation,
+  sha256,
+  tempBeside,
+  type OutputExpectation,
+} from "./media";
+import { MAX_TRANSCRIPT_OUTPUT_BYTES, transcriptFromWorkflow } from "./transcript-output";
 import type {
   CancelOutcome,
   EstimateOutcome,
@@ -73,11 +86,16 @@ import type {
 import type { JobUpdate } from "@creator-lab/core/domain/job";
 import { usdToCredits } from "./allowance";
 
-/** The slice of the SDK this executor uses; tests substitute a fake with recorded responses. */
+/**
+ * The slice of the SDK this executor uses; tests substitute a fake with recorded responses.
+ * `apiKey` on submit authenticates partner (API) nodes inside the workflow (the SDK sends it once as
+ * `extra_data.api_key_comfy_org` and never logs or keeps it); it is sent only to Comfy Cloud and only
+ * for a graph that declares partner nodes.
+ */
 export interface WorkflowClient {
   workflows: { fromJson(graph: Record<string, unknown>): WorkflowHandle };
   assets: { fromFile(path: string): unknown };
-  submit(workflow: WorkflowHandle, options: { idempotencyKey: string }): Promise<CloudJobHandle>;
+  submit(workflow: WorkflowHandle, options: { idempotencyKey: string; apiKey?: string }): Promise<CloudJobHandle>;
   jobs: { get(jobId: string): Promise<CloudJobHandle> };
 }
 
@@ -137,6 +155,22 @@ export interface WorkflowTarget {
    * cleared it (no partner node). Anything else reserves the recipe's ceiling.
    */
   freeFor(recipeId: string): boolean;
+  /**
+   * The Comfy key for partner nodes in a graph, on Comfy Cloud only; absent on every other backend,
+   * where a graph with partner nodes is refused. A function, so the key is never a field of a value
+   * that could be logged or serialized.
+   */
+  partnerKey?: () => string | undefined;
+}
+
+/** "Partner node X" / "partner nodes X, Y", for refusals. */
+function partnerList(nodes: readonly string[]): string {
+  return `partner node${nodes.length === 1 ? "" : "s"} ${nodes.join(", ")}`;
+}
+
+/** Text with every occurrence of a secret replaced, for error messages built from a provider's words. */
+export function withoutSecret(text: string, secret: string | undefined): string {
+  return secret && secret.length >= 8 ? text.split(secret).join("[redacted]") : text;
 }
 
 const RECOVERY_WINDOW_MS = 23 * 60 * 60 * 1000;
@@ -146,15 +180,24 @@ export function seedFromId(id: string): number {
   return Number.parseInt(id.replaceAll("-", "").slice(0, 8), 16);
 }
 
+/**
+ * What a run must deliver: a picture, a clip, or speech checked by `commitOutput`, or a transcript
+ * (a word list with times, read by `transcriptFromWorkflow`).
+ */
+export type WorkflowExpectation = OutputExpectation | { media: "transcript" };
+
 export interface WorkflowPlan {
   values: Record<string, SlotValue>;
   images: { slot: string; path: string }[];
-  /** The voice sample for a text to speech recipe, when its sidecar has an audio slot. */
+  /**
+   * The recording on the sidecar's audio slot: the voice sample for text to speech, or the recording
+   * a transcription listens to (a take's MP4 is sent as its sound, in FLAC).
+   */
   audio?: { slot: string; path: string };
   width?: number;
   height?: number;
   length?: number;
-  expectation: OutputExpectation;
+  expectation: WorkflowExpectation;
 }
 
 function invalid(message: string): ExecutorFailure {
@@ -191,9 +234,14 @@ function pickSize(recipe: WorkflowRecipe, input: GenerationInput, graph: Workflo
  */
 export function planWorkflow(recipe: WorkflowRecipe, input: GenerationInput, graph: WorkflowGraph, fallbackSeed: number): WorkflowPlan {
   const { sidecar } = recipe;
+  const media = capabilityMedia(recipe.capability);
+  if (media === "text") throw invalid("Text workflows are not supported by this executor yet.");
+  const transcribes = media === "transcript";
   const values: Record<string, SlotValue> = {};
-  if (!sidecar.slots.prompt) throw invalid(`${recipe.title} has no prompt slot.`);
-  values.prompt = input.prompt;
+  // A transcription node takes no prompt; the script's lines (the request's prompt) are kept only
+  // when the graph has somewhere to put them.
+  if (sidecar.slots.prompt) values.prompt = input.prompt;
+  else if (!transcribes) throw invalid(`${recipe.title} has no prompt slot.`);
 
   const imageSlots = imageSlotNames(sidecar);
   if (input.images.length !== imageSlots.length) {
@@ -203,7 +251,8 @@ export function planWorkflow(recipe: WorkflowRecipe, input: GenerationInput, gra
 
   const audioSlots = audioSlotNames(sidecar);
   if (audioSlots.length > 1) throw invalid(`${recipe.title} has more than one audio slot.`);
-  if (audioSlots.length === 1 && !input.audio) throw invalid(`${recipe.title} needs a voice sample (an audio reference).`);
+  if (transcribes && audioSlots.length !== 1) throw invalid(`${recipe.title} has no audio slot for the recording to transcribe.`);
+  if (audioSlots.length === 1 && !input.audio) throw invalid(transcribes ? `${recipe.title} needs the recording to transcribe.` : `${recipe.title} needs a voice sample (an audio reference).`);
   const audio = audioSlots.length === 1 && input.audio ? { slot: audioSlots[0], path: input.audio } : undefined;
 
   const { width, height } = pickSize(recipe, input, graph);
@@ -242,12 +291,10 @@ export function planWorkflow(recipe: WorkflowRecipe, input: GenerationInput, gra
     values[name] = value;
   }
 
-  const media = capabilityMedia(recipe.capability);
-  if (media === "text" || media === "transcript") throw invalid(`${media === "text" ? "Text" : "Transcription"} workflows are not supported by this executor yet.`);
-  const expectation: OutputExpectation =
+  const expectation: WorkflowExpectation =
     media === "image"
       ? { media, width, height }
-      : media === "audio"
+      : media === "audio" || media === "transcript"
         ? { media }
         : { media, width, height, frames: length, fps: sidecar.limits.fps ?? recipe.limits.fps };
   return { values, images, audio, width, height, length, expectation };
@@ -309,6 +356,8 @@ export interface WorkflowExecutorOptions {
   mediaRoot?: string;
   /** The COMFY_BASE_URL client, for recipes not bound to a backend (jobs saved before backends existed, tests). */
   client?: WorkflowClient;
+  /** The partner-node key for `client`, set only when that client is Comfy Cloud (see `WorkflowTarget.partnerKey`). */
+  partnerKey?: () => string | undefined;
   /** The client for a recipe snapshot's `backendId`; undefined when that backend is gone or unusable. */
   targets?: (backendId: string) => WorkflowTarget | undefined;
   /** Folder holding `*.api.json` files; defaults to `<cwd>/workflows`. */
@@ -327,11 +376,31 @@ export function scaleByLength(ceilingUsd: number, length: SlotValue | undefined,
   return Math.round(ceilingUsd * (length / defaultLength) * 100) / 100;
 }
 
+/**
+ * A transcription ceiling stated per minute of audio, for every started minute of the recording
+ * (the safe reading of a per-minute price): a take of up to 60 s reserves it once. Kept to a hundredth
+ * of a cent, so a sub-cent ceiling is never rounded away.
+ */
+export function scaleByMinutes(ceilingUsd: number, seconds: number): number {
+  return Math.round(ceilingUsd * Math.max(1, Math.ceil(seconds / 60 - 1e-9)) * 10_000) / 10_000;
+}
+
+/** The decoded length of the recording a transcription listens to, refusing one past a transcript's limit. */
+async function recordingSeconds(path: string): Promise<number> {
+  const seconds = await decodedAudioSeconds(path).catch(() => {
+    throw invalid("The recording to transcribe has no sound that can be read. Check that it has an audio track and that ffmpeg is installed.");
+  });
+  if (!(seconds > 0)) throw invalid("The recording to transcribe has no sound.");
+  if (seconds > MAX_TRANSCRIPT_SECONDS) throw invalid(`The recording is ${Math.round(seconds)} s; a transcription takes up to ${MAX_TRANSCRIPT_SECONDS} s.`);
+  return seconds;
+}
+
 export class WorkflowExecutor implements Executor {
   readonly kind = "workflow" as const;
   private readonly jobs: JobStorePort;
   private readonly mediaRoot: string;
   private readonly client: WorkflowClient | undefined;
+  private readonly defaultPartnerKey: (() => string | undefined) | undefined;
   private readonly targets: ((backendId: string) => WorkflowTarget | undefined) | undefined;
   private readonly workflowsDir: string;
   private readonly now: () => number;
@@ -342,6 +411,7 @@ export class WorkflowExecutor implements Executor {
     this.jobs = options.jobs;
     this.mediaRoot = options.mediaRoot ?? process.cwd();
     this.client = options.client;
+    this.defaultPartnerKey = options.partnerKey;
     this.targets = options.targets;
     this.workflowsDir = options.workflowsDir ?? defaultWorkflowsDir();
     this.now = options.now ?? Date.now;
@@ -356,11 +426,16 @@ export class WorkflowExecutor implements Executor {
   async estimate(request: GenerationRequest): Promise<EstimateOutcome> {
     try {
       const recipe = this.recipeOf(request);
-      const plan = planWorkflow(recipe, absoluteInput(request.input, this.mediaRoot), await this.loadGraph(recipe), 0);
+      const input = absoluteInput(request.input, this.mediaRoot);
+      const plan = planWorkflow(recipe, input, await this.loadGraph(recipe), 0);
+      this.partnerKeyFor(recipe);
       const target = recipe.backendId ? this.targets?.(recipe.backendId) : undefined;
-      if (target?.freeFor(recipe.id)) return { kind: "free", note: "Your own ComfyUI: no Comfy credits." };
+      if (target?.freeFor(recipe.id) && !recipePartnerNodes(recipe).length) return { kind: "free", note: "Your own ComfyUI: no Comfy credits." };
       if (recipe.ceilingUsd === undefined) return { kind: "unquoted", ceilingUsd: null, note: recipe.costHint };
-      const usd = scaleByLength(recipe.ceilingUsd, plan.values.length, recipe.defaults.length ?? recipe.sidecar.limits.length?.default);
+      const usd =
+        plan.expectation.media === "transcript" && plan.audio
+          ? scaleByMinutes(recipe.ceilingUsd, await recordingSeconds(plan.audio.path))
+          : scaleByLength(recipe.ceilingUsd, plan.values.length, recipe.defaults.length ?? recipe.sidecar.limits.length?.default);
       return { kind: "quoted", usd, credits: usdToCredits(usd), source: "hint", note: recipe.costHint };
     } catch (cause) {
       return { kind: "rejected", error: toJobError(cause) };
@@ -374,6 +449,8 @@ export class WorkflowExecutor implements Executor {
       const graph = await this.loadGraph(recipe);
       const input = absoluteInput(job.request.input, this.mediaRoot);
       planWorkflow(recipe, input, graph, 0);
+      // A graph with partner nodes goes to Comfy Cloud only, with the key; refused before any claim.
+      this.partnerKeyFor(recipe);
       for (const path of input.images) {
         await access(path).catch(() => {
           throw invalid("A reference image file is missing.");
@@ -381,7 +458,7 @@ export class WorkflowExecutor implements Executor {
       }
       if (input.audio) {
         await access(input.audio).catch(() => {
-          throw invalid("The voice sample file is missing.");
+          throw invalid(capabilityMedia(recipe.capability) === "transcript" ? "The recording to transcribe is missing." : "The voice sample file is missing.");
         });
       }
       claimed = claimForSubmit(this.jobs, job, this.now());
@@ -429,7 +506,14 @@ export class WorkflowExecutor implements Executor {
     try {
       const graph = await this.loadGraph(recipe);
       const plan = planWorkflow(recipe, absoluteInput(job.request.input, this.mediaRoot), graph, seedFromId(job.id));
-      const extension = plan.expectation.media === "video" ? "mp4" : plan.expectation.media === "audio" ? audioExtension(graph, recipe.sidecar.outputNode) : "png";
+      const { expectation } = plan;
+      if (expectation.media === "transcript") {
+        const file = await this.collectTranscript(job, recipe, handle, outputs[0], destination, plan.audio?.path);
+        const recorded = patchJob(this.jobs, loadJob(this.jobs, job.id), { retrieved: [file], notice: null }, this.now());
+        this.pollCounts.delete(job.id);
+        return { kind: "completed", job: recorded, metrics: readMetrics(handle.metrics) };
+      }
+      const extension = expectation.media === "video" ? "mp4" : expectation.media === "audio" ? audioExtension(graph, recipe.sidecar.outputNode) : "png";
       const saved: RetrievedFile[] = [];
       for (const [index, output] of outputs.entries()) {
         const { absolute, relative } = outputLocation(destination, `${job.id}-${index}.${extension}`);
@@ -440,7 +524,7 @@ export class WorkflowExecutor implements Executor {
           await rm(temporary, { force: true });
           throw new ExecutorFailure(jobError("provider", "An output download from Comfy did not finish. Retrieval will retry.", true));
         }
-        saved.push(await commitOutput(temporary, absolute, relative, plan.expectation));
+        saved.push(await commitOutput(temporary, absolute, relative, expectation));
       }
       const recorded = patchJob(this.jobs, loadJob(this.jobs, job.id), { retrieved: saved, notice: null }, this.now());
       this.pollCounts.delete(job.id);
@@ -480,6 +564,59 @@ export class WorkflowExecutor implements Executor {
     return this.client;
   }
 
+  /**
+   * The key a graph's partner nodes need, or undefined for a graph without them. A graph with
+   * partner nodes runs on Comfy Cloud only (TASKS B26): on any other backend, or without a key, it
+   * is refused here, before anything is sent.
+   */
+  private partnerKeyFor(recipe: WorkflowRecipe): string | undefined {
+    const partners = recipePartnerNodes(recipe);
+    if (!partners.length) return undefined;
+    const source = recipe.backendId ? this.targets?.(recipe.backendId)?.partnerKey : this.defaultPartnerKey;
+    const key = source?.()?.trim();
+    if (!key) {
+      throw invalid(`${recipe.title} uses ${partnerList(partners)}, so it runs on Comfy Cloud only, with a Comfy API key; on any other server it would bill the Comfy account signed in there.`);
+    }
+    return key;
+  }
+
+  /**
+   * Reads a transcription's word list (`words`, on the output node) and plain text (the sidecar's
+   * `textNode`, when it has one) and writes them as this app's transcript JSON, the same kind of
+   * file the mock makes. A download that did not finish is retried; a result without word
+   * timestamps or without words fails for good (`transcriptFromWorkflow`).
+   */
+  private async collectTranscript(job: Job, recipe: WorkflowRecipe, handle: CloudJobHandle, words: CloudOutputHandle, destination: RetrieveDestination, recording: string | undefined): Promise<RetrievedFile> {
+    const scratch = await mkdtemp(join(tmpdir(), "acl-transcript-"));
+    try {
+      const wordsJson = await readTextOutput(words, join(scratch, "words.json"));
+      const [textOutput] = recipe.sidecar.textNode ? handle.getOutputs(recipe.sidecar.textNode) : [];
+      const text = textOutput ? await readTextOutput(textOutput, join(scratch, "text.txt")) : undefined;
+      // The recording was read at submit; should it be unreadable now, the last word's end stands in.
+      const seconds = recording ? await recordingSeconds(recording).catch(() => undefined) : undefined;
+      const transcript = transcriptFromWorkflow(wordsJson, text, seconds);
+      const bytes = Buffer.from(JSON.stringify(transcript, null, 2), "utf8");
+      const { absolute, relative } = outputLocation(destination, `${job.id}-0.json`);
+      const temporary = await tempBeside(absolute);
+      try {
+        await writeFile(temporary, bytes);
+        await rename(temporary, absolute);
+      } finally {
+        await rm(temporary, { force: true });
+      }
+      return {
+        relativePath: relative,
+        mime: "application/json",
+        width: 0,
+        height: 0,
+        sha256: sha256(bytes),
+        transcription: { durationSeconds: transcript.durationSeconds, wordCount: transcript.words.length, language: transcript.language },
+      };
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
+
   private async loadGraph(recipe: WorkflowRecipe): Promise<WorkflowGraph> {
     let raw: string;
     try {
@@ -499,13 +636,15 @@ export class WorkflowExecutor implements Executor {
     const workflowGraph = graph ?? (await this.loadGraph(recipe));
     const plan = planWorkflow(recipe, absoluteInput(job.request.input, this.mediaRoot), workflowGraph, seedFromId(job.id));
     const client = this.clientOf(recipe);
-    const scratch = recipe.fitImages && plan.images.length ? await mkdtemp(join(tmpdir(), "acl-fit-")) : undefined;
+    const partnerKey = this.partnerKeyFor(recipe);
+    const transcribes = plan.expectation.media === "transcript";
+    const scratch = (recipe.fitImages && plan.images.length) || (transcribes && plan.audio) ? await mkdtemp(join(tmpdir(), "acl-fit-")) : undefined;
     try {
       const workflow = client.workflows.fromJson(structuredClone(workflowGraph));
       const values: Record<string, SlotValue> = { ...plan.values };
       for (const image of plan.images) {
         let path = image.path;
-        if (scratch && plan.width && plan.height) {
+        if (scratch && recipe.fitImages && plan.width && plan.height) {
           path = join(scratch, `${image.slot}.png`);
           await fitImage(image.path, plan.width, plan.height, path).catch(() => {
             throw invalid("A reference image could not be read as an image.");
@@ -513,13 +652,24 @@ export class WorkflowExecutor implements Executor {
         }
         values[image.slot] = client.assets.fromFile(path) as object;
       }
-      if (plan.audio) values[plan.audio.slot] = client.assets.fromFile(plan.audio.path) as object;
+      if (plan.audio) {
+        let path = plan.audio.path;
+        // A transcription hears the recording's sound only: a take's MP4 (H.264 with AAC) goes to
+        // LoadAudio as mono FLAC, as the December 17 runs sent it, never as the video file.
+        if (scratch && transcribes) {
+          path = join(scratch, "recording.flac");
+          await extractAudioFlac(plan.audio.path, path).catch(() => {
+            throw invalid("The recording's sound could not be read for transcription. Check that it has an audio track and that ffmpeg is installed.");
+          });
+        }
+        values[plan.audio.slot] = client.assets.fromFile(path) as object;
+      }
       applySlots(workflow, recipe.sidecar, values);
       let handle: CloudJobHandle;
       try {
-        handle = await client.submit(workflow, { idempotencyKey: job.id });
+        handle = await client.submit(workflow, partnerKey ? { idempotencyKey: job.id, apiKey: partnerKey } : { idempotencyKey: job.id });
       } catch (cause) {
-        return await this.submitFailed(job, cause);
+        return await this.submitFailed(job, cause, partnerKey);
       }
       let saved: Job;
       try {
@@ -534,7 +684,7 @@ export class WorkflowExecutor implements Executor {
     }
   }
 
-  private async submitFailed(job: Job, cause: unknown): Promise<SubmitOutcome> {
+  private async submitFailed(job: Job, cause: unknown, partnerKey?: string): Promise<SubmitOutcome> {
     if (cause instanceof IdempotencyKeyReuse) {
       const fresh = loadJob(this.jobs, job.id);
       if (fresh.providerRef) {
@@ -547,7 +697,11 @@ export class WorkflowExecutor implements Executor {
     }
     const classified = classifySubmitError(cause);
     const current = loadJob(this.jobs, job.id);
-    if (classified.outcome === "failed") return { kind: "failed", job: failJob(this.jobs, current, classified.error, this.now()), error: classified.error };
+    if (classified.outcome === "failed") {
+      // The provider's words go into the job record; the partner key never does, even if echoed back.
+      const error = { ...classified.error, message: withoutSecret(classified.error.message, partnerKey) };
+      return { kind: "failed", job: failJob(this.jobs, current, error, this.now()), error };
+    }
     return { kind: "uncertain", job: this.save(current, { status: "uncertain", notice: classified.notice }) };
   }
 
@@ -598,12 +752,22 @@ export class WorkflowExecutor implements Executor {
     return backoffMs(attempt);
   }
 
+  /** The partner key this job's submission carried, if any, without refusing (for redaction only). */
+  private sentPartnerKey(job: Job): string | undefined {
+    try {
+      return this.partnerKeyFor(this.recipeOf(job.request));
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Saves the provider id and the observed state together, the moment they are known. */
   private saveObservation(job: Job, handle: CloudJobHandle): Job {
     const status = cloudStatus(handle.status);
     if (status === job.status && handle.id === job.providerRef) return job;
     if (status === "failed") {
-      return this.save(job, { status: "failed", error: cloudJobError(handle.status, handle.error), providerRef: handle.id, notice: null });
+      const error = cloudJobError(handle.status, handle.error);
+      return this.save(job, { status: "failed", error: { ...error, message: withoutSecret(error.message, this.sentPartnerKey(job)) }, providerRef: handle.id, notice: null });
     }
     return this.save(job, { status, providerRef: handle.id, notice: null });
   }
@@ -622,6 +786,18 @@ export class WorkflowExecutor implements Executor {
     }
     return { kind: "failed", job: failJob(this.jobs, current, error, this.now()), error };
   }
+}
+
+/** One SaveText output as text, through a temp file; a download that did not finish is retried. */
+async function readTextOutput(output: CloudOutputHandle, path: string): Promise<string> {
+  try {
+    await output.toFile(path);
+  } catch {
+    throw new ExecutorFailure(jobError("provider", "An output download from Comfy did not finish. Retrieval will retry.", true));
+  }
+  const { size } = await stat(path);
+  if (size > MAX_TRANSCRIPT_OUTPUT_BYTES) throw new ExecutorFailure(jobError("provider", "The transcription output is larger than a transcript can be.", false));
+  return readFile(path, "utf8");
 }
 
 function readMetrics(value: unknown): JobMetrics | null {
