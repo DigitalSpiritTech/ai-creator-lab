@@ -1,0 +1,17 @@
+{
+  "workflow": "fish-audio-transcribe-2-pro.api.json",
+  "capability": "speech_to_text",
+  "openWeights": false,
+  "outputNode": "4",
+  "textNode": "3",
+  "partnerNodes": ["FishAudioSpeechToText"],
+  "slots": {
+    "recording": {
+      "node": "1",
+      "input": "audio",
+      "kind": "audio"
+    }
+  },
+  "limits": {},
+  "notes": "Fish Audio transcribe-2-pro, a partner (API) node, so it runs on Comfy Cloud only and the Comfy key goes with the submission. The recording's sound goes to LoadAudio as mono FLAC. Node 3 saves the text with punctuation; node 4 saves segments_json, one { text, start, end } entry per word with precise_timestamps on, without punctuation."
+}
