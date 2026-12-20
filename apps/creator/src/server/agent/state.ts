@@ -50,8 +50,10 @@ export interface ProjectSnapshot {
   /** An Ad's recording-with-cutaways path: the recording, its transcript, the edit list's version, and exports of each kind. */
   recording?: RecordingView;
   /**
-   * Whether any transcription (speech to text) recipe can run, as `transcribe_take` decides it. Set by
-   * the agent loop from the generation context each turn; unknown (undefined) is read as runnable.
+   * Whether a transcription (speech to text) of the Ad's recording can run here, as `transcribe_take`
+   * decides it (`transcriptionAvailability` in the tools layer: recipe choice, placement, and the
+   * executor, so no Comfy key means not runnable). Set by the agent loop from the generation context
+   * each turn; unknown (undefined) is read as runnable.
    */
   transcriptionRunnable?: boolean;
 }
