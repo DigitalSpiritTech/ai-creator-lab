@@ -34,6 +34,9 @@ export function renderSpecs(): Record<string, ShotSpec> {
       set: { name: "Bright kitchen counter by a window", image: 4, photo: true },
     },
     stillBrollNoProduct: { kind: "still", beat: problem, product: { ...LOOK, image: 1 } },
+    // A linked character with a bible and no locked face or sheet (the gallery's Quick Ad): the person is described in words.
+    stillTalkingDescribed: { kind: "still", beat: hook, visualCore: bible.visualCore, wardrobe: WARDROBE, product: LOOK },
+    stillTalkingDescribedProductPhoto: { kind: "still", beat: proof, visualCore: bible.visualCore, product: { ...LOOK, image: 1 } },
     stillBrollProduct: { kind: "still", beat: dishwasher, product: { ...LOOK, image: 1 } },
     stillTextcardSet: { kind: "still", beat: cta, product: { ...LOOK, image: 1 }, set: { name: "Bright kitchen counter by a window", image: 2 } },
     refineStill: { kind: "refine", instruction: "Make the morning light warmer." },
@@ -53,7 +56,7 @@ export function renderSpecs(): Record<string, ShotSpec> {
 
 /** Which styles render which cases natively; each is snapshotted. */
 export const IMAGE_STYLES: PromptStyle[] = ["gemini-image", "gpt-image"];
-export const IMAGE_CASES = ["face", "body", "bodyFromPhoto", "sheet", "sheetDarkWardrobe", "productPhoto", "stillTalkingSheet", "stillTalkingFaceBodySetPhoto", "stillBrollNoProduct", "stillBrollProduct", "stillTextcardSet", "refineStill", "refineSheet"];
+export const IMAGE_CASES = ["face", "body", "bodyFromPhoto", "sheet", "sheetDarkWardrobe", "productPhoto", "stillTalkingSheet", "stillTalkingFaceBodySetPhoto", "stillBrollNoProduct", "stillTalkingDescribed", "stillTalkingDescribedProductPhoto", "stillBrollProduct", "stillTextcardSet", "refineStill", "refineSheet"];
 export const CLIP_CASES = ["clipTalking", "clipBroll", "clipFirstLast"];
 
 /** A stand-in recipe for a style, so the dispatcher picks the renderer under test. */
@@ -107,7 +110,7 @@ export function horizontalRenderSpecs(): Record<string, ShotSpec> {
   return Object.fromEntries(Object.entries({ ...horizontal, ...recompose }).map(([name, spec]) => [name, ShotSpecSchema.parse(spec)]));
 }
 
-export const HORIZONTAL_STILL_CASES = ["stillTalkingSheet", "stillTalkingFaceBodySetPhoto", "stillBrollNoProduct", "stillBrollProduct", "stillTextcardSet"];
+export const HORIZONTAL_STILL_CASES = ["stillTalkingSheet", "stillTalkingFaceBodySetPhoto", "stillBrollNoProduct", "stillBrollProduct", "stillTextcardSet", "stillTalkingDescribed", "stillTalkingDescribedProductPhoto"];
 export const HORIZONTAL_CLIP_CASES = ["clipTalking", "clipBroll", "clipFirstLast"];
 export const RECOMPOSE_CASES = ["recomposeTalkingSheet", "recomposeTalkingFaceBodySetPhoto", "recomposeBrollProduct", "recomposeBrollNoProduct", "recomposeTextcard"];
 
