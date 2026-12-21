@@ -15,7 +15,10 @@ import { pathToFileURL } from "node:url";
 import { type GalleryExampleInput, GalleryExampleSchema, exampleInbound, exampleLibraryItems, exampleStatusLabel } from "@creator-lab/core/domain/gallery";
 import { InboundContextSchema } from "@creator-lab/core/domain/inbound";
 import { loadGallery } from "@/server/gallery";
-import { escapeHtml, renderExamplePage, renderGallerySite } from "@/server/gallery-site";
+import { SITE_EXPORT_HEIGHT, SITE_OUTPUT_HEIGHT, escapeHtml, renderExamplePage, renderGallerySite } from "@/server/gallery-site";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { EXPORT_HEIGHT, ExampleOutputs, OUTPUT_HEIGHT } from "@/components/gallery/gallery-page";
 
 // Route modules import `server-only`; outside the React server build it would throw on import.
 const empty = pathToFileURL(resolve("node_modules/server-only/empty.js")).href;
@@ -161,6 +164,70 @@ describe("gallery loader and site", () => {
     assert.match(site.pages[0].html, /Not yet generated/);
     assert.match(site.pages[0].html, /<a href="https:\/\/example\.com\/repo">AI Creator Lab<\/a>/);
     assert.doesNotMatch(renderGallerySite([draft], { repoUrl: "javascript:alert(1)" }).pages[0].html, /javascript:/);
+  });
+});
+
+describe("gallery outputs in their own shape", () => {
+  /** A published example whose export and stills have the given sizes (a Video Studio export, a Short, or four Social Post ratios). */
+  async function shaped(exportSize: [number, number], stills: [number, number][]) {
+    const base = published(await shippedDraft());
+    return GalleryExampleSchema.parse({
+      ...base,
+      outputs: [
+        ...stills.map(([width, height], index) => ({ kind: "still", file: `still-${index}.jpg`, caption: `Still ${width}x${height}`, sha256: SHA, width, height })),
+        { kind: "export", file: "export.mp4", caption: "The export", sha256: SHA, width: exportSize[0], height: exportSize[1], durationSeconds: 8 },
+      ],
+    });
+  }
+  const tag = (html: string, name: string, attribute: string, value: string) => html.match(new RegExp(`<${name}[^>]*${attribute}="${value}"[^>]*>`))?.[0] ?? "";
+
+  test("the site shows a 16:9 export wide and a 9:16 export tall, sized before the file loads, with its controls and label", async () => {
+    const wide = renderExamplePage(await shaped([1920, 1080], [[1024, 576]]));
+    const wideVideo = tag(wide, "video", "src", "files/export\\.mp4");
+    assert.ok(wideVideo, "the export renders as a video");
+    assert.match(wideVideo, /width="1920" height="1080"/);
+    assert.match(wideVideo, new RegExp(`width:min\\(${Math.round((SITE_EXPORT_HEIGHT * 16) / 9)}px,100%\\);aspect-ratio:1920/1080`));
+    assert.match(wideVideo, / controls /);
+    assert.match(wideVideo, /preload="metadata"/);
+    assert.match(wideVideo, /aria-label="The export"/);
+
+    const tall = renderExamplePage(await shaped([1080, 1920], [[576, 1024]]));
+    const tallVideo = tag(tall, "video", "src", "files/export\\.mp4");
+    assert.match(tallVideo, /width="1080" height="1920"/);
+    assert.match(tallVideo, new RegExp(`width:min\\(${Math.round((SITE_EXPORT_HEIGHT * 9) / 16)}px,100%\\);aspect-ratio:1080/1920`));
+    assert.doesNotMatch(tall, /height:\s*\d+px/, "no fixed height that would letterbox a shape");
+    assert.ok(tall.indexOf("<video") < tall.indexOf("<img"), "the export comes first even when listed after the stills");
+  });
+
+  test("the site gives every still in four ratios the same height and a width from its ratio, never wider than the row", async () => {
+    const page = renderExamplePage(await shaped([1920, 1080], [[1024, 1024], [1024, 1280], [576, 1024], [1024, 576]]));
+    for (const [width, height] of [[1024, 1024], [1024, 1280], [576, 1024], [1024, 576]]) {
+      const img = tag(page, "img", "alt", `Still ${width}x${height}`);
+      assert.match(img, new RegExp(`width="${width}" height="${height}"`));
+      assert.match(img, new RegExp(`width:min\\(${Math.round((SITE_OUTPUT_HEIGHT * width) / height)}px,100%\\);aspect-ratio:${width}/${height}`));
+    }
+    assert.match(page, /<div class="outputs"><video[^>]*><\/video><div class="rest"><img/);
+    assert.match(page, /\.outputs img,\.outputs video\{[^}]*max-width:100%;height:auto/);
+  });
+
+  test("the app's Gallery page shapes each output from its recorded size, export first, with controls, labels, and alt text", async () => {
+    const example = await shaped([1920, 1080], [[1024, 1024], [1024, 1280], [576, 1024], [1024, 576]]);
+    const html = renderToStaticMarkup(createElement(ExampleOutputs, { exampleId: example.id, outputs: example.outputs }));
+    const video = tag(html, "video", "aria-label", "The export");
+    assert.match(video, /width="1920" height="1080"/);
+    assert.match(video, new RegExp(`width:min\\(${Math.round((EXPORT_HEIGHT * 16) / 9)}px, 100%\\);aspect-ratio:1920 / 1080`));
+    assert.match(video, /controls=""/);
+    assert.match(video, /preload="metadata"/);
+    assert.doesNotMatch(html, /aspect-\[9\/16\]/, "no fixed portrait box");
+    assert.ok(html.indexOf("<video") < html.indexOf("<img"), "the export comes first");
+    for (const [width, height] of [[1024, 1024], [1024, 1280], [576, 1024], [1024, 576]]) {
+      const img = tag(html, "img", "alt", `Still ${width}x${height}`);
+      assert.match(img, new RegExp(`width="${width}" height="${height}"`));
+      assert.match(img, new RegExp(`width:min\\(${Math.round((OUTPUT_HEIGHT * width) / height)}px, 100%\\);aspect-ratio:${width} / ${height}`));
+    }
+    const tall = await shaped([1080, 1920], []);
+    const short = renderToStaticMarkup(createElement(ExampleOutputs, { exampleId: tall.id, outputs: tall.outputs }));
+    assert.match(short, new RegExp(`width:min\\(${Math.round((EXPORT_HEIGHT * 9) / 16)}px, 100%\\);aspect-ratio:1080 / 1920`));
   });
 });
 
