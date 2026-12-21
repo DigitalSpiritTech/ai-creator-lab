@@ -26,7 +26,7 @@ import { agentToolNames, agentTools } from "@/server/agent/tools";
 import { type ProjectAssistant, pluginState, projectAssistant } from "@/server/agent/plugin-stage";
 import { serverPlugins } from "@/plugins/server";
 import { conversationsOf } from "@/server/store/conversations";
-import { type ToolContext, callTool, getTool } from "@/server/tools";
+import { type ToolContext, callTool, getTool, transcriptionAvailability } from "@/server/tools";
 
 export interface AgentTurnInput {
   projectId: string;
@@ -133,6 +133,8 @@ function resultText(context: ToolContext, projectId: string, name: string, outpu
       `Proposal ${p.id} is waiting for the user's approval on its card. Nothing has been generated.`,
       `${p.count} candidate(s) with ${p.recipeTitle} (${p.capability}), ${p.references.length} reference image(s), estimate ${estimateText(p)}.`,
       `Target: ${JSON.stringify(p.target)}.`,
+      // A chained recording is made in segments and priced as a whole; the model says so on the card's behalf.
+      p.estimate.note.startsWith("Chained recording") ? `${p.durationSeconds ? `${p.durationSeconds} s in all. ` : ""}${p.estimate.note.split(". ")[0]}.` : "",
       p.promptStyle && p.promptStyle !== "standard" ? `The prompt is written in ${PROMPT_STYLE_LABELS[p.promptStyle]} style.` : "",
       backdrop ? `Background: ${BACKDROP_NAMES[backdrop]}, chosen to contrast with the outfit; tell the user.` : "",
     ]
@@ -209,7 +211,7 @@ function cleanContent(content: ContentBlock[], keepToolUse: boolean): ContentBlo
  * The project state block for the conversation side. Within a turn the earlier blocks stay as they
  * were sent, so every round's request extends the previous one and reads it from the prompt cache.
  */
-function stateBlock(context: ToolContext, projectId: string, omittedTurns: number, plugin?: ProjectAssistant): ContentBlock {
+function stateBlock(context: ToolContext, projectId: string, omittedTurns: number, plugin?: ProjectAssistant, view: TurnView = {}): ContentBlock {
   if (plugin) {
     const state = pluginState(context.store, projectId, plugin);
     const lines = [STATE_OPEN, "# Project state now", ...state.lines, "", `# Next step: ${state.heading}`, state.guidance];
@@ -217,7 +219,30 @@ function stateBlock(context: ToolContext, projectId: string, omittedTurns: numbe
     lines.push(STATE_CLOSE);
     return { type: "text", text: lines.join("\n") };
   }
-  return { type: "text", text: stagePrompt(loadSnapshot(context.store, projectId)!, { omittedTurns }) };
+  return { type: "text", text: stagePrompt({ ...loadSnapshot(context.store, projectId)!, ...view }, { omittedTurns }) };
+}
+
+/** What the state block needs that the store alone cannot say, read once per turn. */
+interface TurnView {
+  transcriptionRunnable?: boolean;
+  transcriptionReason?: string;
+}
+
+/**
+ * Whether a transcription of the project's Ad can run, as `transcribe_take` decides it
+ * (`transcriptionAvailability`: the same recipe choice, placement, and executor lookup), with its
+ * reason when it cannot. Unknown without a generation context, without an Ad, or on a failure.
+ */
+async function turnView(context: ToolContext, projectId: string): Promise<TurnView> {
+  if (!context.generation) return {};
+  const content = loadSnapshot(context.store, projectId)?.content;
+  if (!content) return {};
+  try {
+    const availability = await transcriptionAvailability(context, { projectId, contentId: content.id });
+    return availability.runnable ? { transcriptionRunnable: true } : { transcriptionRunnable: false, transcriptionReason: availability.reason };
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -274,7 +299,8 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
   const project = context.store.projects.getRequired(projectId);
   const contentTypeId = serverPlugins.contentTypeForApp(project.appId)?.id;
   // The state is sent, not stored: it goes ahead of the user's words in the last message.
-  let lastState = stateBlock(context, projectId, window.omittedTurns, plugin);
+  const view = plugin ? {} : await turnView(context, projectId);
+  let lastState = stateBlock(context, projectId, window.omittedTurns, plugin, view);
   let messages: ApiMessage[] = toApiMessages(window.messages);
   const last = messages.at(-1)!;
   messages = [...messages.slice(0, -1), { role: last.role, content: [...last.content.slice(0, -1), lastState, last.content.at(-1)!] }];
@@ -401,7 +427,7 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
     conversations.append(assistant, message("user", results));
     lastMessageId = assistant.id;
     // Tool results first, then the refreshed state when the tools changed it.
-    const state = stateBlock(context, projectId, window.omittedTurns, plugin);
+    const state = stateBlock(context, projectId, window.omittedTurns, plugin, view);
     const changed = state.type === "text" && lastState.type === "text" && state.text !== lastState.text;
     if (changed) lastState = state;
     messages = [...messages, { role: "assistant", content: assistant.content }, { role: "user", content: changed ? [...results, state] : results }];

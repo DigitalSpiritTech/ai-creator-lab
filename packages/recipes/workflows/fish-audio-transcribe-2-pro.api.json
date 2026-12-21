@@ -1,0 +1,33 @@
+{
+  "1": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": "recording.flac"
+    }
+  },
+  "2": {
+    "class_type": "FishAudioSpeechToText",
+    "inputs": {
+      "audio": ["1", 0],
+      "language": "en",
+      "precise_timestamps": true,
+      "model": "transcribe-2-pro"
+    }
+  },
+  "3": {
+    "class_type": "SaveText",
+    "inputs": {
+      "text": ["2", 0],
+      "filename_prefix": "text/transcript",
+      "format": "txt"
+    }
+  },
+  "4": {
+    "class_type": "SaveText",
+    "inputs": {
+      "text": ["2", 2],
+      "filename_prefix": "text/transcript-words",
+      "format": "json"
+    }
+  }
+}

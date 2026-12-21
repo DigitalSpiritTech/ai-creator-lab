@@ -7,21 +7,21 @@
  * @packageDocumentation
  */
 import { z } from "zod";
-import { resolveLengthStrategy } from "@creator-lab/core/catalog";
+import { CLOUD_BACKEND_ID, type Recipe, defaultWorkflowBackend, placeRecipe, recipePartnerNodes, resolveLengthStrategy } from "@creator-lab/core/catalog";
 import { IdSchema, RecipeIdSchema } from "@creator-lab/core/domain/common";
 import { ContentPieceSchema, assertFitsRecording, setEdl } from "@creator-lab/core/domain/content";
 import { EdlCueSchema, EdlSchema, EdlWindowSchema, MAX_TAKE_SECONDS, estimatedBeats, reviseEdl } from "@creator-lab/core/domain/edl";
 import { sameContent } from "@creator-lab/core/domain/document";
 import { ServiceError, fail } from "@creator-lab/core/domain/failure";
 import { GenerationProposalSchema } from "@creator-lab/core/domain/job";
-import { recipesFor } from "@creator-lab/recipes/defaults";
+import { DEFAULT_RECIPE_IDS, recipesFor } from "@creator-lab/recipes/defaults";
 import { inline } from "@creator-lab/recipes/prompts";
 import { PLANNED_TRANSCRIPTION_RECIPES, plannedRecipe } from "@creator-lab/recipes/transcription";
 import { approvedTake, draftEdlFor } from "@/server/assembly/edl";
 import { recordDocument } from "@/server/tools/documents";
 import { projectCast } from "@/server/tools/generation";
-import { type ProposalSpec, buildProposal, referenceRange, requiredDefault } from "@/server/tools/proposals";
-import { defineTool, requireGeneration } from "@/server/tools/registry";
+import { type ProposalSpec, buildProposal, placeForProposal, proposalRecipe, referenceRange, requiredDefault } from "@/server/tools/proposals";
+import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/registry";
 
 export const generateTake = defineTool({
   name: "generate_take",
@@ -95,27 +95,84 @@ export const generateTake = defineTool({
   },
 });
 
-/** Why no transcription recipe can run, naming what each planned one is waiting for. */
-function noTranscriptionRecipe(): never {
+/** Why no transcription recipe can run when the catalog holds none, naming what each planned one is waiting for. */
+function noTranscriptionRecipe(): string {
   const pending = PLANNED_TRANSCRIPTION_RECIPES.map((recipe) => `${recipe.title} is not ready yet (${recipe.pending.split(". ")[0]}.)`).join(" ");
-  return fail("invalid", `No transcription recipe can run here. ${pending}`);
+  return `No transcription recipe can run here. ${pending}`;
+}
+
+/** Whether a transcription can run for an Ad, with the recipe it would use, or why not in plain words. */
+export type TranscriptionAvailability = { runnable: true; recipe: Recipe; recipeTitle: string } | { runnable: false; reason: string };
+
+/** A recipe's model name, without the partner-node mark or where it runs. */
+function modelName(recipe: Pick<Recipe, "title">): string {
+  return recipe.title.replace(/ \(partner node\)/, "").replace(/ on Comfy (Cloud|Router)$/, "");
+}
+
+/**
+ * Why the unrequested pick failed, in one sentence a person can act on. A partner-node workflow runs
+ * on Comfy Cloud only, so without a Comfy key it cannot run anywhere: that is said with what to set
+ * up. Otherwise the placement's own reason for the starter recipe, or the pick's refusal.
+ */
+function whyNoTranscription(context: ToolContext, recipes: readonly Recipe[], refusal: string): string {
+  const { routing, executors } = requireGeneration(context);
+  const placing = routing?.();
+  const starterId = DEFAULT_RECIPE_IDS.speech_to_text?.primary;
+  const real = recipes.filter((recipe) => recipe.capability === "speech_to_text" && recipe.kind !== "mock");
+  const starter = real.find((recipe) => recipe.id === starterId) ?? real[0];
+  if (!starter) return refusal;
+  const hasKey = placing ? placing.hasComfyKey : !!executors.router;
+  if (!hasKey && recipePartnerNodes(starter).length) {
+    const local = placing ? defaultWorkflowBackend(placing.backends) : undefined;
+    const elsewhere = local && local.id !== CLOUD_BACKEND_ID ? `; ${local.label} cannot run it, because a partner node runs on Comfy Cloud only` : "";
+    return `Transcription uses ${modelName(starter)} on Comfy Cloud, which needs a Comfy API key in Settings and a Comfy plan with API access${elsewhere}.`;
+  }
+  const placement = placing ? placeRecipe(starter, placing) : undefined;
+  return placement && !placement.ok ? placement.reason : refusal;
+}
+
+/**
+ * Whether a transcription of this Ad's recording can run here, decided the way `transcribe_take`
+ * proposes it: the same recipe choice (`proposalRecipe`: requested, project and workspace
+ * preferences, the mode's default, the starter chain), the same placement (`placeForProposal`), and
+ * the same executor lookup (`executors.forRecipe`). The agent loop reads it each turn, so the
+ * assistant never offers the recording path on an install that cannot transcribe it. A planned
+ * recipe asked for by id says what it is waiting for; an id not in the catalog throws `not_found`.
+ */
+export async function transcriptionAvailability(context: ToolContext, scope: { projectId: string; contentId: string; recipeId?: string }): Promise<TranscriptionAvailability> {
+  const generation = requireGeneration(context);
+  if (scope.recipeId) {
+    const planned = plannedRecipe(scope.recipeId);
+    if (planned) return { runnable: false, reason: `${planned.title} cannot run yet: ${planned.pending}` };
+  }
+  const recipes = await generation.recipes();
+  if (!scope.recipeId && !recipes.some((recipe) => recipe.capability === "speech_to_text")) return { runnable: false, reason: noTranscriptionRecipe() };
+  const spec = { projectId: scope.projectId, capability: "speech_to_text" as const, recipeId: scope.recipeId, target: { kind: "take" as const, contentId: scope.contentId, slot: "transcript" as const } };
+  try {
+    // A transcription takes the recording and no reference images.
+    const picked = await proposalRecipe(context, spec, 0);
+    const placed = placeForProposal(context, picked);
+    if (!generation.executors.forRecipe(placed.recipe)) return { runnable: false, reason: `${placed.title} cannot run with the keys and backends configured now.` };
+    return { runnable: true, recipe: placed.recipe, recipeTitle: placed.title };
+  } catch (error) {
+    // A recipe id that is not in the catalog stays a not_found failure, as for any proposal.
+    if (!(error instanceof ServiceError) || error.code !== "invalid") throw error;
+    // A recipe the caller named keeps its own refusal (where it cannot run, and why).
+    return { runnable: false, reason: scope.recipeId ? error.message : whyNoTranscription(context, recipes, error.message) };
+  }
 }
 
 export const transcribeTake = defineTool({
   name: "transcribe_take",
   description:
-    "Propose a transcription of the Ad's approved talking recording with word timestamps (speech to text), so the beats can be aligned to times and the edit decision list drafted (save_edl). The script's lines go with it as vocabulary, so names and claims are spelled the script's way. Spends like any generation: returns a proposal for the gate. Whisper on Comfy Router and open-weights Whisper on Comfy Cloud are planned but not verified yet; list_recipes shows what each is waiting for.",
+    "Propose a transcription of the Ad's approved talking recording with word timestamps (speech to text), so the beats can be aligned to times and the edit decision list drafted (save_edl). Fish Audio takes no vocabulary, so the script's lines are not sent: they are kept on the proposal, and save_edl lines each beat up with the heard words afterwards (a few misheard words never shift a beat). Spends like any generation: returns a proposal for the gate. It runs Fish Audio transcribe-2-pro on Comfy Cloud, a partner node: it needs a Comfy API key and a Comfy plan with API access, never runs on a self-hosted ComfyUI or a deployment, and was verified on a real account on December 20, 2026. Open-weights Whisper on Comfy Cloud is planned; list_recipes with capability speech_to_text shows what it is waiting for. When nothing can transcribe here, it is refused with the reason.",
   input: z.object({ contentId: IdSchema, recipeId: RecipeIdSchema.optional() }).strict(),
   output: GenerationProposalSchema,
   run: async (context, input) => {
     const { store } = context;
-    if (input.recipeId) {
-      const planned = plannedRecipe(input.recipeId);
-      if (planned) fail("invalid", `${planned.title} cannot run yet: ${planned.pending}`);
-    }
-    const recipes = await requireGeneration(context).recipes();
-    if (!input.recipeId && !recipes.some((recipe) => recipe.capability === "speech_to_text")) noTranscriptionRecipe();
     const content = store.content.getRequired(input.contentId);
+    const availability = await transcriptionAvailability(context, { projectId: content.projectId, contentId: content.id, recipeId: input.recipeId });
+    if (!availability.runnable) fail("invalid", availability.reason);
     const take = approvedTake(store, content);
     if (!take.video?.hasAudio) fail("invalid", "The approved recording has no sound to transcribe.");
     const script = store.scripts.get(content.scriptId, content.scriptVersion) ?? fail("storage", "This Ad's script version is missing.");

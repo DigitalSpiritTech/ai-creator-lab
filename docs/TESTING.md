@@ -141,7 +141,9 @@ The acceptance smoke makes a 10 s chained recording on the mock; this check is w
 
 ## Recording with cutaways (no credits with the mock recipes)
 
-The acceptance smoke and `tests/assembly-cutaways.test.ts` cover the render; this check is the part only a browser shows. Start the app with `MOCK_RECIPES=1`: transcription has no runnable real recipe yet (both Whisper recipes are planned), so the mock is the only way through today.
+The acceptance smoke and `tests/assembly-cutaways.test.ts` cover the render; this check is the part only a browser shows. Start the app with `MOCK_RECIPES=1` to go through without credits. The real transcription recipe, Fish Audio transcribe-2-pro, runs on Comfy Cloud only (a partner node, so it needs a plan with API access); it was verified on December 20, 2026 on a 17-second recording in English (docs/VERIFICATION.md), not yet on one longer than a minute, a chained recording, or speech under music. Open-weights Whisper on Comfy Cloud is planned.
+
+First, ask the assistant in chat to build the ad once the stills are approved. It should offer both builds (a clip per beat, or one recording with cutaways) and, if you pick the recording, go one step at a time. With no Comfy key set (and the mock off) it should offer only the clip-per-beat build and say why.
 
 1. In an Ad with approved stills (and approved clips on the b-roll beats), open the Export tab and pick Build: Recording with cutaways.
 2. Make the talking recording, approve the proposal in the chat, then approve the recording. Transcribe the recording the same way, then press Draft the edit decision list.
@@ -149,7 +151,8 @@ The acceptance smoke and `tests/assembly-cutaways.test.ts` cover the render; thi
 4. Export tab: Export 1080 x 1920. The b-roll appears at the new time, the creator's sound plays through unchanged, and the captions appear as each line starts. No job tile appears: nothing is generated.
 5. Script tab: change one beat's on-screen text and save. The edit list's caption for it follows; export again and the new text is burned in. Change a spoken line instead: the edit list says the script changed, and Export asks for a new draft.
 6. With a script longer than the model makes in one run (more than about five seconds on LTX), the talking recording is proposed as a chained recording, like any long clip; its seams are hidden under the b-roll windows when they fall there.
-7. A real transcription run (Whisper on Router or on Cloud, once one is written and verified) gets a row in docs/VERIFICATION.md.
+7. With a Comfy key set and the mock off, Transcribe proposes Fish Audio on Comfy Cloud, even when a self-hosted ComfyUI is the default backend (the proposal says why), with a ceiling for every started minute of the recording. Without a key it says the recipe needs one.
+8. A real transcription run gets a row in docs/VERIFICATION.md. The free offline check is `npm run spike:transcribe`: in a throwaway studio it imports `docs/examples/07-ridgeline-ad.mp4` as an Ad's approved recording, builds the sound file the run would upload, plans the workflow, and makes the proposal with a placeholder key, with the network blocked and no real key read. The one paid check is `PAID=1 npm run spike:transcribe`: one transcription through `transcribe_take` and the spend gate, then the edit list drafted from it, with the row printed and saved under `.data/spike/transcribe/`. It needs `COMFY_API_KEY` and `GENERATION_ALLOWANCE_USD` above zero in `.env.local` (set by the maintainer; the script never writes either), and `TRANSCRIBE_CAP_USD` (default 0.10) caps the run below the allowance. `SCRIPT_LINES` names a text file with the ad's lines, one per beat, to check the alignment too; `TAKE` uses another MP4 with sound. Each run is a new studio, so check the balance before running it again.
 
 ## A Video and a Short (no credits with the mock recipes)
 
