@@ -616,7 +616,7 @@ describe("transcribe_take on a studio with Comfy Cloud configured", () => {
     assert.deepEqual([proposal.recipeId, proposal.backendId, proposal.capability], [FISH_TRANSCRIBE_ID, "cloud", "speech_to_text"]);
     assert.deepEqual(proposal.references, [{ role: "take", assetId: take.id }], "the approved recording, pinned with the role take");
     assert.deepEqual(proposal.estimate.kind === "quoted" && [proposal.estimate.usd, proposal.estimate.credits], [0.006, 1.26]);
-    assert.equal(proposal.prompt, VOCABULARY, "the script's lines go with it as vocabulary");
+    assert.equal(proposal.prompt, VOCABULARY, "the script's lines are kept on the proposal (Fish takes no prompt, so they are not sent)");
 
     const { results } = await ok<{ results: { outcome: string; assetIds: string[]; message: string | null; job: Job | null }[] }>("submit_proposal", { proposal, wait: true, confirmUnquoted: true });
     assert.equal(results[0].outcome, "completed", results[0].message ?? "");
