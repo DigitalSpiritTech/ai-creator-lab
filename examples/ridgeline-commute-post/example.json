@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 1,
+  "id": "ridgeline-commute-post",
+  "status": "published",
+  "title": "Ridgeline bottle, still cold at five",
+  "summary": "One post in four shapes: Avery Lane in a parked car with the bottle, as a square, a 4:5, a 9:16, and a 16:9 still, each its own generation from her locked face and the product photo already in the Library. The caption reads \"It fits my cup holder, and it was still cold at five.\" The creator and the product are invented.",
+  "appId": "social-post",
+  "mode": "full",
+  "brief": {
+    "productSummary": "Ridgeline 32 oz insulated bottle: keeps drinks cold 24 hours, fits a car cup holder",
+    "audience": "Commuters who drive to work",
+    "platforms": [
+      "Instagram",
+      "Facebook",
+      "Pinterest",
+      "LinkedIn"
+    ],
+    "tone": "Warm and direct, like a friend recommending it"
+  },
+  "recipes": [
+    {
+      "step": "stills",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-2ref",
+      "backend": "Comfy Cloud",
+      "note": "Two candidates for each of the four ratios from the locked face and the product photo; one approved per ratio. The caption, call to action, and hashtags are saved text, and the export runs no recipe."
+    }
+  ],
+  "library": {
+    "characters": [
+      {
+        "key": "avery-lane",
+        "bible": {
+          "name": "Avery Lane",
+          "ageRange": "early 30s",
+          "look": {
+            "face": "Warm oval face with light freckles across the nose",
+            "hair": "Dark shoulder-length hair, usually tied back",
+            "skin": "Light olive with natural texture",
+            "eyes": "Hazel",
+            "distinguishingDetails": "Small silver hoop earrings"
+          },
+          "build": "Average height, athletic and relaxed",
+          "wardrobeDefaults": [
+            "Olive utility jacket over a white tee",
+            "Oatmeal knit sweater and jeans"
+          ],
+          "voice": {
+            "style": "Speaks like a friend recommending something, never hype",
+            "pace": "Unhurried with natural pauses",
+            "phrasesUsed": [
+              "Honestly",
+              "I checked"
+            ],
+            "phrasesAvoided": [
+              "You won't believe"
+            ]
+          },
+          "vibe": [
+            "warm",
+            "direct",
+            "grounded"
+          ],
+          "backstory": "Commutes forty minutes each way and tries things before she talks about them.",
+          "boundaries": [
+            "No claims about health outcomes",
+            "No competitor names"
+          ],
+          "visualCore": "Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings."
+        }
+      }
+    ],
+    "products": [
+      {
+        "key": "ridgeline-32",
+        "product": {
+          "name": "Ridgeline 32 oz insulated bottle",
+          "appearance": "a matte dark green steel bottle with a black screw cap",
+          "link": "https://example.com/ridgeline",
+          "allowedClaims": [
+            "Keeps drinks cold 24 hours",
+            "Fits a car cup holder",
+            "Dishwasher safe"
+          ]
+        }
+      }
+    ],
+    "sets": []
+  },
+  "cost": {
+    "balanceBeforeCredits": 2848,
+    "balanceAfterCredits": 2826,
+    "credits": 22,
+    "usd": 0.1,
+    "measuredOn": "2026-12-21",
+    "verificationRow": "2026-12-21 10:00, gallery example ridgeline-commute-post"
+  },
+  "outputs": [
+    {
+      "kind": "export",
+      "file": "post-1x1.png",
+      "caption": "The square still for a feed: 1024x1024, the file the export gives, as made",
+      "sha256": "3067f38ab976f26b398a9aa879ef9d06519b5984c8fd2fb7cc96ce855c7052d7",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "kind": "export",
+      "file": "post-4x5.png",
+      "caption": "The 4:5 still for a portrait feed: 896x1120, as made. Its own generation, not a crop of the square",
+      "sha256": "69d7194942c36be4a3d8c11aeda8b1a384376e1e14ddb3993230f047708180fb",
+      "width": 896,
+      "height": 1120
+    },
+    {
+      "kind": "export",
+      "file": "post-9x16.png",
+      "caption": "The 9:16 still for a story or a reel cover: 768x1344, as made",
+      "sha256": "e115e466caafe584dd4538003a262bb35d5e1efbc3c41195b267e7ee01dc9977",
+      "width": 768,
+      "height": 1344
+    },
+    {
+      "kind": "export",
+      "file": "post-16x9.png",
+      "caption": "The 16:9 still for a wide post: 1344x768, as made. The other candidate was turned down for a badge on the steering wheel",
+      "sha256": "14417795d5408b59958c4a115396cc0bfc284f32100d97fad3eb801f634d1813",
+      "width": 1344,
+      "height": 768
+    }
+  ],
+  "flaws": [
+    "These are four different pictures, not one picture in four crops: her hair is a loose bob in the square and the wide still and tied back in the 4:5 and the 9:16 (her bible says tied back), and the car and the camera angle change each time.",
+    "Only the 9:16 still shows a steering wheel, and it looks in through the windshield from outside the car. In the other three nothing says she is in the driver's seat, as the visual line asks.",
+    "She presses the bottle against her cheek in all four. The visual line says beside her face, and the pose looks staged.",
+    "Each still is about one megapixel (1024x1024, 896x1120, 768x1344, 1344x768), under the 1080 px on the short side that most feeds show at full quality. No upscale was run.",
+    "The bottle has no handle, logo, or size marking, so it reads as a generic green bottle, and its shoulders are rounder in the 4:5 than in the others.",
+    "No wardrobe was set for this project, so the model chose the navy top. It matches across the four by luck, not by a reference.",
+    "One of the two 16:9 candidates had a round badge on the steering wheel that looks like a car maker's logo, though the prompt asks for none. It was not approved and is not shown."
+  ],
+  "madeBy": "An agent driving the studio's tools with the maintainer's approval; Comfy Cloud, credits only."
+}

@@ -24,7 +24,7 @@ examples/<id>/
 | `recipes` | The recipe for each step, in the order they ran (`step`, `capability`, `recipeId`, optional `backend` and `note`). A draft lists the planned ones |
 | `library` | The Library items it starts from, as their fields: `characters` (key, bible, optional wardrobe: what they wear in this example, carried into the project it starts), `products` (key, product card without images), `sets` (key, name and notes) |
 | `cost` | Settled from the Comfy credit balance read before and after the run, never from estimates: `balanceBeforeCredits`, `balanceAfterCredits`, `credits` (before minus after), `usd` (at 210 credits per USD), `measuredOn`, and the matching `docs/VERIFICATION.md` row. `null` for a draft |
-| `outputs` | The files made: `kind` (export, still, clip, sheet, face, body, product), `file`, `caption`, `sha256`, `width`, `height`, and `durationSeconds` for video. A published example includes its export |
+| `outputs` | The files made (stills as JPEG copies at most 1024 px on the long side; an export as the studio made it): `kind` (export, still, clip, sheet, face, body, product), `file`, `caption`, `sha256`, `width`, `height`, and `durationSeconds` for video. A published example includes its export |
 | `flaws` | What is wrong with the outputs, in plain words. A published example lists at least one line, even if it is "none seen at full size" |
 | `madeBy` | Optional: who made it and with what |
 
