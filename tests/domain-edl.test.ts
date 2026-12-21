@@ -20,7 +20,7 @@ import {
   syncShotsToScript,
 } from "@creator-lab/core/domain/content";
 import { DocumentVersionSchema, versionSummary } from "@creator-lab/core/domain/document";
-import { type Edl, draftEdl, reviseEdl, shiftWindow, syncEdlToScript } from "@creator-lab/core/domain/edl";
+import { type Edl, EdlSchema, EdlWindowSchema, draftEdl, recordingEnd, reviseEdl, shiftWindow, syncEdlToScript, timeOnRecording } from "@creator-lab/core/domain/edl";
 import { ServiceError } from "@creator-lab/core/domain/failure";
 import { type Script, createScript, reviseScript } from "@creator-lab/core/domain/script";
 import { alignBeats, lineWords, parseTranscript, wordSimilarity } from "@creator-lab/core/domain/transcript";
@@ -338,5 +338,111 @@ describe("the take slot and the cutaway export", () => {
     const usage = findAssetUsage({ libraryItems: [], links: [], contents: [], exports: [record], assets: [] }, take.id);
     assert.deepEqual(usage, [{ kind: "export_source", exportId: record.id }]);
     assert.throws(() => planDeleteEverywhere({ libraryItems: [], links: [], contents: [], exports: [record], assets: [] }, take, { force: false, now: NOW }), /An export depends/);
+  });
+});
+
+/**
+ * A35: a recording is a whole number of frames, so its length is rarely a whole number of
+ * milliseconds. The live run's chained recording was 370 frames at 24 fps (15.416667 s); a single
+ * 97-frame run is 4.041667 s. A list drafted or edited on either ends at the recording's end.
+ */
+describe("recordings whose length is not a whole millisecond (A35)", () => {
+  const CHAINED = 370 / 24;
+  const SINGLE = 97 / 24;
+  const beat = (type: "talking" | "broll", purpose: "hook" | "problem" | "proof" | "cta", spokenLine: string, onScreenText: string) => ({
+    type,
+    purpose,
+    spokenLine,
+    onScreenText,
+    visual: "Avery holding the Ridgeline bottle at a kitchen counter.",
+    setting: "a bright kitchen counter by a window",
+    durationSeconds: 4,
+  });
+  const LINES = [
+    { line: "This fits my cup holder.", words: [0.2, 0.5, 0.8, 1.2, 1.7], end: 2.4 },
+    { line: "Warm by noon, every day.", words: [4.1, 4.6, 5, 5.6, 6.1], end: 6.8 },
+    { line: "Still cold a day later.", words: [8.1, 8.6, 9.1, 9.4, 9.9], end: 10.6 },
+    { line: "Link below.", words: [12.2, 12.8], end: 14.9 },
+  ];
+  function heard(length: number) {
+    const words = LINES.flatMap(({ line, words: starts, end }) =>
+      line.split(" ").map((text, index) => ({ text, start: starts[index], end: index + 1 < starts.length ? starts[index + 1] - 0.05 : end })),
+    );
+    return parseTranscript({ language: "en", durationSeconds: length, text: LINES.map((entry) => entry.line).join(" "), words });
+  }
+  function draftOn(types: ("talking" | "broll")[], length: number) {
+    const purposes = ["hook", "problem", "proof", "cta"] as const;
+    const texts = ["Fits the cup holder.", "Warm by noon.", "Cold 24 hours.", "Link below."];
+    const beats = createScript(randomUUID(), randomUUID(), "Cup holder", types.map((type, index) => beat(type, purposes[index], LINES[index].line, texts[index])), NOW);
+    const take = video({ video: { durationSeconds: length, frameRate: 24, frameCount: Math.round(length * 24), hasAudio: true } });
+    const drafted = draftEdl({ script: beats, take: { assetId: take.id, sha256: take.sha256, durationSeconds: length }, transcript: heard(length), transcriptAssetId: randomUUID() });
+    return { ...drafted, script: beats };
+  }
+
+  test("a draft on a 370-frame chained recording whose last beat is talking with on-screen text ends its caption at the recording's last millisecond", () => {
+    const { edl, unplaced } = draftOn(["talking", "broll", "broll", "talking"], CHAINED);
+    assert.deepEqual(unplaced, []);
+    assert.deepEqual(edl.windows, [
+      { beatIndex: 2, start: 4.1, end: 8.1 },
+      { beatIndex: 3, start: 8.1, end: 12.2 },
+    ]);
+    assert.deepEqual(edl.captions.at(-1), { start: 12.2, end: 15.416, text: "Link below." });
+    assert.equal(edl.take.durationSeconds, CHAINED, "the recording's own length is kept as measured");
+    assert.ok(edl.beats.every((span) => span.end <= CHAINED && Math.round(span.end * 1000) / 1000 === span.end), "the heard spans are milliseconds inside the recording");
+    assert.deepEqual(EdlSchema.parse(JSON.parse(JSON.stringify(edl))), edl, "the saved list parses again as stored");
+  });
+
+  test("a draft whose last beat is b-roll ends its window and caption at the recording's last millisecond", () => {
+    const { edl } = draftOn(["talking", "broll", "talking", "broll"], CHAINED);
+    assert.deepEqual(edl.windows, [
+      { beatIndex: 2, start: 4.1, end: 8.1 },
+      { beatIndex: 4, start: 12.2, end: 15.416 },
+    ]);
+    assert.deepEqual(edl.captions.at(-1), { start: 12.2, end: 15.416, text: "Link below." });
+  });
+
+  test("an edit whose last caption ends at 15.417 or 15.416 is accepted and saved at 15.416; 15.418 is outside the recording", () => {
+    const { edl, script: beats } = draftOn(["talking", "broll", "broll", "talking"], CHAINED);
+    const ending = (end: number) => edl.captions.map((cue, index) => (index === edl.captions.length - 1 ? { ...cue, end } : cue));
+    assert.equal(reviseEdl(edl, { captions: ending(15.417) }, beats).captions.at(-1)?.end, 15.416);
+    assert.equal(reviseEdl(edl, { captions: ending(15.416) }, beats).captions.at(-1)?.end, 15.416);
+    assert.equal(reviseEdl(edl, { captions: ending(CHAINED) }, beats).captions.at(-1)?.end, 15.416, "the measured length itself");
+    rejects(() => reviseEdl(edl, { captions: ending(15.418) }, beats), "invalid", /ends inside the recording, at 15\.416 s at the latest/);
+    const windowed = reviseEdl(edl, { windows: [{ beatIndex: 3, start: 13, end: 15.417 }] }, beats);
+    assert.deepEqual(windowed.windows, [{ beatIndex: 3, start: 13, end: 15.416 }]);
+  });
+
+  test("a window that only reaches 0.5 s past the recording's last millisecond is refused as too short, the same as it would be saved", () => {
+    const { edl, script: beats } = draftOn(["talking", "broll", "broll", "talking"], CHAINED);
+    rejects(() => reviseEdl(edl, { windows: [{ beatIndex: 3, start: 14.917, end: 15.417 }] }, beats), "invalid", /at least 0\.5 s/);
+    assert.deepEqual(reviseEdl(edl, { windows: [{ beatIndex: 3, start: 14.916, end: 15.417 }] }, beats).windows, [{ beatIndex: 3, start: 14.916, end: 15.416 }]);
+    assert.equal(EdlWindowSchema.safeParse({ beatIndex: 3, start: 1.0004, end: 1.5003 }).success, true, "measured at the millisecond the list keeps");
+  });
+
+  test("moving a window onto the recording's end keeps its length; a window already there stays; past it is refused", () => {
+    const { edl } = draftOn(["talking", "broll", "talking", "broll"], CHAINED);
+    const last = shiftWindow(edl, 4, 0.001);
+    assert.deepEqual(last.windows[1], { beatIndex: 4, start: 12.2, end: 15.416 });
+    rejects(() => shiftWindow(edl, 4, 0.002), "invalid", /leave the recording/);
+    const earlier = shiftWindow(edl, 4, -1);
+    assert.deepEqual(shiftWindow(earlier, 4, 1.001).windows[1], { beatIndex: 4, start: 12.2, end: 15.416 });
+  });
+
+  test("a 97-frame single run (4.041667 s) drafts its one talking beat's caption to the end", () => {
+    const beats = createScript(randomUUID(), randomUUID(), "Quick", [beat("talking", "hook", "This fits my cup holder.", "Fits the cup holder.")], NOW);
+    const words = LINES[0].line.split(" ").map((text, index) => ({ text, start: LINES[0].words[index], end: LINES[0].words[index] + 0.25 }));
+    const transcribed = parseTranscript({ language: "en", durationSeconds: SINGLE, text: LINES[0].line, words });
+    const take = video();
+    const { edl } = draftEdl({ script: beats, take: { assetId: take.id, sha256: take.sha256, durationSeconds: SINGLE }, transcript: transcribed, transcriptAssetId: randomUUID() });
+    assert.deepEqual(edl.captions, [{ start: 0.2, end: 4.041, text: "Fits the cup holder." }]);
+  });
+
+  test("the recording's last millisecond is the same 24 fps frame as its length, for every recording up to 60 s", () => {
+    for (let frames = 1; frames <= 60 * 24; frames++) {
+      const length = frames / 24;
+      assert.equal(Math.round(recordingEnd(length) * 24), frames, `${frames} frames`);
+      assert.ok(recordingEnd(length) <= length && length - recordingEnd(length) < 0.001);
+      assert.equal(timeOnRecording(Math.round(length * 1000) / 1000, length), recordingEnd(length));
+    }
   });
 });
