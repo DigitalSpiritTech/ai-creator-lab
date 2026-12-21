@@ -6,8 +6,11 @@
  * approval, the transcription, the edit list and where to review it, the b-roll clips in its
  * windows, and the export. A second eval has no transcription recipe that can run: the refusal is
  * passed on once and the component build is offered; a third has Fish Audio in the catalog with no
- * Comfy key, so only the component build is offered (A31). The last tests pick the path up from wherever
- * a project already is.
+ * Comfy key, so only the component build is offered (A31). Two more (C15): an approved recording with
+ * no sound is said to be silent, with a new recording or one clip per beat offered and transcribe_take
+ * never proposed; and a recording waiting for a pick while transcription cannot run carries the
+ * warning, the reason in the tools layer's words, and the clip-per-beat way out. The last tests pick
+ * the path up from wherever a project already is.
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -381,6 +384,102 @@ describe("agent evals: a recording with cutaways", () => {
     usage(t, "the offer with no Comfy key", turn);
     assert.deepEqual(turn.toolCalls, []);
   });
+
+  test("an approved recording with no sound: the director says so, offers a new recording or one clip per beat, and never proposes transcribe_take (C15)", async (t) => {
+    const harness = cutawayHarness();
+    const { project, store } = harness;
+    const contentId = await adWithApprovedStills(harness);
+    // An image-to-video recipe that makes no audio: the recording lands with no sound track, and approve takes it.
+    const silent = await generateAssets(store, harness.now, { projectId: project.id, kind: "video", hasAudio: false, target: { kind: "take", contentId, slot: "clip" } });
+    const [takeId] = silent.assetIds;
+    await seed(harness, "approve", { kind: "take", contentId, assetId: takeId });
+    const provenance = store.assets.get(takeId)!.provenance;
+    assert.equal(provenance.source, "generated");
+    const madeWith = provenance.source === "generated" ? provenance.recipeId : "";
+    const models: ScriptedModel[] = [];
+    const turn = async (message: string, model: ScriptedModel) => {
+      models.push(model);
+      return clean(await runTurn(harness, message, model));
+    };
+
+    const asked = await turn(
+      "The recording is approved. Transcribe it.",
+      scriptedModel([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, /# Next step: 11\. Recording with cutaways: the recording has no sound/);
+          assert.match(state, new RegExp(`Recording with cutaways: recording approved \\(${takeId}, 5 s, no sound\\); cannot be transcribed \\(no sound\\); no edit list`));
+          assert.match(state, new RegExp(`The approved recording \\(${takeId}, 5 s\\) has no sound, so its words cannot be transcribed`));
+          assert.match(state, /Do not propose transcribe_take: it refuses a recording with no sound\./);
+          assert.match(state, new RegExp(`Make the recording again with a model that makes sound with the picture: generate_take with contentId ${contentId} and a recipeId other than ${madeWith}`));
+          assert.match(state, new RegExp(`- One clip per beat: Propose the clip for beat 1: generate_clip with contentId ${contentId} and beatIndex 1`));
+          assert.doesNotMatch(state, /Propose the transcription/);
+          return say(
+            "The approved recording has no sound, so there are no words to line the b-roll up with. Two ways on: make the recording again with a model that records sound, or build the ad one clip per beat. I'd go with one clip per beat. Which would you like?",
+          );
+        },
+      ]),
+    );
+    usage(t, "a recording with no sound", asked);
+    assert.deepEqual(asked.toolCalls, []);
+
+    const component = await turn(
+      "One clip per beat.",
+      scriptedModel([
+        (params) => {
+          assert.match(latestState(params), /# Next step: 11\. Recording with cutaways: the recording has no sound/);
+          return [toolUse("generate_clip", { contentId, beatIndex: 1 })];
+        },
+        say("Beat 1's talking clip is on its card; it runs when you accept it."),
+      ]),
+    );
+    usage(t, "one clip per beat after a recording with no sound", component);
+    assert.deepEqual(component.proposals[0].target, { kind: "shot", contentId, beatIndex: 1, slot: "clip" });
+
+    for (const result of [asked, component]) {
+      assert.ok(!result.toolCalls.some((call) => call.name === "transcribe_take"), "transcribe_take is never called");
+      assert.ok(!result.proposals.some((proposal) => proposal.capability === "speech_to_text"), "and no transcription is proposed");
+    }
+    // A proposal changes nothing stored, so both turns were sent the same state block.
+    const states = statesSent(models);
+    assert.ok(states.length >= 1, `${states.length} state blocks`);
+    for (const state of states) {
+      assert.doesNotMatch(state, /Propose the transcription/, state);
+      assert.doesNotMatch(prose(state), /\btakes?\b/i, state);
+    }
+  });
+
+  test("a recording waiting for a pick while transcription cannot run: the warning, where to fix it, and the clip-per-beat way out come before the approval (C15)", async (t) => {
+    const harness = cutawayHarness();
+    const contentId = await adWithApprovedStills(harness);
+    // The recording was made while a transcription recipe could run; now the install has no Comfy key.
+    const [candidateId] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_take", { contentId }));
+    const base = createGenerationContext(harness.store, { workflowsDir });
+    const keyless: Harness = { ...harness, tools: { ...harness.tools, generation: { ...base, recipes: async () => (await base.recipes()).filter((recipe) => recipe.kind !== "mock") } } };
+    const turn = clean(
+      await runTurn(
+        keyless,
+        "The recording is in. Should I approve it?",
+        scriptedModel([
+          (params) => {
+            const state = latestState(params);
+            assert.match(state, /# Next step: 11\. Recording with cutaways: the talking recording/);
+            assert.match(state, /Transcription cannot run here now, so a recording cannot be lined up with b-roll yet: one approved now would wait at the next step\./);
+            assert.match(state, /Why, in the app's words: Transcription uses Fish Audio transcribe-2-pro on Comfy Cloud, which needs a Comfy API key in Settings and a Comfy plan with API access/);
+            assert.match(state, /Before the user approves or makes a recording, say so in plain words, with where to fix it when the reason says, and offer one clip per beat as the way on/);
+            assert.match(state, new RegExp(`1 talking recording candidate is waiting for the user in the workspace: ${candidateId}\\.`));
+            assert.match(state, /If the user would rather build one clip per beat now, that works: propose the remaining clips per beat \(generate_clip\)/);
+            assert.ok(state.indexOf("Transcription cannot run here now") < state.indexOf("talking recording candidate is waiting"), "the warning comes before the approval");
+            return say(
+              "Before you approve it: transcription can't run here right now, so the recording can't be lined up with b-roll yet. It needs a Comfy API key in Settings and a Comfy plan with API access. The recording is kept either way. I'd build the ad one clip per beat for now, starting with beat 1's clip. Shall I propose it?",
+            );
+          },
+        ]),
+      ),
+    );
+    usage(t, "a recording waiting while transcription cannot run", turn);
+    assert.deepEqual(turn.toolCalls, []);
+  });
 });
 
 test("the Ad's system prompt calls it a recording; take appears only inside tool names and kinds", () => {
@@ -470,6 +569,48 @@ describe("the recording path picks up where the project is", () => {
     const plain = stage(talkingOnly).stage;
     assert.doesNotMatch(plain.title, /two ways/);
     assert.match(plain.guidance, /^(Propose the start frame|Propose the clip|\d+ beat)/);
+  });
+
+  test("a recording with no sound or no transcription: the stage never points at transcribe_take, and no new recording is proposed while transcription cannot run (C15)", async () => {
+    const harness = cutawayHarness();
+    const { project, store } = harness;
+    const contentId = await adWithApprovedStills(harness);
+
+    // Waiting for a pick, availability read without a reason: the warning points at list_recipes.
+    await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_take", { contentId }));
+    const waitingPick = stage(harness, false);
+    assert.equal(waitingPick.stage.title, "Recording with cutaways: the talking recording");
+    assert.match(waitingPick.stage.guidance, /^Transcription cannot run here now.*list_recipes with capability speech_to_text says what each transcription recipe is waiting for\./);
+    assert.match(waitingPick.stage.guidance, /If the user would rather build one clip per beat now/);
+    assert.doesNotMatch(stage(harness).stage.guidance, /Transcription cannot run here now/, "nothing changes while transcription can run");
+
+    // A silent recording approved: both ways on; without transcription the new recording is said to wait for it too.
+    const silent = await generateAssets(store, harness.now, { projectId: project.id, kind: "video", hasAudio: false, target: { kind: "take", contentId, slot: "clip" } });
+    await seed(harness, "approve", { kind: "take", contentId, assetId: silent.assetIds[0], archiveSiblings: false });
+    for (const runnable of [undefined, false]) {
+      const silentStage = stage(harness, runnable);
+      assert.equal(silentStage.stage.title, "Recording with cutaways: the recording has no sound");
+      assert.doesNotMatch(silentStage.stage.guidance, /Propose the transcription|No transcription recipe can run here now/);
+      assert.match(silentStage.prompt, /no sound\); cannot be transcribed \(no sound\)/);
+      if (runnable === false) assert.match(silentStage.stage.guidance, /It would also wait for transcription, which cannot run here now\./);
+      else assert.doesNotMatch(silentStage.stage.guidance, /It would also wait for transcription/);
+    }
+    await assert.rejects(seed(harness, "transcribe_take", { contentId }), /The approved recording has no sound to transcribe/, "the tool the stage no longer names refuses it");
+
+    // A changed line withdraws it and both recordings are archived: with no transcription a new one is not proposed.
+    const ad = store.content.getRequired(contentId);
+    const beats = CUTAWAY_BEATS.map((beat, index) => (index === 2 ? { ...beat, spokenLine: "Still cold the next day." } : beat));
+    await seed(harness, "save_script", { projectId: project.id, scriptId: ad.scriptId, baseVersion: 1, title: "Cup holder", beats });
+    await seed(harness, "plan_shots", { projectId: project.id, scriptId: ad.scriptId, contentId });
+    const take = store.content.getRequired(contentId).take;
+    assert.equal(take.state, "open", "the changed line withdrew the approval");
+    for (const assetId of take.candidateIds) await seed(harness, "archive_asset", { assetId });
+    const after = stage(harness, false).stage;
+    assert.equal(after.title, "Recording with cutaways: the talking recording");
+    assert.match(after.guidance, /^Transcription cannot run here now/);
+    assert.match(after.guidance, /Do not propose a new recording while transcription cannot run\./);
+    assert.doesNotMatch(after.guidance, /Propose the talking recording/);
+    assert.match(stage(harness).stage.guidance, /^Propose the talking recording: generate_take/, "while transcription can run, a new recording is proposed");
   });
 
   test("the recording path never adds a take candidate to a Quick Ad's stages", async () => {

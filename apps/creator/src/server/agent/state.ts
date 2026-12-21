@@ -56,6 +56,11 @@ export interface ProjectSnapshot {
    * each turn; unknown (undefined) is read as runnable.
    */
   transcriptionRunnable?: boolean;
+  /**
+   * When `transcriptionRunnable` is false, why, in `transcriptionAvailability`'s own sentence (for
+   * example what to set up in Settings), so the stage and `transcribe_take`'s refusal never disagree.
+   */
+  transcriptionReason?: string;
 }
 
 /** Reads the snapshot. Returns undefined when the project does not exist. The content type comes from the project's App through `registry`. */

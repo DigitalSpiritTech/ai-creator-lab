@@ -225,19 +225,21 @@ function stateBlock(context: ToolContext, projectId: string, omittedTurns: numbe
 /** What the state block needs that the store alone cannot say, read once per turn. */
 interface TurnView {
   transcriptionRunnable?: boolean;
+  transcriptionReason?: string;
 }
 
 /**
  * Whether a transcription of the project's Ad can run, as `transcribe_take` decides it
- * (`transcriptionAvailability`: the same recipe choice, placement, and executor lookup). Unknown
- * without a generation context, without an Ad, or on a failure.
+ * (`transcriptionAvailability`: the same recipe choice, placement, and executor lookup), with its
+ * reason when it cannot. Unknown without a generation context, without an Ad, or on a failure.
  */
 async function turnView(context: ToolContext, projectId: string): Promise<TurnView> {
   if (!context.generation) return {};
   const content = loadSnapshot(context.store, projectId)?.content;
   if (!content) return {};
   try {
-    return { transcriptionRunnable: (await transcriptionAvailability(context, { projectId, contentId: content.id })).runnable };
+    const availability = await transcriptionAvailability(context, { projectId, contentId: content.id });
+    return availability.runnable ? { transcriptionRunnable: true } : { transcriptionRunnable: false, transcriptionReason: availability.reason };
   } catch {
     return {};
   }
