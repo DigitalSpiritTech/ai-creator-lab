@@ -76,8 +76,8 @@ describe("Social Post exists only as a plugin", () => {
       file.startsWith("packages/content-social-post/") ||
       file.startsWith("tests/") ||
       file.startsWith("docs/") ||
-      // A gallery example made in the Social Post App names its appId; examples are data the Gallery reads, not shell code.
-      file.startsWith("examples/") ||
+      // A gallery example made in the Social Post App names its appId; an example.json is data the Gallery reads, not shell code.
+      /^examples\/[^/]+\/example\.json$/.test(file) ||
       file.endsWith(".md") ||
       file.endsWith("package.json") ||
       file === "package-lock.json" ||
