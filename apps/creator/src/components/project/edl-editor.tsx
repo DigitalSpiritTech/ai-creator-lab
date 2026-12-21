@@ -2,6 +2,7 @@
  * The edit decision list in the artifact panel: the b-roll windows and the captions of a
  * take-then-cutaways Ad, as times in seconds on the take, edited in place and saved through
  * `save_edl` (each save a new version). Where each beat's line was heard is listed for reference.
+ * Times are shown and read to the millisecond, as the list stores them (`@/lib/client/edl-times`).
  * @packageDocumentation
  */
 "use client";
@@ -14,23 +15,20 @@ import { Button } from "@creator-lab/ui/button";
 import { Input } from "@creator-lab/ui/input";
 import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
 import { callTool, errorMessage } from "@/lib/client/api";
+import { EDL_TIME_STEP, type EdlCaptionRow, type EdlWindowRow, edlPayload, edlRows, formatEdlTime, recordingEndLabel } from "@/lib/client/edl-times";
 import type { ContentPiece } from "@creator-lab/core/domain/content";
-import type { Edl } from "@creator-lab/core/domain/edl";
-
-type Row = { start: string; end: string };
-type WindowRow = Row & { beatIndex: number };
-type CaptionRow = Row & { text: string };
-
-const seconds = (value: number) => value.toFixed(2);
+import { type Edl, recordingEnd } from "@creator-lab/core/domain/edl";
 
 export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl }) {
   const { projectId, view, refresh, notify } = useProject();
   const script = view.scripts.find((entry) => entry.id === content.scriptId);
   const cutaways = (script?.beats ?? []).filter((beat) => beat.type !== "talking");
-  const [windows, setWindows] = useState<WindowRow[]>(edl.windows.map((window) => ({ beatIndex: window.beatIndex, start: seconds(window.start), end: seconds(window.end) })));
-  const [captions, setCaptions] = useState<CaptionRow[]>(edl.captions.map((cue) => ({ text: cue.text, start: seconds(cue.start), end: seconds(cue.end) })));
+  const [windows, setWindows] = useState<EdlWindowRow[]>(() => edlRows(edl).windows);
+  const [captions, setCaptions] = useState<EdlCaptionRow[]>(() => edlRows(edl).captions);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState<string | null>(null);
+  const end = recordingEndLabel(edl.take.durationSeconds);
   const stale = content.take.state !== "approved" || content.take.assetId !== edl.take.assetId;
   const scriptChanged = edl.scriptVersion !== content.scriptVersion;
   const estimated = edl.beats.filter((span) => span.estimated).map((span) => span.beatIndex);
@@ -50,27 +48,40 @@ export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl })
 
   function save(event: React.FormEvent) {
     event.preventDefault();
-    void run(
-      {
-        windows: windows.map((row) => ({ beatIndex: row.beatIndex, start: Number(row.start), end: Number(row.end) })),
-        captions: captions.map((row) => ({ text: row.text.trim(), start: Number(row.start), end: Number(row.end) })),
-      },
-      "Saved the edit decision list",
-    );
+    const read = edlPayload({ windows, captions }, edl.take.durationSeconds);
+    if (!read.ok) {
+      setInvalid(read.field);
+      setError(`The edit decision list was not saved: ${read.message}`);
+      return;
+    }
+    setInvalid(null);
+    void run(read.payload, "Saved the edit decision list");
   }
 
-  const setWindow = (index: number, patch: Partial<WindowRow>) => setWindows((rows) => rows.map((row, position) => (position === index ? { ...row, ...patch } : row)));
-  const setCaption = (index: number, patch: Partial<CaptionRow>) => setCaptions((rows) => rows.map((row, position) => (position === index ? { ...row, ...patch } : row)));
+  const setWindow = (index: number, patch: Partial<EdlWindowRow>) => setWindows((rows) => rows.map((row, position) => (position === index ? { ...row, ...patch } : row)));
+  const setCaption = (index: number, patch: Partial<EdlCaptionRow>) => setCaptions((rows) => rows.map((row, position) => (position === index ? { ...row, ...patch } : row)));
+  // noValidate on the form: the browser never blocks a submit silently; edlPayload and the server explain a bad time.
   const time = (label: string, value: string, onChange: (value: string) => void) => (
-    <Input className="w-24" type="number" min={0} max={edl.take.durationSeconds} step={0.05} aria-label={label} value={value} onChange={(event) => onChange(event.target.value)} />
+    <Input
+      className="w-24"
+      type="number"
+      inputMode="decimal"
+      min={0}
+      max={recordingEnd(edl.take.durationSeconds)}
+      step={EDL_TIME_STEP}
+      aria-label={label}
+      aria-invalid={invalid === label || undefined}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
   );
 
   return (
-    <form onSubmit={save} className="space-y-4 text-sm" aria-label="Edit decision list">
+    <form onSubmit={save} noValidate className="space-y-4 text-sm" aria-label="Edit decision list">
       <div>
         <h2 className="text-sm font-semibold">Edit decision list: {content.title}</h2>
         <p className="text-xs text-muted-foreground">
-          Times are seconds on the {edl.take.durationSeconds.toFixed(2)} s talking recording. In a window the picture is that beat&apos;s approved clip from its first frame; the sound is always the recording&apos;s. Export again (Export tab, Recording with cutaways) to see a change.
+          Times are seconds on the talking recording, from 0 to {end} s, to the millisecond. In a window the picture is that beat&apos;s approved clip from its first frame; the sound is always the recording&apos;s. Export again (Export tab, Recording with cutaways) to see a change.
         </p>
       </div>
       {stale ? <Notice tone="warn">This list was drafted for another recording. Transcribe the approved recording and draft it again.</Notice> : null}
@@ -133,7 +144,7 @@ export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl })
           <ul className="mt-1 space-y-0.5">
             {edl.beats.map((span) => (
               <li key={span.beatIndex}>
-                Beat {span.beatIndex}: {seconds(span.start)} to {seconds(span.end)} s · {span.estimated ? "estimated, no word heard" : `${span.matchedWords} of ${span.totalWords} words`}
+                Beat {span.beatIndex}: {formatEdlTime(span.start)} to {formatEdlTime(span.end)} s · {span.estimated ? "estimated, no word heard" : `${span.matchedWords} of ${span.totalWords} words`}
               </li>
             ))}
           </ul>
