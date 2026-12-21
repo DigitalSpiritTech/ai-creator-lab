@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "id": "carry-on-short",
+  "status": "published",
+  "title": "Carry-on in 17 seconds, a Short cut from the Video",
+  "summary": "A vertical Short cut from the carry-on how-to in the same Video Studio project, one beat by each path: beat 1 is the Video's talking clip cropped and upscaled to 1080x1920, beats 2 and 4 are the Video's clips cropped at export for free, and beat 3 is a new vertical still and clip. The Video's voice-over carries over. The creator is invented.",
+  "appId": "video-studio",
+  "brief": {
+    "productSummary": "How to pack a carry-on for a week",
+    "audience": "People who fly a few times a year and always overpack",
+    "platforms": [
+      "YouTube"
+    ],
+    "tone": "Calm and practical"
+  },
+  "recipes": [
+    {
+      "step": "upscale",
+      "capability": "video_upscale",
+      "recipeId": "router-pruna-p-video-upscale",
+      "backend": "Comfy Router",
+      "note": "Beat 1: the Video's 1024x576 talking clip cropped to 324x576, then upscaled to 1080x1920 with its sound. Run twice: the first crop was framed wrong (see the flaws)."
+    },
+    {
+      "step": "recompose still",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-1ref",
+      "backend": "Comfy Cloud",
+      "note": "Beat 3: the Video's approved 16:9 still recomposed as a vertical frame. Two candidates in each of the two cuts; one approved."
+    },
+    {
+      "step": "clip",
+      "capability": "image_to_video",
+      "recipeId": "ltx-2.5-i2v",
+      "backend": "Comfy Cloud",
+      "note": "Beat 3's new clip at 576x1024, first try. Beats 2 and 4 needed no generation: the Video's clips are cropped at export."
+    }
+  ],
+  "library": {
+    "characters": [
+      {
+        "key": "avery-lane",
+        "wardrobe": "Oatmeal knit sweater and jeans",
+        "bible": {
+          "name": "Avery Lane",
+          "ageRange": "early 30s",
+          "look": {
+            "face": "Warm oval face with light freckles across the nose",
+            "hair": "Dark shoulder-length hair, usually tied back",
+            "skin": "Light olive with natural texture",
+            "eyes": "Hazel",
+            "distinguishingDetails": "Small silver hoop earrings"
+          },
+          "build": "Average height, athletic and relaxed",
+          "wardrobeDefaults": [
+            "Olive utility jacket over a white tee",
+            "Oatmeal knit sweater and jeans"
+          ],
+          "voice": {
+            "style": "Speaks like a friend recommending something, never hype",
+            "pace": "Unhurried with natural pauses",
+            "phrasesUsed": [
+              "Honestly",
+              "I checked"
+            ],
+            "phrasesAvoided": [
+              "You won't believe"
+            ]
+          },
+          "vibe": [
+            "warm",
+            "direct",
+            "grounded"
+          ],
+          "backstory": "Commutes forty minutes each way and tries things before she talks about them.",
+          "boundaries": [
+            "No claims about health outcomes",
+            "No competitor names"
+          ],
+          "visualCore": "Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings."
+        }
+      }
+    ],
+    "products": [],
+    "sets": []
+  },
+  "cost": {
+    "balanceBeforeCredits": 3002.69,
+    "balanceAfterCredits": 2939.0,
+    "credits": 63.69,
+    "usd": 0.3,
+    "measuredOn": "2026-12-21",
+    "verificationRow": "2026-12-21 09:35, gallery example carry-on-short"
+  },
+  "outputs": [
+    {
+      "kind": "export",
+      "file": "carry-on-short.mp4",
+      "caption": "The finished Short: four beats, 17 seconds, 9:16, captions burned in",
+      "sha256": "af802505f721f7af9903e21f250524ed5109bad5565c04273c0e6064d7e2922d",
+      "width": 1080,
+      "height": 1920,
+      "durationSeconds": 17.17
+    },
+    {
+      "kind": "still",
+      "file": "beat-1-crop.jpg",
+      "caption": "Beat 1 before the upscale: one frame of the 324x576 crop, at its own size",
+      "sha256": "0b61d0fe2571526940136ad38d048cb0366209a69cca876dcb9ef1f447630126",
+      "width": 324,
+      "height": 576
+    },
+    {
+      "kind": "still",
+      "file": "beat-1-upscaled.jpg",
+      "caption": "Beat 1 after the upscale to 1080x1920: the same frame",
+      "sha256": "678517f7ed9ad3d1a9e64d742c129b176a9f39acd07dc257a38eb382a9f21688",
+      "width": 576,
+      "height": 1024
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-3.jpg",
+      "caption": "Beat 3, regenerated: the Video's 16:9 still recomposed as a vertical frame, one of two candidates",
+      "sha256": "c7515857afe56156b712ff4624bf798eebf1f2800111636c37f8ab948f42e93a",
+      "width": 586,
+      "height": 1024
+    }
+  ],
+  "flaws": [
+    "The automatic crop focus was wrong on all three cropped beats: it cut her face in half in beat 1 and missed the hands in beats 2 and 4. The Short was cut a second time with the focus set by hand.",
+    "The first upscale ran on the badly framed crop before anyone looked at it. The cost includes that wasted run (26 credits) and the first pair of recomposed stills (3 credits); the second cut alone cost about 35.",
+    "Beats 2 and 4 are 324x576 crops enlarged to 1080x1920 at export. They are visibly soft next to the upscaled beat 1 and the regenerated beat 3.",
+    "The upscale adds skin and knit detail that was not in the clip. Her identity holds in the frames checked, but it is the upscaler's guess, not the original performance.",
+    "Beat 3 was made again for the vertical frame, so its room differs from the Video's beat 3, and the hands leave the frame after about a second.",
+    "In beat 4 the hand leaves in the first second and the zip is never pulled, as in the Video.",
+    "Sound not listened to by a person. A transcription heard all 35 words in order. The voice-over is the Video's, cloned from five seconds of the talking clip."
+  ],
+  "madeBy": "An agent driving the studio's tools with the maintainer's approval; Comfy Cloud, credits only."
+}

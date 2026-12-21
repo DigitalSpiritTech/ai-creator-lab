@@ -1,0 +1,179 @@
+{
+  "schemaVersion": 1,
+  "id": "carry-on-how-to",
+  "status": "published",
+  "title": "How to pack a carry-on for a week",
+  "summary": "A 21 second how-to in Video Studio: Avery Lane opens on camera, then four b-roll beats (roll the clothes, shoes by the wheels, one outfit on top, the zip test) carry her voice-over. Horizontal 16:9, five beats in three sections, made on open-weight models on Comfy Cloud with a character already in the Library. The creator is invented.",
+  "appId": "video-studio",
+  "brief": {
+    "productSummary": "How to pack a carry-on for a week",
+    "audience": "People who fly a few times a year and always overpack",
+    "platforms": [
+      "YouTube"
+    ],
+    "tone": "Calm and practical"
+  },
+  "recipes": [
+    {
+      "step": "reference sheet",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-2ref",
+      "backend": "Comfy Cloud",
+      "note": "One sheet from the Library character's locked face and body, in this project's wardrobe. The face and body were made for another example and cost nothing here."
+    },
+    {
+      "step": "talking still",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-1ref",
+      "backend": "Comfy Cloud",
+      "note": "Two 16:9 candidates from the sheet; one approved."
+    },
+    {
+      "step": "b-roll stills",
+      "capability": "text_to_image",
+      "recipeId": "z-image-turbo-t2i",
+      "backend": "Comfy Cloud",
+      "note": "Two candidates for each of four beats, from text alone; one approved each."
+    },
+    {
+      "step": "clips",
+      "capability": "image_to_video",
+      "recipeId": "ltx-2.5-i2v",
+      "backend": "Comfy Cloud",
+      "note": "One clip per beat at 1024x576, first try each: the talking beat with its spoken line, the b-roll with ambient sound. The export joins them on this computer at 1920x1080 with captions."
+    },
+    {
+      "step": "voice-over",
+      "capability": "text_to_speech",
+      "recipeId": "chatterbox-turbo-tts",
+      "backend": "Comfy Cloud",
+      "note": "Four b-roll lines in a voice cloned from the talking clip's own sound, one try each."
+    }
+  ],
+  "library": {
+    "characters": [
+      {
+        "key": "avery-lane",
+        "wardrobe": "Oatmeal knit sweater and jeans",
+        "bible": {
+          "name": "Avery Lane",
+          "ageRange": "early 30s",
+          "look": {
+            "face": "Warm oval face with light freckles across the nose",
+            "hair": "Dark shoulder-length hair, usually tied back",
+            "skin": "Light olive with natural texture",
+            "eyes": "Hazel",
+            "distinguishingDetails": "Small silver hoop earrings"
+          },
+          "build": "Average height, athletic and relaxed",
+          "wardrobeDefaults": [
+            "Olive utility jacket over a white tee",
+            "Oatmeal knit sweater and jeans"
+          ],
+          "voice": {
+            "style": "Speaks like a friend recommending something, never hype",
+            "pace": "Unhurried with natural pauses",
+            "phrasesUsed": [
+              "Honestly",
+              "I checked"
+            ],
+            "phrasesAvoided": [
+              "You won't believe"
+            ]
+          },
+          "vibe": [
+            "warm",
+            "direct",
+            "grounded"
+          ],
+          "backstory": "Commutes forty minutes each way and tries things before she talks about them.",
+          "boundaries": [
+            "No claims about health outcomes",
+            "No competitor names"
+          ],
+          "visualCore": "Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings."
+        }
+      }
+    ],
+    "products": [],
+    "sets": []
+  },
+  "cost": {
+    "balanceBeforeCredits": 3053.32,
+    "balanceAfterCredits": 3002.8,
+    "credits": 50.52,
+    "usd": 0.24,
+    "measuredOn": "2026-12-20",
+    "verificationRow": "2026-12-20 13:58, gallery example carry-on-how-to"
+  },
+  "outputs": [
+    {
+      "kind": "export",
+      "file": "carry-on-how-to.mp4",
+      "caption": "The finished Video: five beats, 21 seconds, 16:9, captions burned in",
+      "sha256": "caa6e0d287ad4be0a1ce839958aff8dff51a2ffd4b67c77422011ac49750264a",
+      "width": 1920,
+      "height": 1080,
+      "durationSeconds": 21.21
+    },
+    {
+      "kind": "sheet",
+      "file": "sheet.jpg",
+      "caption": "The reference sheet for this project: the same face and body in a sweater and jeans",
+      "sha256": "6b380570af896a143f1d27ceaeeb4770b016d6be4124bf33f10abaf3fdfe9bc7",
+      "width": 1024,
+      "height": 586
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-1.jpg",
+      "caption": "Beat 1, talking: the approved frame, one of two candidates",
+      "sha256": "e011475701a4dbf79d5f52ff719106eb1e656cfa5bc8c3bf2f8a6bda0f1522c6",
+      "width": 1024,
+      "height": 586
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-2.jpg",
+      "caption": "Beat 2, b-roll: rolling a t-shirt",
+      "sha256": "5fc019fdccece231f7a99175aecce2c42897ccf2010a986c83f5aa60ea2f03b0",
+      "width": 1024,
+      "height": 576
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-3.jpg",
+      "caption": "Beat 3, b-roll: shoes by the wheels",
+      "sha256": "21bfe2e17b7d6946ae4fe17580d263e1dda8a2ea0eaa57fa2390034b1b34f8f9",
+      "width": 1024,
+      "height": 576
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-4.jpg",
+      "caption": "Beat 4, b-roll: one outfit on top",
+      "sha256": "7411870fdd882ba10646850c245a7a00eaaf9688be5b5c4502ad35447d59e42b",
+      "width": 1024,
+      "height": 576
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-5.jpg",
+      "caption": "Beat 5, b-roll: the zip test",
+      "sha256": "5b7f50c3ebdb749994097b5a19d436592ffd35f518e963179b14174f6ac2d249",
+      "width": 1024,
+      "height": 576
+    }
+  ],
+  "flaws": [
+    "The opening frame shows two open suitcases, one on each side of her. The script asks for one.",
+    "The suitcase changes between shots: black in beat 1, grey-blue in beats 3 and 4, navy in beat 5. No set or prop reference was used.",
+    "In beat 5 the hand leaves the frame in the first second and the zip is never pulled; the clip holds on a closed case.",
+    "In beats 3 and 4 the hands leave within a second and the camera pushes in on a still subject.",
+    "The folded sweater in beat 4 has a label with marks that are not letters.",
+    "The clips were made at 1024x576 and enlarged to 1920x1080 in the export, so the picture is soft at full size.",
+    "Sound not listened to by a person. A transcription heard all 45 words in order. The voice-over is cloned from five seconds of the talking clip, so it may not match her on-camera voice closely.",
+    "She closes her eyes for a moment mid-line in beat 1 and holds a smile for about a second after the line ends."
+  ],
+  "madeBy": "An agent driving the studio's tools with the maintainer's approval; Comfy Cloud, credits only."
+}
