@@ -1,4 +1,10 @@
-@import "tailwindcss";
+/*
+ * Class names are read from this app's src folder and from the workspace packages, and from nowhere
+ * else. Every script runs from the repository root, and without source() Tailwind would take that
+ * root as its base: docs, tests, examples, and any other checkout kept inside the folder would all
+ * be read on every build (TASKS A37).
+ */
+@import "tailwindcss" source("../");
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 /* The shared primitives and content plugins live in workspace packages outside this app folder. */
