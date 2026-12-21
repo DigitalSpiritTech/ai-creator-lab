@@ -12,7 +12,7 @@
  *   PAID=1 npm run spike:transcribe    exactly one paid transcription
  *
  * SCRIPT_LINES names a text file (under .data/spike/ unless absolute) with the ad's spoken lines, one per beat;
- * they become the Ad's script, so they go as vocabulary and the beats are aligned to the words. Without
+ * they become the Ad's script, so the beats are aligned to the words (Fish Audio takes no vocabulary). Without
  * it the script is one placeholder line, the run still checks the transcription, and the alignment is
  * reported as estimated. TAKE overrides the recording (an MP4 with sound).
  *

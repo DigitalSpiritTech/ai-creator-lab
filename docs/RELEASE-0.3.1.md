@@ -1,6 +1,6 @@
 # AI Creator Lab 0.3.1 (draft release notes)
 
-Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0.3.md)): dependency upgrades, the Next.js security fix first (task A22), the Quick Ad fix (task A26), and new Router image models with a Seedance fix (task B31). No database migration.
+Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0.3.md)): dependency upgrades, the Next.js security fix first (task A22), the Quick Ad fix (task A26), new Router image models with a Seedance fix (task B31), and a recording with cutaways that runs on a real account (transcription, the assistant's guidance, and the fixes its first whole run found). No database migration.
 
 ## Security
 
@@ -26,6 +26,18 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 - Switching builds: a Nano Banana card admitted on a `develop` build from between B34 and its fix does not resubmit on this one ("already used for a different generation"). No released version is affected.
 - GPT Image 2 and later offer 9:16, 16:9, and 4:5.
 - Seedance 2.5 from a first frame sends an adaptive ratio, which is the only one Router accepts there. Before, every such request was one Router refuses.
+
+## Recording with cutaways
+
+0.3.0 shipped the second way to build an Ad (one continuous talking recording with b-roll cut in) with no transcription recipe that could run. Now it runs end to end.
+
+- Transcription runs: `transcribe_take` uses Fish Audio transcribe-2-pro on Comfy Cloud. It needs a Comfy API key and a Comfy plan with API access; open-weights Whisper stays planned. A run reserves 0.006 USD for each started minute, and the four measured runs cost 0.02 to 0.11 credits for 4 to 21 seconds of sound (docs/VERIFICATION.md, December 20 and 21, 2026). The script's lines are not sent to Fish; they line the beats up with the heard words afterwards.
+- The assistant offers both builds once every still of an Ad of up to 8 beats and 60 seconds is approved, and walks the recording path: the recording, its transcript, the edit list, the b-roll clips, the export. When transcription cannot run (no Comfy key, or a self-hosted setup only) it offers only one clip per beat and says what is missing, also before a recording is approved. A recording with no sound is no longer sent to a transcription that refuses it.
+- One answer to "can this install transcribe?" for the assistant, the tool, and the recipe list (`transcriptionAvailability`).
+- Fixed: the edit list could not be drafted for a real recording. A recording is a whole number of frames, so its length is rarely a whole number of milliseconds (370 frames at 24 fps is 15.416667 s), and the draft rounded its last caption past the end. Every time in a list is now kept to the millisecond and never past the recording (task A35).
+- The first whole run on a real account (December 21, 2026): a four-beat, 15-second Ad from a chained recording of four segments, 28 of 28 words transcribed, two b-roll windows, four captions, and an export whose sound is the recording's own. It cost 91 credits with two recordings made. It is in the gallery as `ridgeline-three-things`, with its flaws.
+
+Known limits of a chained recording, from that run: each segment is its own model run with its own generated voice, so the voice can change at a join (measured: the last line 7 dB quieter than the first, the pitch moving from line to line; nobody has listened yet), the sound falls to digital silence between lines, and the stitcher reports a gap and a click at each join. The lines are shared out across the segments by word count, so a line can straddle a join (task C17, open). A recording over a minute, speech under music, and languages other than English have not been run.
 
 ## Upgraded
 
