@@ -17,6 +17,7 @@ import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
 import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
 import { assetUrl, callTool, errorMessage } from "@/lib/client/api";
+import { formatEdlTime } from "@/lib/client/edl-times";
 import { formatDate } from "@/lib/client/format";
 import type { ExportRecord } from "@/lib/client/types";
 import { type AssemblyStrategy, type Chapter, PIECE_LABELS } from "@creator-lab/core/domain/content";
@@ -226,7 +227,7 @@ function SourceRecord({ record }: { record: ExportRecord }) {
           <li key={source.shotId}>
             beat {source.beatIndex} · clip {source.assetId.slice(0, 8)} · sha256 {source.sha256.slice(0, 12)}
             {source.reframe ? ` · reframed at ${Math.round(source.reframe.focusX * 100)}%` : ""}
-            {source.window ? ` · ${source.window.start.toFixed(2)} to ${source.window.end.toFixed(2)} s` : ""}
+            {source.window ? ` · ${formatEdlTime(source.window.start)} to ${formatEdlTime(source.window.end)} s` : ""}
           </li>
         ))}
       </ul>

@@ -14,6 +14,7 @@ import { pendingTiles, useProject } from "@/components/project/project-context";
 import { Notice } from "@/components/shell/page-header";
 import { Button } from "@creator-lab/ui/button";
 import { callTool, errorMessage } from "@/lib/client/api";
+import { formatEdlTime } from "@/lib/client/edl-times";
 import type { Asset, GenerationProposal } from "@/lib/client/types";
 import type { ContentPiece } from "@creator-lab/core/domain/content";
 
@@ -106,7 +107,7 @@ export function CutawaysPanel({ content }: { content: ContentPiece }) {
           {edl.windows.length ? (
             edl.windows.map((window) => (
               <li key={window.beatIndex}>
-                Beat {window.beatIndex}: {window.start.toFixed(2)} to {window.end.toFixed(2)} s
+                Beat {window.beatIndex}: {formatEdlTime(window.start)} to {formatEdlTime(window.end)} s
               </li>
             ))
           ) : (
