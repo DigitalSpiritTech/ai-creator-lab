@@ -21,6 +21,7 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 - A still made with no reference image of the character now describes them from the bible (task C14). Before, a Quick Ad whose character had no locked face drew a stranger: the frame's prompt never said who she was.
 - "Start from this example" carries the example character's wardrobe into the new project (task A30).
 - A Social Post can use a linked Library character's face and a product's photo that were made in another App's project (task A33). Before, its first still was refused.
+- The build reads class names from the app and the workspace packages only (task A37). Before, it read the whole repository folder, and a symlink with an absolute target anywhere in it (in another checkout kept inside the folder, for example) stopped `next build` with a `WasmHash` error that came back after the build cache was cleared.
 
 ## Models
 
@@ -80,7 +81,7 @@ Known limits of a chained recording, from that run: each segment is its own mode
 
 ## Known limits
 
-The limits in the 0.3.0 notes still apply, except the first-build stop. On the new versions, one real assistant turn, the free backend checks, and one image on Comfy Cloud passed (docs/VERIFICATION.md, 2026-12-13). The Router image and voice calls of 2026-12-17 ran on the new Comfy SDK from the comparison script. A whole Quick Ad on its new defaults ran from a fresh clone on December 20, 2026, and the six gallery examples ran through the app's tools on December 20 and 21 (docs/VERIFICATION.md). What those runs found and this release does not fix: a Short's automatic crop focus can miss the subject, so set the focus by hand and look at the crop before an upscale (task A34); a talking beat's still can show a phone or a tripod, which a text-guided edit removes (task C16); and if the launcher's build stops with a `WasmHash` error, move `apps/creator/.next/cache` aside and start again (task A37).
+The limits in the 0.3.0 notes still apply, except the first-build stop. On the new versions, one real assistant turn, the free backend checks, and one image on Comfy Cloud passed (docs/VERIFICATION.md, 2026-12-13). The Router image and voice calls of 2026-12-17 ran on the new Comfy SDK from the comparison script. A whole Quick Ad on its new defaults ran from a fresh clone on December 20, 2026, and the six gallery examples ran through the app's tools on December 20 and 21 (docs/VERIFICATION.md). What those runs found and this release does not fix: a Short's automatic crop focus can miss the subject, so set the focus by hand and look at the crop before an upscale (task A34); and a talking beat's still can show a phone or a tripod, which a text-guided edit removes (task C16).
 
 ## Upgrading from 0.3.0
 
