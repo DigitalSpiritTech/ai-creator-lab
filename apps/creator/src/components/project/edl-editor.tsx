@@ -8,14 +8,14 @@
 "use client";
 
 import { Plus, RotateCcw, Save, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useProject } from "@/components/project/project-context";
 import { Notice } from "@/components/shell/page-header";
 import { Button } from "@creator-lab/ui/button";
 import { Input } from "@creator-lab/ui/input";
 import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
 import { callTool, errorMessage } from "@/lib/client/api";
-import { EDL_TIME_STEP, type EdlCaptionRow, type EdlWindowRow, edlPayload, edlRows, formatEdlTime, recordingEndLabel } from "@/lib/client/edl-times";
+import { EDL_TIME_STEP, type EdlCaptionRow, type EdlWindowRow, edlPayload, edlRows, formatEdlTime, plainEdlError, recordingEndLabel, refusedFieldProps } from "@/lib/client/edl-times";
 import type { ContentPiece } from "@creator-lab/core/domain/content";
 import { type Edl, recordingEnd } from "@creator-lab/core/domain/edl";
 
@@ -28,6 +28,9 @@ export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl })
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [invalid, setInvalid] = useState<string | null>(null);
+  const errorId = useId();
+  // The field a refusal names points at the message (aria-describedby), as well as being marked invalid.
+  const marked = (label: string) => refusedFieldProps(label, invalid, errorId);
   const end = recordingEndLabel(edl.take.durationSeconds);
   const stale = content.take.state !== "approved" || content.take.assetId !== edl.take.assetId;
   const scriptChanged = edl.scriptVersion !== content.scriptVersion;
@@ -36,12 +39,13 @@ export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl })
   async function run(input: Record<string, unknown>, done: string) {
     setBusy(true);
     setError(null);
+    setInvalid(null);
     try {
       const saved = await callTool<{ version: number | null }>("save_edl", { contentId: content.id, ...input }, projectId);
       notify("ok", saved.version ? `${done} as version ${saved.version}. Export again to see it; nothing is regenerated.` : "Nothing changed.");
       await refresh();
     } catch (cause) {
-      setError(errorMessage(cause));
+      setError(plainEdlError(errorMessage(cause)));
       setBusy(false);
     }
   }
@@ -70,7 +74,7 @@ export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl })
       max={recordingEnd(edl.take.durationSeconds)}
       step={EDL_TIME_STEP}
       aria-label={label}
-      aria-invalid={invalid === label || undefined}
+      {...marked(label)}
       value={value}
       onChange={(event) => onChange(event.target.value)}
     />
@@ -100,7 +104,7 @@ export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl })
         {windows.length === 0 ? <p className="text-xs text-muted-foreground">No windows: the recording plays through.</p> : null}
         {windows.map((row, index) => (
           <div key={index} className="flex flex-wrap items-center gap-2">
-            <NativeSelect value={String(row.beatIndex)} aria-label={`Window ${index + 1} beat`} onChange={(event) => setWindow(index, { beatIndex: Number(event.target.value) })}>
+            <NativeSelect value={String(row.beatIndex)} aria-label={`Window ${index + 1} beat`} {...marked(`Window ${index + 1} beat`)} onChange={(event) => setWindow(index, { beatIndex: Number(event.target.value) })}>
               {cutaways.map((beat) => (
                 <NativeSelectOption key={beat.index} value={String(beat.index)}>
                   Beat {beat.index} ({beat.type === "broll" ? "b-roll" : "text card"})
@@ -128,7 +132,7 @@ export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl })
             {time(`Caption ${index + 1} start`, row.start, (value) => setCaption(index, { start: value }))}
             <span className="text-xs text-muted-foreground">to</span>
             {time(`Caption ${index + 1} end`, row.end, (value) => setCaption(index, { end: value }))}
-            <Input className="min-w-48 flex-1" maxLength={80} aria-label={`Caption ${index + 1} text`} value={row.text} onChange={(event) => setCaption(index, { text: event.target.value })} />
+            <Input className="min-w-48 flex-1" maxLength={80} aria-label={`Caption ${index + 1} text`} {...marked(`Caption ${index + 1} text`)} value={row.text} onChange={(event) => setCaption(index, { text: event.target.value })} />
             <Button type="button" size="icon-xs" variant="ghost" aria-label={`Remove caption ${index + 1}`} onClick={() => setCaptions((rows) => rows.filter((_, position) => position !== index))}>
               <Trash2 />
             </Button>
@@ -150,7 +154,7 @@ export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl })
           </ul>
         </details>
       ) : null}
-      {error ? <Notice>{error}</Notice> : null}
+      {error ? <RefusalNotice id={errorId} message={error} /> : null}
       <div className="flex gap-2">
         <Button type="submit" size="sm" disabled={busy}>
           <Save /> Save list
@@ -160,5 +164,14 @@ export function EdlEditor({ content, edl }: { content: ContentPiece; edl: Edl })
         </Button>
       </div>
     </form>
+  );
+}
+
+/** Why the list was not saved, under the id the refused field's `aria-describedby` names. */
+export function RefusalNotice({ id, message }: { id: string; message: string }) {
+  return (
+    <div id={id}>
+      <Notice>{message}</Notice>
+    </div>
   );
 }
