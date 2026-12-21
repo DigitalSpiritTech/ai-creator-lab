@@ -70,12 +70,14 @@ const COPY = {
 };
 
 describe("Social Post exists only as a plugin", () => {
-  test("its id appears nowhere outside its package, the app's composition files, package manifests, docs, and tests", () => {
+  test("its id appears nowhere outside its package, the app's composition files, package manifests, docs, gallery examples, and tests", () => {
     const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean);
     const allowed = (file: string) =>
       file.startsWith("packages/content-social-post/") ||
       file.startsWith("tests/") ||
       file.startsWith("docs/") ||
+      // A gallery example made in the Social Post App names its appId; examples are data the Gallery reads, not shell code.
+      file.startsWith("examples/") ||
       file.endsWith(".md") ||
       file.endsWith("package.json") ||
       file === "package-lock.json" ||
