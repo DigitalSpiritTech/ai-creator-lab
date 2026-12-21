@@ -24,8 +24,8 @@ import type { ProjectSnapshot, Stage } from "@/server/agent/state";
 
 /** What the director can see of an Ad's recording-with-cutaways path. */
 export interface RecordingView {
-  /** The approved recording, with its length and whether it has sound. */
-  approved?: { assetId: string; sha256: string; durationSeconds: number | null; hasAudio: boolean };
+  /** The approved recording, with its length, whether it has sound, and the recipe that made it (when generated). */
+  approved?: { assetId: string; sha256: string; durationSeconds: number | null; hasAudio: boolean; recipeId?: string };
   /** Active recording candidates waiting for a decision (none once one is approved). */
   candidates: string[];
   /** The newest active transcript of the approved recording. */
@@ -49,7 +49,13 @@ export function loadRecording(store: Store, content: ContentPiece): RecordingVie
   if (take.state === "approved") {
     const asset = store.assets.get(take.assetId);
     if (asset && asset.state.state === "active") {
-      approved = { assetId: asset.id, sha256: asset.sha256, durationSeconds: asset.video?.durationSeconds ?? null, hasAudio: asset.video?.hasAudio ?? false };
+      approved = {
+        assetId: asset.id,
+        sha256: asset.sha256,
+        durationSeconds: asset.video?.durationSeconds ?? null,
+        hasAudio: asset.video?.hasAudio ?? false,
+        ...(asset.provenance.source === "generated" ? { recipeId: asset.provenance.recipeId } : {}),
+      };
       transcriptId = latestTranscriptFor(store, asset)?.id;
     }
   }
@@ -110,8 +116,25 @@ function componentStarted(snapshot: ProjectSnapshot, content: ContentPiece, scri
   return clip || generating || (snapshot.recording?.componentExports ?? 0) > 0;
 }
 
-const NO_TRANSCRIPTION =
-  "No transcription recipe can run here now, so a recording cannot be lined up with b-roll yet. Do not propose transcribe_take again; if it was just refused, its message says what each transcription recipe is waiting for (list_recipes with capability speech_to_text says the same): pass that on in plain words, then offer the clip-per-beat build below. Any approved recording is kept for later.";
+/**
+ * Why no transcription can run, as one sentence: `transcriptionAvailability`'s own reason when the
+ * loop read it this turn (the tools layer keeps the only copy of that wording, such as the Comfy API
+ * key in Settings and the plan with API access), or where to read it.
+ */
+function whyNoTranscription(snapshot: ProjectSnapshot): string {
+  return snapshot.transcriptionReason
+    ? `Why, in the app's words: ${snapshot.transcriptionReason}`
+    : "list_recipes with capability speech_to_text says what each transcription recipe is waiting for.";
+}
+
+function noTranscription(snapshot: ProjectSnapshot): string {
+  return `No transcription recipe can run here now, so a recording cannot be lined up with b-roll yet. ${whyNoTranscription(snapshot)} Do not propose transcribe_take again; if it was just refused, its message says the same: pass that on in plain words, with where to fix it when it says, then offer the clip-per-beat build below. Any approved recording is kept for later.`;
+}
+
+/** Step 1's warning when transcription cannot run: approving a recording now would leave the ad stuck after it. */
+function noTranscriptionBeforeApproval(snapshot: ProjectSnapshot): string {
+  return `Transcription cannot run here now, so a recording cannot be lined up with b-roll yet: one approved now would wait at the next step. ${whyNoTranscription(snapshot)} Before the user approves or makes a recording, say so in plain words, with where to fix it when the reason says, and offer one clip per beat as the way on (the default; see the last line). A recording made now is kept for when transcription can run.`;
+}
 
 /**
  * The offer of the two builds, once every still is approved: what each is good for and what each
@@ -162,6 +185,26 @@ function windowBeatStage(snapshot: ProjectSnapshot, content: ContentPiece, beatI
   return { ...stepOf("clips"), title, guidance: `${lead}\nPropose it: generate_clip with contentId ${content.id} and beatIndex ${beatIndex} (ambient sound only; the recording's sound plays over it). Several missing clips can be proposed in one reply, one call per beat.` };
 }
 
+/**
+ * An approved recording with no sound (an image-to-video recipe that makes no audio): it cannot be
+ * transcribed (`transcribe_take` refuses it), so the two ways on are a new recording from a recipe
+ * that makes sound, or one clip per beat. `approve` accepts a silent recording, so this is a state
+ * the director can meet.
+ */
+function silentStage(snapshot: ProjectSnapshot, content: ContentPiece, approved: NonNullable<RecordingView["approved"]>, stepOf: StepResolver, component: Stage, transcribable: boolean): Stage {
+  const length = approved.durationSeconds ? `, ${seconds(approved.durationSeconds)}` : "";
+  const other = approved.recipeId ? ` and a recipeId other than ${approved.recipeId}, which made this one` : "";
+  return {
+    ...stepOf("clips"),
+    title: "Recording with cutaways: the recording has no sound",
+    guidance: [
+      `The approved recording (${approved.assetId}${length}) has no sound, so its words cannot be transcribed and the b-roll cannot be lined up with its lines. Do not propose transcribe_take: it refuses a recording with no sound. Say so in plain words (the model that made it made no audio), then offer the two ways on and ask which, with one clip per beat as the default:`,
+      `- Make the recording again with a model that makes sound with the picture: generate_take with contentId ${content.id}${other} (list_recipes with capability image_to_video lists them; ask which if the user has not named one). Approving the new recording replaces this one.${transcribable ? "" : ` It would also wait for transcription, which cannot run here now. ${whyNoTranscription(snapshot)}`}`,
+      `- One clip per beat: ${component.guidance}`,
+    ].join("\n"),
+  };
+}
+
 /** Where the edit list is reviewed, what it holds, and what the draft could not place. */
 function reviewText(content: ContentPiece, script: Script, edl: Edl, version: number | null): string {
   const windows = edl.windows.map((window) => `beat ${window.beatIndex} from ${window.start.toFixed(1)} to ${window.end.toFixed(1)} s`);
@@ -194,7 +237,10 @@ export function recordingStage(snapshot: ProjectSnapshot, content: ContentPiece,
     if (!recordingFits(script) || componentStarted(snapshot, content, script) || snapshot.completedExports > 0) return undefined;
     const next = component();
     if (!transcribable) {
-      return { ...next, guidance: `A recording with cutaways cannot be made here yet: no transcription recipe can run (list_recipes with capability speech_to_text says what each is waiting for). Build one clip per beat; mention the recording only if the user asks for one continuous delivery.\n${next.guidance}` };
+      return {
+        ...next,
+        guidance: `A recording with cutaways cannot be made here yet: no transcription recipe can run. ${whyNoTranscription(snapshot)} Build one clip per beat; mention the recording only if the user asks for one continuous delivery, and then pass that reason on in plain words.\n${next.guidance}`,
+      };
     }
     return offerStage(snapshot, content, script, stepOf, next);
   }
@@ -212,7 +258,7 @@ export function recordingStage(snapshot: ProjectSnapshot, content: ContentPiece,
     const lines: string[] = [];
     if (withdrawn) {
       lines.push(
-        `The script's lines changed after the recording was approved (the Ad is at script version ${content.scriptVersion}), so its approval was withdrawn: it no longer says every line. Propose a new recording (generate_take with contentId ${content.id}); approving the old one again would put the old words under the new script.`,
+        `The script's lines changed after the recording was approved (the Ad is at script version ${content.scriptVersion}), so its approval was withdrawn: it no longer says every line. ${transcribable ? `Propose a new recording (generate_take with contentId ${content.id}); approving` : "Approving"} the old one again would put the old words under the new script.`,
       );
     }
     if (chain?.status === "paused") {
@@ -227,12 +273,15 @@ export function recordingStage(snapshot: ProjectSnapshot, content: ContentPiece,
         waiting("talking recording", recording.candidates, "recording", `When the user approves one (the Export tab's Approve, or a yes here), call approve with kind take, contentId ${content.id}, and that assetId. Not right: generate_take again.`),
       );
     }
-    if (!lines.length) {
+    if (!lines.length && !transcribable) {
+      lines.push(`Do not propose a new recording while transcription cannot run. If the user still wants one, propose it (generate_take with contentId ${content.id}) and say it waits for transcription.`);
+    } else if (!lines.length) {
       lines.push(
         `Propose the talking recording: generate_take with contentId ${content.id} (leave recipeId out unless the user named a model). Say what the card makes: one continuous recording of every line, its length, the recipe, and the estimate; if the result says it is chained, say it is made in segments and priced as a whole. A recipe that cannot make the length is refused with the ones that can: offer one of those. Nothing runs until they accept the card.`,
       );
     }
-    if (take.state === "approved" && !recording.approved) lines.unshift("The approved recording is missing or archived: propose a new one.");
+    if (take.state === "approved" && !recording.approved) lines.unshift(`The approved recording is missing or archived${transcribable ? ": propose a new one." : "."}`);
+    if (!transcribable) lines.unshift(noTranscriptionBeforeApproval(snapshot));
     return { ...stepOf("clips"), title: label("the talking recording"), guidance: [...lines, switchNote].join("\n") };
   }
 
@@ -243,9 +292,10 @@ export function recordingStage(snapshot: ProjectSnapshot, content: ContentPiece,
       if (running(snapshot, (target) => target.kind === "take" && target.slot === "transcript" && target.contentId === content.id)) {
         return { ...stepOf("assemble"), title: label("transcription"), guidance: "The approved recording is being transcribed. Say the edit list is drafted from it as soon as it lands; do not say it is done." };
       }
+      if (!recording.approved.hasAudio) return silentStage(snapshot, content, recording.approved, stepOf, component(), transcribable);
       if (!transcribable) {
         const next = component();
-        return { ...next, guidance: `${NO_TRANSCRIPTION}\n${next.guidance}` };
+        return { ...next, guidance: `${noTranscription(snapshot)}\n${next.guidance}` };
       }
       return {
         ...stepOf("assemble"),
@@ -311,7 +361,7 @@ export function recordingStateLine(snapshot: ProjectSnapshot, content: ContentPi
     parts.push("no recording yet");
   }
   if (recording.chain) parts.push(`chained recording ${recording.chain.status}: ${recording.chain.summary}`);
-  if (recording.approved) parts.push(recording.transcriptId ? `transcript ${recording.transcriptId}` : "not transcribed");
+  if (recording.approved) parts.push(recording.transcriptId ? `transcript ${recording.transcriptId}` : recording.approved.hasAudio ? "not transcribed" : "cannot be transcribed (no sound)");
   const edl = content.edl;
   if (edl) {
     const stale = edlStaleness(edl, content, recording);

@@ -40,7 +40,7 @@ const QUICK_AD = `# The Quick Ad (a shorter way through the same Ad)
 const RECORDING = `# A recording with cutaways (the other way to build an ad)
 - The creator says every line in one continuous talking recording from the first talking beat's approved still; each b-roll or text card beat's clip is cut over it where its line is said, the recording's sound untouched, captions at the words' times. Up to 60 s and 8 beats. Once the stills are approved, offer both builds and let the user choose; the project state says what each asks of them.
 - One step at a time, each waiting for the user: generate_take, approve kind take, transcribe_take, save_edl with draft true (say it is in the Documents tab), a clip for each beat in a window, then assemble_ad with strategy take_cutaways. Only the two proposals spend.
-- A recording longer than one run is chained and priced as a whole; a recipe that cannot make the length is refused with the ones that can. If transcribe_take finds no transcription recipe that can run, say what it is waiting for, do not retry, and offer the clip-per-beat build.
+- A recording longer than one run is chained and priced as a whole; a recipe that cannot make the length is refused with the ones that can. If transcribe_take finds no transcription recipe that can run, say what it is waiting for, do not retry, and offer the clip-per-beat build. A recording with no sound cannot be transcribed: offer a new one with sound, or one clip per beat.
 - To the user it is a recording; generate_take, kind take, and take_cutaways are only names.`;
 
 const SCRIPTS = `# Writing scripts
