@@ -13,7 +13,7 @@
 import { z } from "zod";
 import { text } from "./common";
 import { ContentFormatSchema, RecomposeSchema } from "./format";
-import { BeatSchema } from "./script";
+import { BeatSchema, MAX_IN_FRAME } from "./script";
 
 /** A reference image by its 1-based position in the proposal's references. */
 const ImageNumberSchema = z.number().int().min(1).max(16);
@@ -65,6 +65,21 @@ const StillCharacterSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("face"), face: ImageNumberSchema, body: ImageNumberSchema.optional(), photographed: z.boolean().default(false) }).strict(),
 ]);
 
+/**
+ * One character in frame on a beat that names its cast (Microdrama, A47): its name and identity
+ * from its bible, this project's wardrobe, its reference images in the proposal (this project's
+ * sheet, or its face and body), and whether it speaks the beat's line.
+ */
+const StillCastMemberSchema = z
+  .object({
+    name: text(80),
+    visualCore: text(600),
+    wardrobe: z.string().trim().max(300).nullable().default(null),
+    character: StillCharacterSchema.optional(),
+    speaks: z.boolean().default(false),
+  })
+  .strict();
+
 /** One beat's start frame: the beat, and the character, product, and set references it uses. */
 const StillSpecSchema = z
   .object({
@@ -74,6 +89,12 @@ const StillSpecSchema = z
     visualCore: text(600).optional(),
     wardrobe: z.string().trim().max(300).nullable().default(null),
     character: StillCharacterSchema.optional(),
+    /**
+     * Set only when the beat names its cast: every character in frame, in `inFrame` order, with its
+     * references. The first is also in `visualCore`, `wardrobe`, and `character`, so a renderer that
+     * reads only those still describes the first character in frame.
+     */
+    cast: z.array(StillCastMemberSchema).min(1).max(MAX_IN_FRAME).optional(),
     product: SpecProductSchema.extend({ image: ImageNumberSchema.optional() }).strict().optional(),
     set: z.object({ name: text(120), image: ImageNumberSchema.optional(), photo: z.boolean().default(false) }).strict().optional(),
     /** The frame's shape: the content piece's format. */
@@ -99,6 +120,9 @@ const ClipCharacterSchema = z
   })
   .strict();
 
+/** One character in frame on a clip whose beat names its cast, and whether it speaks the line. */
+const ClipCastMemberSchema = ClipCharacterSchema.extend({ speaks: z.boolean().default(false) }).strict();
+
 /** One beat's clip from its approved still (reference 1), with an ending frame or a voice take. */
 const ClipSpecSchema = z
   .object({
@@ -106,7 +130,10 @@ const ClipSpecSchema = z
     beat: BeatSchema,
     mode: z.enum(["start", "first_last", "speech"]).default("start"),
     durationSeconds: z.number().positive().max(15),
+    /** The character who speaks (the beat's speaker, else the project's first character). */
     character: ClipCharacterSchema.optional(),
+    /** Set only when the beat names its cast: every character in frame, in `inFrame` order. */
+    cast: z.array(ClipCastMemberSchema).min(1).max(MAX_IN_FRAME).optional(),
     product: SpecProductSchema.optional(),
     /** The clip's shape: the content piece's format (its still already has it). */
     format: ContentFormatSchema.default("9:16"),

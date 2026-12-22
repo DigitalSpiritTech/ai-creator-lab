@@ -7,7 +7,8 @@
 import { z } from "zod";
 import { AssetSchema } from "@creator-lab/core/domain/asset";
 import { IdSchema, RevisionSchema } from "@creator-lab/core/domain/common";
-import { type ContentPiece, ContentPieceSchema, ContentPieceTypeSchema, ShortPathSchema } from "@creator-lab/core/domain/content";
+import { type ContentPiece, ContentPieceSchema, ContentPieceTypeSchema, EpisodeRefSchema, ShortPathSchema } from "@creator-lab/core/domain/content";
+import { namesCast, resolveBeatCast } from "@creator-lab/core/domain/cast";
 import { ContentFormatSchema } from "@creator-lab/core/domain/format";
 import type { Store } from "@/server/store";
 import { JobSchema } from "@creator-lab/core/domain/job";
@@ -24,6 +25,7 @@ import {
   ProductItemSchema,
   type ProjectLink,
   ProjectLinkSchema,
+  ProviderVoiceSchema,
   type SetItem,
   SetItemSchema,
   linkToProject,
@@ -40,12 +42,14 @@ import {
   saveBrief,
   setProjectParent,
 } from "@creator-lab/core/domain/project";
-import { ScriptSchema } from "@creator-lab/core/domain/script";
+import { type Script, ScriptSchema } from "@creator-lab/core/domain/script";
 import { briefContent } from "@creator-lab/core/domain/document";
 import type { PluginRegistry } from "@creator-lab/core/registry";
 import { serverPlugins } from "@/plugins/server";
 import { recordDocument } from "@/server/tools/documents";
 import { RecordingViewSchema, recordingView } from "@/server/tools/read";
+import { castMembers, libraryLookup, linkedCharacters } from "@/server/tools/cast";
+import { projectPieceType } from "@/server/tools/script";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
 
@@ -69,6 +73,8 @@ export const PieceSummarySchema = z.object({
    * was made from a read, and the character's voice. Null on Videos and Shorts.
    */
   recording: RecordingViewSchema.nullable().default(null),
+  /** An episode's number in its series; absent on every other piece. */
+  episode: EpisodeRefSchema.optional(),
 });
 export type PieceSummary = z.infer<typeof PieceSummarySchema>;
 
@@ -88,8 +94,132 @@ export function pieceSummaries(store: Store, contents: ContentPiece[]): PieceSum
       source: derived ? { contentId: derived.contentId, title: store.content.get(derived.contentId)?.title ?? null, scriptVersion: derived.scriptVersion } : null,
       picks: derived ? derived.beats.map((sourceBeatIndex, index) => ({ beatIndex: index + 1, sourceBeatIndex, path: derived.paths[index] ?? null })) : [],
       recording: content.type === "ad" ? recordingView(store, content, script) : null,
+      ...(content.episode ? { episode: content.episode } : {}),
     };
   });
+}
+
+/** A character by id and name, as a beat's cast names it. */
+const CastRefSchema = z.object({ characterId: IdSchema, name: z.string() });
+
+/**
+ * One linked character as the cast: its name, whether it is archived, this project's wardrobe and
+ * reference sheet (`approved`, `none` with a wardrobe chosen, `no_wardrobe` before one is), its
+ * locked face and body, and its voice (the hosted voice and the voice sample).
+ */
+export const CastViewSchema = z.object({
+  characterId: IdSchema,
+  name: z.string(),
+  archived: z.boolean(),
+  wardrobe: z.string().nullable(),
+  sheet: z.object({ state: z.enum(["approved", "none", "no_wardrobe"]), assetId: IdSchema.nullable() }),
+  faceAssetId: IdSchema.nullable(),
+  bodyAssetId: IdSchema.nullable(),
+  voice: z.object({ hosted: ProviderVoiceSchema.nullable(), sampleAssetId: IdSchema.nullable() }),
+});
+export type CastView = z.infer<typeof CastViewSchema>;
+
+/**
+ * One beat's cast: who is in frame and who speaks, by id and name, as the tools will use them;
+ * `named` is false when the beat leaves its cast to the default (the project's first character).
+ * `problem` is the refusal the tools would give (a named character archived or no longer linked).
+ */
+export const BeatCastViewSchema = z.object({
+  beatIndex: z.number().int().positive(),
+  inFrame: z.array(CastRefSchema),
+  speaker: CastRefSchema.nullable(),
+  named: z.boolean(),
+  problem: z.string().nullable(),
+});
+
+/** Each script's current version with its beats' casts, and the piece planned from it, if any. */
+export const ScriptCastViewSchema = z.object({
+  scriptId: IdSchema,
+  version: z.number().int().positive(),
+  title: z.string(),
+  contentId: IdSchema.nullable(),
+  beats: z.array(BeatCastViewSchema),
+});
+
+/** One episode of a series, in episode order: where it stands. */
+export const EpisodeViewSchema = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  contentId: IdSchema,
+  scriptId: IdSchema,
+  scriptVersion: z.number().int().positive(),
+  beatCount: z.number().int().nonnegative(),
+  totalSeconds: z.number().nonnegative(),
+  stillsApproved: z.number().int().nonnegative(),
+  clipsApproved: z.number().int().nonnegative(),
+  /** The newest completed export's asset, or null. */
+  exportAssetId: IdSchema.nullable(),
+});
+
+/** The cast: every linked character, in link order. */
+export function castView(store: Store, projectId: string): CastView[] {
+  return castMembers(store, projectId).map(({ item, link }) => ({
+    characterId: item.id,
+    name: item.bible.name,
+    archived: item.archived,
+    wardrobe: link.wardrobe,
+    sheet: { state: link.sheetAssetId ? "approved" : link.wardrobe ? "none" : "no_wardrobe", assetId: link.sheetAssetId },
+    faceAssetId: item.bible.references.faceAssetId,
+    bodyAssetId: item.bible.references.bodyAssetId,
+    voice: { hosted: item.bible.references.providerVoice, sampleAssetId: item.bible.references.voiceAssetId ?? null },
+  }));
+}
+
+/** Each script's current beats with their casts resolved (a beat the tools would refuse carries the reason). */
+export function scriptCasts(store: Store, projectId: string, scripts: Script[], contents: ContentPiece[]): z.infer<typeof ScriptCastViewSchema>[] {
+  const linked = linkedCharacters(store, projectId);
+  const lookup = libraryLookup(store);
+  const nameOf = (id: string) => linked.find((character) => character.id === id)?.name ?? lookup(id)?.name ?? id;
+  return scripts.map((script) => ({
+    scriptId: script.id,
+    version: script.version,
+    title: script.title,
+    contentId: contents.find((content) => content.scriptId === script.id && content.type !== "short")?.id ?? null,
+    beats: script.beats.map((beat) => {
+      try {
+        const cast = resolveBeatCast(beat, linked, lookup);
+        const ref = (entry: { id: string; name: string }) => ({ characterId: entry.id, name: entry.name });
+        return { beatIndex: beat.index, inFrame: cast.inFrame.map(ref), speaker: cast.speaker ? ref(cast.speaker) : null, named: cast.named, problem: null };
+      } catch (error) {
+        const ref = (id: string) => ({ characterId: id, name: nameOf(id) });
+        return {
+          beatIndex: beat.index,
+          inFrame: (beat.inFrame ?? []).map(ref),
+          speaker: beat.speakerId ? ref(beat.speakerId) : null,
+          named: true,
+          problem: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }),
+  }));
+}
+
+/** A series' episodes in episode order. */
+export function episodeViews(store: Store, contents: ContentPiece[]): z.infer<typeof EpisodeViewSchema>[] {
+  return contents
+    .filter((content) => content.type === "episode" && content.episode)
+    .sort((a, b) => a.episode!.number - b.episode!.number)
+    .map((content) => {
+      const beats = store.scripts.get(content.scriptId, content.scriptVersion)?.beats ?? [];
+      const exported = store.content.listExports(content.id).find((record) => record.status === "completed");
+      return {
+        number: content.episode!.number,
+        title: content.title,
+        contentId: content.id,
+        scriptId: content.scriptId,
+        scriptVersion: content.scriptVersion,
+        beatCount: beats.length,
+        totalSeconds: Math.round(beats.reduce((sum, beat) => sum + beat.durationSeconds, 0) * 100) / 100,
+        stillsApproved: content.shots.filter((shot) => shot.still.state === "approved").length,
+        clipsApproved: content.shots.filter((shot) => shot.clip.state === "approved").length,
+        exportAssetId: exported?.status === "completed" ? exported.assetId : null,
+      };
+    });
 }
 
 export const ProjectStateSchema = z.object({
@@ -112,12 +242,21 @@ export const ProjectStateSchema = z.object({
   chains: z.array(ChainViewSchema).default([]),
   /** This project's recipe preference per capability (set_recipe_preference). */
   preferences: ProjectPreferencesSchema,
+  /**
+   * The cast (each linked character with its sheet and voice), present in a Microdrama series and
+   * in any project where a beat names who is in frame or speaks; absent otherwise.
+   */
+  cast: z.array(CastViewSchema).optional(),
+  /** Each script's current beats with who is in frame and who speaks; present when `cast` is. */
+  beatCasts: z.array(ScriptCastViewSchema).optional(),
+  /** A Microdrama series' episodes in episode order; present only in a series. */
+  episodes: z.array(EpisodeViewSchema).optional(),
 });
 
 export const getProjectState = defineTool({
   name: "get_project_state",
   description:
-    "Read everything about one project: the brief, linked Library characters (with this project's wardrobe and reference sheet), products, sets, scripts, content pieces with shots (contents: Ads, Videos, and Shorts, each summarized in summaries with its type, format, beat count, length, and a Short's source and picks) or named slots (pieces, of a plugin content type), active assets (newest 200), unfinished jobs, chained recordings (segment X of N, notices, seam findings), and this project's recipe preferences. Call this before deciding the next step.",
+    "Read everything about one project: the brief, linked Library characters (with this project's wardrobe and reference sheet), products, sets, scripts, content pieces with shots (contents: Ads, Videos, and Shorts, each summarized in summaries with its type, format, beat count, length, and a Short's source and picks) or named slots (pieces, of a plugin content type), active assets (newest 200), unfinished jobs, chained recordings (segment X of N, notices, seam findings), and this project's recipe preferences. In a Microdrama series (and wherever a beat names who is in frame or speaks) also the cast (each linked character with its sheet and voice) and each script's beats with who is in frame and who speaks, by id and name; in a series, the episodes in order. Call this before deciding the next step.",
   input: z.object({ projectId: IdSchema }).strict(),
   output: ProjectStateSchema,
   run: ({ store }, { projectId }) => {
@@ -132,12 +271,15 @@ export const getProjectState = defineTool({
       if (item.kind === "set") sets.push(item);
     }
     const contents = store.content.listByProject(projectId);
+    const scripts = store.scripts.listByProject(projectId);
+    const series = projectPieceType(store, projectId) === "episode";
+    const named = series || scripts.some((script) => script.beats.some(namesCast));
     return {
       project,
       characters,
       products,
       sets,
-      scripts: store.scripts.listByProject(projectId),
+      scripts,
       contents,
       summaries: pieceSummaries(store, contents),
       pieces: store.pieces.listByProject(projectId),
@@ -145,6 +287,8 @@ export const getProjectState = defineTool({
       activeJobs: store.jobs.listByProject(projectId).filter((job) => job.status !== "completed" && job.status !== "failed"),
       chains: store.chains.listByProject(projectId).reverse().slice(0, 20).map(chainView),
       preferences: store.preferences.get(projectId),
+      ...(named ? { cast: castView(store, projectId), beatCasts: scriptCasts(store, projectId, scripts, contents) } : {}),
+      ...(series ? { episodes: episodeViews(store, contents) } : {}),
     };
   },
 });

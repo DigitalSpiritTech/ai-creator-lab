@@ -36,7 +36,15 @@ export function pluginState(store: Store, projectId: string, { contentType, assi
     const item = store.library.get(link.itemId);
     return item && !item.archived ? [{ kind: item.kind, id: item.id, name: libraryItemName(item) }] : [];
   });
-  const stage = assistant.stage({ project, pieces, linked });
+  // A content type that keeps document pieces (the Microdrama series) or makes core pieces (its
+  // episodes) hands them to its stage too; every other content type's view is as it was.
+  const documentTypes = contentType.documentPieceTypes ?? [];
+  const documents = documentTypes.flatMap((type) => store.pieces.listByProject(projectId, type));
+  const contents = store.content
+    .listByProject(projectId)
+    .filter((content) => content.type === contentType.pieceType)
+    .map((content) => ({ content, script: store.scripts.get(content.scriptId, content.scriptVersion) }));
+  const stage = assistant.stage({ project, pieces, linked, ...(documentTypes.length ? { documents } : {}), ...(contents.length ? { contents } : {}) });
   const step = contentType.steps.find((candidate) => candidate.id === stage.stepId);
   const brief = project.brief;
   const running = store.jobs.listByProject(projectId).filter((job) => !isTerminal(job));

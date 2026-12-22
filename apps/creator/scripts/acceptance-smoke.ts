@@ -734,6 +734,113 @@ async function runSocialPost(client: Client, flow: Awaited<ReturnType<typeof run
   return { projectId, contentId, exported };
 }
 
+/** Jonah Pike, the invented second character (docs/PRODUCT.md), Avery's neighbor across the hall. */
+const JONAH_BIBLE = {
+  name: "Jonah Pike",
+  ageRange: "late 30s",
+  look: {
+    face: "Long face with a trimmed brown beard",
+    hair: "Short brown hair",
+    skin: "Fair with a light tan",
+    eyes: "Gray",
+    distinguishingDetails: "A faded green field jacket",
+  },
+  build: "Tall and lanky, leans on door frames",
+  wardrobeDefaults: ["Faded green field jacket over a gray henley"],
+  voice: { style: "Dry and unhurried, says less than he knows", pace: "Slow, with long pauses", phrasesUsed: ["Not mine"], phrasesAvoided: [] },
+  vibe: ["dry", "unhurried", "watchful"],
+  backstory: "Lives across the hall from Avery. Keeps to himself and notices everything.",
+  boundaries: [],
+  visualCore: "Jonah Pike, a man in his late 30s with a long face, a trimmed brown beard, short brown hair, gray eyes, and a faded green field jacket.",
+};
+
+/** Episode 1 of "The Spare Key": speakers alternate, beat 3 has both in frame, a b-roll cliffhanger. */
+function spareKeyEpisode(avery: string, jonah: string): BeatInput[] {
+  return [
+    { type: "talking", purpose: "hook", spokenLine: "This key is not mine.", onScreenText: "", visual: "Avery holds up a brass key by her mailbox.", setting: "apartment hallway", durationSeconds: 2, inFrame: [avery], speakerId: avery },
+    { type: "talking", purpose: "setup", spokenLine: "Not mine either.", onScreenText: "", visual: "Jonah leans in his doorway across the hall.", setting: "apartment hallway", durationSeconds: 2, inFrame: [jonah], speakerId: jonah },
+    { type: "talking", purpose: "conflict", spokenLine: "Then whose door is it?", onScreenText: "", visual: "Both in the hallway, the key between them.", setting: "apartment hallway", durationSeconds: 2, inFrame: [avery, jonah], speakerId: avery },
+    { type: "broll", purpose: "cliffhanger", spokenLine: "", onScreenText: "Whose door?", visual: "The key turning slowly in an unmarked lock.", setting: "apartment hallway", durationSeconds: 2 },
+  ];
+}
+
+/**
+ * Microdrama (A47): "The Spare Key" as a series with Avery Lane (linked from the Library, made in the
+ * UGC Creator project) and Jonah Pike (made here), a reference sheet for each, the series document,
+ * one episode added to its outline, its script with alternating speakers and one two-shot, shots
+ * planned as episode 1, every still and clip approved through the mock, and the episode exported.
+ */
+async function runMicrodrama(client: Client, flow: Awaited<ReturnType<typeof runFlow>>) {
+  const project = await client.createProject("The Spare Key", "microdrama");
+  const projectId = project.id;
+  const avery = flow.characterId;
+  await client.tool("link_library_item", { projectId, itemId: avery }, projectId);
+  const { character } = await client.tool<{ character: { id: string } }>("save_character_bible", { projectId, wardrobe: JONAH_BIBLE.wardrobeDefaults[0], bible: JONAH_BIBLE }, projectId);
+  const jonah = character.id;
+  const faceCard = await client.tool<GenerationProposal>("propose_candidates", {
+    projectId,
+    capability: "text_to_image",
+    recipeId: "mock-text-to-image",
+    prompt: "Jonah Pike, 3/4 view headshot, soft hallway light, plain grey background.",
+    count: 1,
+    target: { kind: "character_reference", characterId: jonah, slot: "face" },
+  }, projectId);
+  const [face] = await client.submit(projectId, faceCard);
+  await client.tool("select_reference", { characterId: jonah, slot: "face", assetId: face }, projectId);
+  const [body] = await client.submit(projectId, await client.tool<GenerationProposal>("generate_body_reference", { projectId, characterId: jonah, recipeId: "mock-image-edit", count: 1 }, projectId));
+  await client.tool("select_reference", { characterId: jonah, slot: "body", assetId: body }, projectId);
+  const sheets: Record<string, string> = {};
+  for (const [characterId, wardrobe] of [[avery, "Oatmeal knit sweater and jeans"], [jonah, undefined]] as const) {
+    const card = await client.tool<GenerationProposal>("generate_reference_sheet", { projectId, characterId, ...(wardrobe ? { wardrobe } : {}), recipeId: "mock-image-edit", count: 1 }, projectId);
+    const [sheet] = await client.submit(projectId, card);
+    await client.tool("approve", { kind: "sheet", assetId: sheet, projectId, characterId }, projectId);
+    sheets[characterId] = sheet;
+  }
+
+  const roles = [
+    { characterId: avery, role: "Finds a key that is not hers in her mailbox" },
+    { characterId: jonah, role: "Her neighbor across the hall, who says it is not his either" },
+  ];
+  const series = { logline: "A key that belongs to no one opens a door neither neighbor knew about.", premise: "Avery finds a key that is not hers in her mailbox, and Jonah says it is not his either.", cast: roles };
+  const saved = await client.tool<{ series: { id: string }; created: boolean }>("microdrama_save_series", { projectId, series }, projectId);
+  check(saved.created, "the series document is created");
+  const added = await client.tool<{ episode: { number: number; title: string } }>("microdrama_add_episode", { projectId, title: "The key", hook: "A key in the mailbox that fits no lock she owns.", cliffhanger: "It turns in a door with no number." }, projectId);
+  check(added.episode.number === 1, "the first episode in the outline is number 1");
+  const versions = await client.tool<{ current: number }>("list_document_versions", { kind: "piece", subjectId: saved.series.id }, projectId);
+  check(versions.current === 2, "the series document has two versions (saved, then an episode added)");
+
+  const beats = spareKeyEpisode(avery, jonah);
+  const { script } = await client.tool<{ script: { id: string } }>("save_script", { projectId, title: added.episode.title, beats }, projectId);
+  const episode = await client.tool<{ id: string; type: string; format: string; episode?: { number: number }; shots: unknown[] }>("plan_shots", { projectId, scriptId: script.id, episodeNumber: 1 }, projectId);
+  check(episode.type === "episode" && episode.format === "9:16" && episode.episode?.number === 1 && episode.shots.length === 4, `episode 1 planned at 9:16 with 4 shots (${episode.type}, ${episode.format})`);
+
+  const twoShot = await client.tool<GenerationProposal>("compose_still", { contentId: episode.id, beatIndex: 3, recipeId: "mock-image-edit", count: 1 }, projectId);
+  check(twoShot.references.map((reference) => reference.assetId).join() === [sheets[avery], sheets[jonah]].join(), "the two-shot's still takes both reference sheets, in frame order");
+  const jonahStill = await client.tool<GenerationProposal>("compose_still", { contentId: episode.id, beatIndex: 2, recipeId: "mock-image-edit", count: 1 }, projectId);
+  check(jonahStill.references.map((reference) => reference.assetId).join() === sheets[jonah], "beat 2's still takes Jonah's sheet only");
+  for (let beatIndex = 1; beatIndex <= beats.length; beatIndex++) {
+    await approveBeat(client, projectId, episode.id, beatIndex, beatIndex === 4 ? "mock-text-to-image" : "mock-image-edit");
+  }
+  type ClipSpec = { kind: string; character?: { name: string } };
+  const clipCard = await client.tool<GenerationProposal>("generate_clip", { contentId: episode.id, beatIndex: 2, recipeId: "mock-image-to-video" }, projectId);
+  check((clipCard.spec as ClipSpec | undefined)?.character?.name === "Jonah Pike", "beat 2's clip speaks as Jonah Pike");
+
+  const exportId = randomUUID();
+  const assembled = await client.tool<Assembled>("assemble_ad", { contentId: episode.id, exportId, captions: true }, projectId);
+  check(assembled.export.status === "completed", `the episode exported (${assembled.export.status === "failed" ? assembled.export.error : assembled.export.status})`);
+  const asset = assembled.asset;
+  check(asset && asset.width === 1080 && asset.height === 1920 && Math.abs(asset.video!.durationSeconds - 8) < 0.1, "a 1080 x 1920 episode of 8 s");
+  const bytes = await client.download(asset.id);
+  check(hash(bytes) === asset.sha256, "the episode MP4 downloads intact");
+  type SeriesState = { cast: { name: string; sheet: { state: string } }[]; episodes: { number: number; exportAssetId: string | null }[]; beatCasts: { beats: { speaker: { name: string } | null; inFrame: unknown[] }[] }[] };
+  const state = await client.tool<SeriesState>("get_project_state", { projectId }, projectId);
+  check(state.cast.map((member) => `${member.name}:${member.sheet.state}`).join() === "Avery Lane:approved,Jonah Pike:approved", "the cast shows both characters with approved sheets");
+  check(state.beatCasts[0].beats.map((beat) => beat.speaker?.name).join() === "Avery Lane,Jonah Pike,Avery Lane,Avery Lane", "each beat's speaker is shown by name");
+  check(state.episodes.length === 1 && state.episodes[0].exportAssetId === asset.id, "the episode list shows episode 1 with its export");
+  step(client, `microdrama: "The Spare Key" with Avery Lane and Jonah Pike, series saved, episode 1 (alternating speakers, a two-shot) planned, approved, and exported at 1080 x 1920 (${bytes.length} bytes)`);
+  return { projectId, contentId: episode.id, exportId, assembled };
+}
+
 async function confirmPostAfterRestart(client: Client, post: Awaited<ReturnType<typeof runSocialPost>>, how: string): Promise<void> {
   const again = await client.tool<PostExport>(SOCIAL_POST_TOOLS.export, { contentId: post.contentId }, post.projectId);
   check(JSON.stringify(again) === JSON.stringify(post.exported), `${how}: the social post exports the same still and copy`);
@@ -781,6 +888,7 @@ async function runLayer(client: Client): Promise<void> {
     const cutaways = await runCutaways(client, flow);
     const post = await runSocialPost(client, flow);
     const studio = await runVideoStudio(client);
+    await runMicrodrama(client, flow);
     const take = await runChainedTake(client);
     await runReadRecording(client, flow);
     await checkBudget(client);

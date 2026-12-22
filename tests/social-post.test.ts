@@ -122,7 +122,8 @@ describe("Social Post exists only as a plugin", () => {
     assert.ok(serverPlugins.pieceType(socialPostPlugin.contentTypes[0].pieceType));
     assert.ok(serverPlugins.assistant(SOCIAL_POST_CONTENT_TYPE)?.systemPrompt.includes("no video"));
     assert.equal(TOOLS.length, 40, "the core roster: the 33 tools, start_quick_ad (F11), generate_take, transcribe_take, save_edl (F5), derive_short, set_reframe (F14), and set_character_voice (A39)");
-    assert.deepEqual(PLUGIN_TOOLS.map((tool) => tool.name), Object.values(SOCIAL_POST_TOOLS));
+    // The installed plugins' tools, in install order: Social Post's, then Microdrama's (A47).
+    assert.deepEqual(PLUGIN_TOOLS.map((tool) => tool.name), [...Object.values(SOCIAL_POST_TOOLS), "microdrama_save_series", "microdrama_add_episode"]);
   });
 
   test("the assistant is offered the Ad's roster in an Ad project, and the post's tools (no Ad tools) in a post project", () => {

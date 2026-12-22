@@ -21,7 +21,8 @@ import { pieceTotals, pieceTypeOf, totalsProblem } from "@/lib/client/video";
 import { appPlugins } from "@/plugins/registry";
 import { cn } from "@creator-lab/ui/utils";
 
-type DraftBeat = Required<Omit<BeatInput, "notes">> & { notes: string };
+/** A beat being edited; its cast (who is in frame, who speaks) rides along unchanged until the editor shows it (D25). */
+type DraftBeat = Required<Omit<BeatInput, "notes" | "inFrame" | "speakerId">> & { notes: string } & Pick<BeatInput, "inFrame" | "speakerId">;
 
 const BEAT_TYPES = ["talking", "broll", "textcard"] as const;
 const AD_PURPOSES = ["hook", "problem", "reveal", "proof", "cta"] as const;
@@ -46,6 +47,8 @@ function toDraft(script: Script): DraftBeat[] {
     durationSeconds: beat.durationSeconds,
     notes: beat.notes,
     section: beat.section,
+    ...(beat.inFrame ? { inFrame: beat.inFrame } : {}),
+    ...(beat.speakerId ? { speakerId: beat.speakerId } : {}),
   }));
 }
 

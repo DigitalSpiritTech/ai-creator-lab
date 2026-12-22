@@ -23,6 +23,9 @@ import { type GenerationProposal, GenerationProposalSchema, GenerationTargetSche
 import { QUICK_AD } from "@creator-lab/core/domain/quick-ad";
 import { sourceBeatOf } from "@creator-lab/core/domain/short";
 import { EditedPromptSchema, type ShotSpecInput } from "@creator-lab/core/domain/shot-spec";
+
+/** A still's character references as its spec holds them. */
+type StillCharacter = NonNullable<Extract<ShotSpecInput, { kind: "still" }>["character"]>;
 import { assembleAd as assembleExport } from "@/server/assembly";
 import { defaultRecipes, recipesFor } from "@creator-lab/recipes/defaults";
 import { BudgetCrossingSchema, SpendWarningSchema, budgetCrossing, describeCrossing } from "@creator-lab/core/domain/spend";
@@ -34,7 +37,8 @@ import type { Store } from "@/server/store";
 import { BODY_REFERENCE, FACE_GARMENT, FACE_LOCK, inline } from "@creator-lab/recipes/prompts";
 import type { ChainedTake } from "@/server/tools/chain";
 import { assertCardMatchesScript } from "@/server/tools/read";
-import { buildProposal, candidateRequestId, estimateTake, nearestAspect, proposalChain, proposalRequest, runDeps } from "@/server/tools/proposals";
+import { buildProposal, candidateRequestId, estimateTake, maxRunnableReferences, nearestAspect, proposalChain, proposalRequest, runDeps } from "@/server/tools/proposals";
+import { type CastMember, beatCastIn, castMembers } from "@/server/tools/cast";
 import { type ToolContext, ownerOf } from "@/server/tools/registry";
 import { defineTool } from "@/server/tools/registry";
 import { referenceableIn } from "@/server/tools/shared";
@@ -272,15 +276,19 @@ export const composeStill = defineTool({
     })
     .strict(),
   output: GenerationProposalSchema,
-  run: (context, input) => {
+  run: async (context, input) => {
     const { store } = context;
     const content = store.content.getRequired(input.contentId);
     const script = store.scripts.get(content.scriptId, content.scriptVersion) ?? fail("storage", "This content piece's script version is missing.");
     const beat = script.beats[input.beatIndex - 1] ?? fail("not_found", `Beat ${input.beatIndex} is not in the script.`);
     const { character, product, sets } = projectCast(store, content.projectId);
+    const cast = beatCastIn(store, content.projectId, beat);
     const references: { role: string; assetId: string }[] = [];
-    const add = (assetId: string) => {
+    /** What each reference is, in the same order, for the refusal when there are too many. */
+    const labels: string[] = [];
+    const add = (assetId: string, label: string) => {
       references.push({ role: `image${references.length + 1}`, assetId });
+      labels.push(label);
       return references.length;
     };
     const parts: Extract<ShotSpecInput, { kind: "still" }> = { kind: "still", beat, format: content.format };
@@ -288,30 +296,59 @@ export const composeStill = defineTool({
     // first, so the renderer keeps the same person, product, set, and moment in a vertical frame.
     const recomposeFrom = recomposeSource(store, content, beat.index);
     if (recomposeFrom) {
-      add(recomposeFrom);
+      add(recomposeFrom, "the Video's approved still");
       parts.recompose = "16:9->9:16";
     }
-    if (character && beat.type === "talking") {
+    /** A character's references: this project's sheet, else the locked face and body. */
+    const referencesOf = ({ link, item }: CastMember): StillCharacter | undefined => {
+      const photographed = isPhoto(store, item.bible.references.faceAssetId);
+      const name = item.bible.name;
+      if (link.sheetAssetId) return { mode: "sheet", image: add(link.sheetAssetId, `${name}'s reference sheet`), photographed };
+      if (!item.bible.references.faceAssetId) return undefined;
+      const face = add(item.bible.references.faceAssetId, `${name}'s face`);
+      const body = item.bible.references.bodyAssetId ? add(item.bible.references.bodyAssetId, `${name}'s body`) : undefined;
+      return { mode: "face", face, body, photographed };
+    };
+    if (cast.named) {
+      // A beat that names its cast shows each character in frame, in order, from its own sheet (or
+      // face and body) in this project's wardrobe, on any kind of beat.
+      const members = castMembers(store, content.projectId);
+      const inFrame = cast.inFrame.map((entry) => members.find(({ item }) => item.id === entry.id)!);
+      parts.cast = inFrame.map((member) => {
+        const references = referencesOf(member);
+        return {
+          name: member.item.bible.name,
+          visualCore: member.item.bible.visualCore,
+          wardrobe: member.link.wardrobe,
+          ...(references ? { character: references } : {}),
+          speaks: cast.speaker?.id === member.item.id,
+        };
+      });
+      if (parts.cast.length) {
+        const [first] = parts.cast;
+        parts.visualCore = first.visualCore;
+        parts.wardrobe = first.wardrobe ?? null;
+        if (first.character) parts.character = first.character;
+      } else delete parts.cast;
+    } else if (character && beat.type === "talking") {
       const { link, item } = character;
       parts.visualCore = item.bible.visualCore;
       parts.wardrobe = link.wardrobe;
-      const photographed = isPhoto(store, item.bible.references.faceAssetId);
-      if (link.sheetAssetId) {
-        parts.character = { mode: "sheet", image: add(link.sheetAssetId), photographed };
-      } else if (item.bible.references.faceAssetId) {
-        const face = add(item.bible.references.faceAssetId);
-        const body = item.bible.references.bodyAssetId ? add(item.bible.references.bodyAssetId) : undefined;
-        parts.character = { mode: "face", face, body, photographed };
-      }
+      const references = referencesOf(character);
+      if (references) parts.character = references;
     }
     if (product) {
       const photo = product.imageAssetIds.find((id) => store.assets.get(id)?.state.state === "active");
-      parts.product = { name: product.name, ...(product.appearance ? { appearance: product.appearance } : {}), ...(photo ? { image: add(photo) } : {}) };
+      parts.product = { name: product.name, ...(product.appearance ? { appearance: product.appearance } : {}), ...(photo ? { image: add(photo, "the product photo") } : {}) };
     }
     const set = setForBeat(sets, beat.setting);
     if (set) {
       const photo = set.imageAssetIds.find((id) => store.assets.get(id)?.state.state === "active");
-      parts.set = { name: set.name, ...(photo ? { image: add(photo) } : {}), photo: isPhoto(store, photo) };
+      parts.set = { name: set.name, ...(photo ? { image: add(photo, `the photo of ${set.name}`) } : {}), photo: isPhoto(store, photo) };
+    }
+    if (references.length && !input.recipeId) {
+      const most = await maxRunnableReferences(context, "image_edit", content.format);
+      if (most !== undefined && references.length > most) fail("invalid", tooManyReferences(beat.index, labels, most, { faceAndBody: (parts.cast ?? []).filter((member) => member.character?.mode === "face" && member.character.body !== undefined).map((member) => member.name), twoInFrame: (parts.cast?.length ?? 0) > 1, set: !!parts.set?.image, product: !!parts.product?.image }));
     }
     return buildProposal(context, {
       projectId: content.projectId,
@@ -325,6 +362,21 @@ export const composeStill = defineTool({
     });
   },
 });
+
+/**
+ * The refusal for a still that needs more reference images than any recipe that can run here
+ * takes: how many it needs and what each is, the most a recipe takes, and what would make it fit.
+ */
+export function tooManyReferences(beatIndex: number, labels: readonly string[], most: number, ways: { faceAndBody: string[]; twoInFrame: boolean; set: boolean; product: boolean }): string {
+  const fixes = [
+    ...ways.faceAndBody.map((name) => `approve a reference sheet for ${name} in this project (one image in place of the face and the body)`),
+    ...(ways.twoInFrame ? ["show one character in this beat's frame"] : []),
+    ...(ways.set ? ["leave the set out of this beat's setting"] : []),
+    ...(ways.product ? ["unlink the product from this project"] : []),
+  ];
+  if (!fixes.length) fixes.push("choose a recipe that takes more reference images");
+  return `Beat ${beatIndex}'s still needs ${labels.length} reference images (${labels.join(", ")}), and the most any image edit recipe that can run here takes is ${most}. To make it fit, ${fixes.join(", or ")}.`;
+}
 
 /**
  * The still a Short's beat is recomposed from: the source Video's approved, active still for that
@@ -440,6 +492,19 @@ export const generateClip = defineTool({
       if (take.kind !== "audio" || !take.audio) fail("invalid", "The approved voice-over is not an audio recording.");
     }
     const cast = projectCast(store, content.projectId);
+    const beatCast = beatCastIn(store, content.projectId, beat);
+    const members = castMembers(store, content.projectId);
+    const memberOf = (id: string | undefined) => (id ? members.find(({ item }) => item.id === id) : undefined);
+    // The person a talking clip shows speaking is the beat's speaker; a named b-roll beat shows the
+    // first character in its frame. A beat without a cast uses the project's first character, as before.
+    const shown = beat.type !== "talking" && beatCast.named && beatCast.inFrame[0] ? memberOf(beatCast.inFrame[0].id) : beatCast.named ? memberOf(beatCast.speaker?.id) : cast.character;
+    const clipCharacter = ({ item, link }: CastMember) => ({
+      name: item.bible.name,
+      visualCore: item.bible.visualCore,
+      wardrobe: link.wardrobe ?? item.bible.wardrobeDefaults[0] ?? "the outfit shown in the start image",
+      voice: `a natural voice, ${inline(item.bible.voice.pace)}`.slice(0, 200),
+    });
+    const clipCast = beatCast.named ? beatCast.inFrame.map((entry) => ({ ...clipCharacter(memberOf(entry.id)!), speaks: beatCast.speaker?.id === entry.id })) : [];
     // The clip's length: as asked, else the beat's, except that a voice recording longer than the
     // beat sets it (plus a breath) so the voice is never cut: a lip-synced clip follows its recording
     // (audio sets the length where the model accepts it), and a start-mode talking beat with an
@@ -456,7 +521,6 @@ export const generateClip = defineTool({
             ? Math.min(beat.durationSeconds, voiceSeconds + 0.4)
             : beat.durationSeconds;
     const durationSeconds = Math.round(Math.min(MAX_TAKE_SECONDS, input.durationSeconds ?? fromAudio) * 100) / 100;
-    const person = cast.character?.item.bible;
     return buildProposal(context, {
       projectId: content.projectId,
       capability: firstLast ? "first_last_to_video" : speech ? "speech_to_video" : "image_to_video",
@@ -468,16 +532,8 @@ export const generateClip = defineTool({
         format: content.format,
         // The spec holds one run's length; a longer take is split into segment specs at submit.
         durationSeconds: Math.min(15, durationSeconds),
-        ...(person
-          ? {
-              character: {
-                name: person.name,
-                visualCore: person.visualCore,
-                wardrobe: cast.character!.link.wardrobe ?? person.wardrobeDefaults[0] ?? "the outfit shown in the start image",
-                voice: `a natural voice, ${inline(person.voice.pace)}`.slice(0, 200),
-              },
-            }
-          : {}),
+        ...(shown ? { character: clipCharacter(shown) } : {}),
+        ...(clipCast.length ? { cast: clipCast } : {}),
         ...(cast.product ? { product: { name: cast.product.name, ...(cast.product.appearance ? { appearance: cast.product.appearance } : {}) } } : {}),
       },
       references: lastAssetId
