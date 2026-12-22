@@ -39,13 +39,15 @@ export interface CandidateGridProps {
   className?: string;
   /** The id of a message about approving (such as a refusal), tied to each Approve button. */
   approveDescribedBy?: string;
+  /** Whether a candidate can be approved (default: every one); one that cannot shows no Approve. */
+  canApprove?: (asset: Asset) => boolean;
 }
 
 function tileClass(format: ContentFormat): string {
   return format === "16:9" ? "aspect-video" : "aspect-[9/16] max-h-64";
 }
 
-export function CandidateGrid({ assets, approvedId, approveLabel = "Approve", onApprove, inspection, pending = [], extra, compact = false, format = "9:16", className, approveDescribedBy }: CandidateGridProps) {
+export function CandidateGrid({ assets, approvedId, approveLabel = "Approve", onApprove, inspection, pending = [], extra, compact = false, format = "9:16", className, approveDescribedBy, canApprove }: CandidateGridProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [viewing, setViewing] = useState<Asset | null>(null);
   if (assets.length === 0 && pending.length === 0) return null;
@@ -62,7 +64,7 @@ export function CandidateGrid({ assets, approvedId, approveLabel = "Approve", on
             onSelect={() => setSelected((current) => (current === asset.id ? null : asset.id))}
             onView={() => setViewing(asset)}
             approveLabel={approveLabel}
-            onApprove={onApprove}
+            onApprove={canApprove && !canApprove(asset) ? undefined : onApprove}
             extra={extra?.(asset)}
             format={format}
             approveDescribedBy={approveDescribedBy}

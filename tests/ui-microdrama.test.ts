@@ -405,7 +405,7 @@ describe("the series' panels", () => {
     assert.match(html, /<option[^>]*selected=""[^>]*>Avery Lane<\/option>/, "the first beat's speaker is the first of the cast");
   });
 
-  test("Shots: who is in frame and who speaks on each beat, the two-person beat marked, a place for the read on talking beats", async () => {
+  test("Shots: who is in frame and who speaks on each beat, the two-person beat marked, the read and clip steps on talking beats", async () => {
     const h = await spareKey("planned");
     const view = await h.view(h.project.id);
     const html = render(view, createElement(ShotsTab));
@@ -417,8 +417,9 @@ describe("the series' panels", () => {
       "In frame: no one · Voice-over: Jonah Pike",
     ]);
     assert.equal([...html.matchAll(/data-testid="two-in-frame"/g)].length, 1);
-    const reads = [...html.matchAll(/data-testid="read-slot"[^>]*>([^<]+)</g)].map((match) => match[1].replace(/&#x27;/g, "'"));
-    assert.deepEqual(reads, [MICRODRAMA_COPY.readSlot("Avery Lane"), MICRODRAMA_COPY.readSlot("Jonah Pike"), MICRODRAMA_COPY.readSlot("Avery Lane")]);
+    // Each talking beat makes its read as its own step before the clip (tests/ui-microdrama-voice.test.ts); the b-roll beat does not.
+    assert.equal([...html.matchAll(/data-testid="beat-voice-steps"/g)].length, 3);
+    assert.doesNotMatch(html, /data-testid="read-slot"/);
     assert.match(html, /<h2 class="text-sm font-medium">Episode 1: The key<\/h2>/);
     assert.equal(castLine({ beatIndex: 4, inFrame: [], speaker: { characterId: "x", name: "Avery Lane" }, named: false, problem: null }, { type: "broll", spokenLine: "" }), "In frame: no one · No line");
   });

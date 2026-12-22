@@ -13,6 +13,7 @@ import { FilePlus2, FileText, Plus, Save, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 import type { PanelProps } from "@creator-lab/core/registry";
 import { MICRODRAMA_PANELS, MICRODRAMA_TOOLS } from "@creator-lab/content-microdrama";
+import { readsNeededText } from "@/lib/client/beat-voice";
 import type { Series } from "@creator-lab/content-microdrama/series";
 import { VersionHistory } from "@/components/project/documents-tab";
 import { useProject } from "@/components/project/project-context";
@@ -209,6 +210,9 @@ export function EpisodeList({ series, navigation }: { series: Series | null; nav
 }
 
 function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesNavigation }) {
+  const { view } = useProject();
+  // A planned episode: how many of its talking beats still need a read (A48).
+  const reads = row.state === "planned" ? readsNeededText(view.summaries.find((entry) => entry.contentId === row.episode.contentId)?.beatVoices) : null;
   return (
     <li className="flex flex-wrap items-start gap-3 rounded-lg border p-3 text-xs" data-testid="episode-row" data-state={row.state}>
       <div className="min-w-0 flex-1 space-y-1">
@@ -221,6 +225,11 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
           )}
         </div>
         {row.state === "planned" ? <p className="text-muted-foreground">{episodeProgress(row.episode)}</p> : null}
+        {reads ? (
+          <p className="text-muted-foreground" data-testid="episode-reads">
+            {reads}
+          </p>
+        ) : null}
         {row.hook ? <p className="text-muted-foreground">Hook: {row.hook}</p> : null}
       </div>
       <div className="flex gap-2">

@@ -5,8 +5,9 @@
  * scrolls its beat into view and highlights it.
  *
  * In an episode (and wherever a beat names its cast) each beat shows who is in frame and who speaks,
- * by name, and a two-person beat is marked; a talking beat of an episode holds a marked place for
- * the read in its speaker's voice (task A48, not built yet).
+ * by name, and a two-person beat is marked. A talking beat of an episode makes its read in its
+ * speaker's voice as its own step before the clip (`BeatVoiceSteps`, from the view's `beatVoices`),
+ * in place of the clip and voice buttons an Ad's, a Video's, or a Short's beat has.
  * @packageDocumentation
  */
 "use client";
@@ -27,6 +28,9 @@ import { type ContentPiece, PIECE_LABELS, type Shot, type ShortPath, type Slot }
 import type { ContentFormat } from "@creator-lab/core/domain/format";
 import { GROUP_SHOTS_ABOVE, PATH_HINTS, aspectClass, formatSeconds, groupBySection, pieceTotals } from "@/lib/client/video";
 import { MICRODRAMA_COPY, episodeLabel } from "@/lib/client/microdrama";
+import { beatVoiceOf, episodeBeatStatus, readsNeededText } from "@/lib/client/beat-voice";
+import { BeatVoiceSteps } from "@/components/microdrama/beat-voice-steps";
+import type { PanelHost, PanelProps } from "@creator-lab/core/registry";
 import type { ProjectView } from "@/lib/client/types";
 
 /** One beat's cast as `get_project_state` reports it (present in a series, or where a beat names one). */
@@ -75,7 +79,7 @@ export function beatAnchorId(contentId: string, beatIndex: number): string {
   return `beat-${contentId}-${beatIndex}`;
 }
 
-export function ShotsTab() {
+export function ShotsTab({ host }: Partial<PanelProps>) {
   const { view, selectedContentId, selectContent, focusedBeat } = useProject();
   const [localId, setLocalId] = useState<string | null>(null);
   const content = selectedContent(view.contents, selectContent ? selectedContentId : localId);
@@ -88,6 +92,8 @@ export function ShotsTab() {
   const assets = new Map(view.assets.map((asset) => [asset.id, asset]));
   const totals = pieceTotals(content.type, content.shots.map((shot) => ({ durationSeconds: beats[shot.beatIndex - 1]?.durationSeconds ?? 0 })));
   const focus = focusedBeat?.contentId === content.id ? focusedBeat : null;
+  // An episode: how many talking beats still need a read.
+  const reads = content.type === "episode" ? readsNeededText(view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices) : null;
   // Each beat's cast, when the server reports it for this script's current version.
   const casts = view.beatCasts?.find((entry) => entry.scriptId === content.scriptId && entry.version === script?.version)?.beats;
   const castOf = (beatIndex: number) => {
@@ -96,7 +102,7 @@ export function ShotsTab() {
   };
   const rows = (shots: Shot[]) =>
     shots.map((shot) => (
-      <ShotRow key={shot.id} shot={shot} content={content} beat={beats[shot.beatIndex - 1]} cast={castOf(shot.beatIndex)} assets={assets} focusNonce={focus?.beatIndex === shot.beatIndex ? focus.nonce : undefined} />
+      <ShotRow key={shot.id} shot={shot} content={content} beat={beats[shot.beatIndex - 1]} cast={castOf(shot.beatIndex)} assets={assets} focusNonce={focus?.beatIndex === shot.beatIndex ? focus.nonce : undefined} host={host} />
     ));
   return (
     <div className="space-y-4">
@@ -108,6 +114,11 @@ export function ShotsTab() {
         ) : <h2 className="text-sm font-medium">{episodeLabel(content)}</h2>}
         <Badge variant="outline">{PIECE_LABELS[content.type]} · {formatLabel(content.format)}</Badge>
         <span className="text-xs text-muted-foreground">Script version {content.scriptVersion} · {totals.text}</span>
+        {reads ? (
+          <span className="text-xs text-muted-foreground" data-testid="reads-needed">
+            · {reads}
+          </span>
+        ) : null}
       </div>
       {script && script.version !== content.scriptVersion ? (
         <Notice tone="warn">The script has a newer version ({script.version}). Update the shots from the Script tab.</Notice>
@@ -193,6 +204,7 @@ function ShotRow({
   cast,
   assets,
   focusNonce,
+  host,
 }: {
   shot: Shot;
   content: ContentPiece;
@@ -202,6 +214,8 @@ function ShotRow({
   assets: Map<string, Asset>;
   /** Set while a toast's link points at this beat: the row scrolls into view and is highlighted. */
   focusNonce?: number;
+  /** The panel host of a plugin's workspace (a series opens its Assets tab from a beat). */
+  host?: PanelHost;
 }) {
   const row = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -231,6 +245,9 @@ function ShotRow({
   // A talking beat can take the cloned voice too; its clip is then lip-synced to the take.
   const talkingTake = beat?.type === "talking" && beat.spokenLine.trim().length > 0 && (hasVoiceSample || voices.length > 0 || voicePending.length > 0);
   const lipSync = beat?.type === "talking" && !!approvedVoice;
+  // An episode's talking beat: the read, then the clip from it, as their own steps (A48).
+  const beatVoice = content.type === "episode" && beat?.type === "talking" ? beatVoiceOf(view, contentId, shot.beatIndex) : null;
+  const readFirst = !!beatVoice;
 
   async function ask(tool: "compose_still" | "generate_clip" | "generate_voice_over") {
     setBusy(true);
@@ -269,7 +286,7 @@ function ShotRow({
             {beat ? <Badge variant="secondary">{beat.purpose}</Badge> : null}
             {path ? <Badge variant="outline">{PATH_HINTS[path].label}</Badge> : null}
             {cast && cast.inFrame.length >= 2 ? <Badge variant="outline" data-testid="two-in-frame">{MICRODRAMA_COPY.twoInFrame}</Badge> : null}
-            <span className="text-xs font-normal text-muted-foreground">{shotStatus(shot, beat)}</span>
+            <span className="text-xs font-normal text-muted-foreground">{beatVoice ? episodeBeatStatus(beatVoice, !!approvedStill, shotStatus(shot, beat)) : shotStatus(shot, beat)}</span>
           </div>
           {beat ? (
             <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
@@ -293,6 +310,7 @@ function ShotRow({
           <Button size="sm" variant={!approvedStill && !stills.length && !stillPending.length ? "default" : "outline"} disabled={busy} onClick={() => void ask("compose_still")}>
             <ImagePlus /> {stills.length || stillPending.length ? "More stills" : "Compose stills"}
           </Button>
+          {readFirst ? null : (
           <Button
             size="sm"
             variant={approvedStill && !approvedClip && !clips.length && !clipPending.length ? "default" : "outline"}
@@ -302,7 +320,8 @@ function ShotRow({
           >
             <Clapperboard /> {clips.length || clipPending.length ? "Another clip" : lipSync ? "Lip-sync clip" : "Make clip"}
           </Button>
-          {voiceOver || talkingTake ? (
+          )}
+          {!readFirst && (voiceOver || talkingTake) ? (
             <Button
               size="sm"
               variant={voiceOver && approvedClip && !approvedVoice && !voices.length && !voicePending.length ? "default" : "outline"}
@@ -323,7 +342,7 @@ function ShotRow({
         <ApprovedSlot label="Approved still" asset={approvedStill ? assets.get(approvedStill) : undefined} format={format} />
         <div className="space-y-2">
           <ApprovedSlot label="Approved clip" asset={approvedClip ? assets.get(approvedClip) : undefined} format={format} />
-          {voiceOver || approvedVoice ? (
+          {!readFirst && (voiceOver || approvedVoice) ? (
             <div>
               <div className="mb-1 text-xs text-muted-foreground">{voiceOver ? "Approved voice-over" : "Approved voice recording"}</div>
               {approvedVoice && assets.get(approvedVoice) ? (
@@ -341,27 +360,22 @@ function ShotRow({
               <CandidateGrid assets={stills} pending={stillPending} approvedId={approvedStill} onApprove={(asset) => approve("still", asset)} format={format} className="lg:grid-cols-3" />
             </div>
           ) : null}
-          {clips.length || clipPending.length ? (
+          {!readFirst && (clips.length || clipPending.length) ? (
             <div>
               <div className="mb-1 text-xs text-muted-foreground">{slotStatus(shot.clip, "clip")}</div>
               <CandidateGrid assets={clips} pending={clipPending} approvedId={approvedClip} onApprove={(asset) => approve("clip", asset)} format={format} className="lg:grid-cols-3" />
             </div>
           ) : null}
-          {voices.length || voicePending.length ? (
+          {!readFirst && (voices.length || voicePending.length) ? (
             <div>
               <div className="mb-1 text-xs text-muted-foreground">{slotStatus(shot.voice, voiceOver ? "voice-over" : "voice recording")}</div>
               <CandidateGrid assets={voices} pending={voicePending} approvedId={approvedVoice} onApprove={(asset) => approve("voice", asset)} compact className="lg:grid-cols-2" />
             </div>
           ) : null}
-          {!stills.length && !clips.length && !voices.length && !stillPending.length && !clipPending.length && !voicePending.length ? <p className="text-xs text-muted-foreground">No candidates yet.</p> : null}
+          {!stills.length && !stillPending.length && (readFirst || (!clips.length && !voices.length && !clipPending.length && !voicePending.length)) ? <p className="text-xs text-muted-foreground">No candidates yet.</p> : null}
         </div>
       </div>
-      {content.type === "episode" && beat?.type === "talking" ? (
-        // The read in the speaker's voice goes here once task A48 lands; nothing is built for it yet.
-        <div className="mt-3 rounded-lg border border-dashed p-2 text-xs text-muted-foreground" data-testid="read-slot" role="note" aria-label={`Read for beat ${shot.beatIndex}`}>
-          {MICRODRAMA_COPY.readSlot(cast?.speaker?.name ?? "the speaker")}
-        </div>
-      ) : null}
+      {beatVoice ? <BeatVoiceSteps beat={beatVoice} shot={shot} content={content} assets={assets} host={host} line={beat?.spokenLine} /> : null}
     </div>
   );
 }

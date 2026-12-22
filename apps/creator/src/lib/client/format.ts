@@ -85,6 +85,16 @@ export function describeEstimate(estimate: EstimateSummary, count: number): stri
   }
 }
 
+/**
+ * The card's heading: the target, except an episode beat's read (a speech spec that names its
+ * speaker, A48), which is "Beat 2 read" rather than a voice-over. An Ad's voice-over names no speaker.
+ */
+export function describeProposalTarget(proposal: { target: GenerationTarget; spec?: { kind: string; speakerId?: string } | null }): string {
+  const { target, spec } = proposal;
+  if (target.kind === "shot" && target.slot === "voice" && spec?.kind === "speech" && spec.speakerId) return `Beat ${target.beatIndex} read`;
+  return describeTarget(target);
+}
+
 export function describeTarget(target: GenerationTarget): string {
   switch (target.kind) {
     case "character_reference":
