@@ -221,7 +221,7 @@ describe("the clip from the read (A48)", () => {
     const readId = await s.read(1);
     await s.approveRead(1, readId);
     const card = await s.ok("generate_clip", { contentId: s.content.id, beatIndex: 1 });
-    assert.match(card.estimate.note, /^Clip from beat 1's approved read: 2 segments, cut at [\d.]+ s\. No pause falls within 5 s of the cut at [\d.]+ s, so it is made at the model's limit, mid-sound\./);
+    assert.match(card.estimate.note, /^Clip from beat 1's approved read: 2 segments, cut at [\d.]+ s\. The cut at [\d.]+ s is mid-sound: no pause falls within the run of up to 5 s that ends there\./);
     assert.equal((card.prompt.match(/\[Segment \d of 2/g) ?? []).length, 2);
     const [clipId] = await s.submit(card);
     const chain = s.store.chains.listByProject(s.project.id).find((entry) => entry.outputAssetId === clipId)!;
