@@ -306,8 +306,10 @@ export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationPro
 /**
  * The tools made for an episode's sound are the only way into its slots (A58): a beat's `voice` slot
  * takes only a read card (`generate_voice_over`, spec kind speech), and a talking beat's `clip` slot
- * takes a card driven by audio only from `generate_clip` (spec kind clip). A clip in the video
- * model's own voice (no audio) still goes in from any card. Checked when a card is built (every
+ * takes a card driven by audio only from `generate_clip` (spec kind clip). A b-roll or text-card
+ * beat's `clip` slot takes no card driven by audio at all (A59): its sound is the clip's own, with a
+ * line read as a voice-over mixed in at export, and `generate_clip` never makes one there. A clip in
+ * the video model's own voice (no audio) still goes in from any card. Checked when a card is built (every
  * proposal goes through `buildProposal`: propose_candidates, regenerate_with, refine_still, the
  * card's recipe selector, plugin tools) and again at submit (a card built elsewhere, or edited).
  */
@@ -317,9 +319,31 @@ export function assertEpisodeSlotDoor(content: Pick<ContentPiece, "type">, beat:
   if (card.slot === "voice" && card.specKind !== "speech") {
     fail("invalid", `A voice for beat ${n} of an episode is made only from its line in its speaker's voice. Use generate_voice_over with beatIndex ${n} instead.`);
   }
-  if (card.slot === "clip" && beat.type === "talking" && card.specKind !== "clip" && (card.capability === "speech_to_video" || card.drivenByAudio)) {
+  const audio = card.capability === "speech_to_video" || card.drivenByAudio;
+  if (card.slot === "clip" && beat.type === "talking" && card.specKind !== "clip" && audio) {
     fail("invalid", `A talking clip for beat ${n} of an episode is made only from the beat's approved read. Use generate_clip with beatIndex ${n} instead.`);
   }
+  if (card.slot === "clip" && beat.type !== "talking" && audio) {
+    fail("invalid", `Beat ${n} of an episode is ${offScreenKind(beat)}, so its clip is made from its still and never driven by audio: its sound is the clip's own, with a line read as a voice-over mixed in at export. Use generate_clip with beatIndex ${n} instead.`);
+  }
+}
+
+/** An off-screen beat's kind in words: "b-roll" or "a text card". */
+function offScreenKind(beat: Pick<Beat, "type">): string {
+  return beat.type === "broll" ? "b-roll" : "a text card";
+}
+
+/**
+ * Why an episode's b-roll or text-card clip cannot be approved (A59): its job was driven by audio (a
+ * clip made while the beat was a talking beat, or a card from before the door), whose sound would
+ * play in the export. Null for a clip driven by no audio and for every other beat and piece.
+ */
+export function offScreenClipProblem(store: Store, content: Pick<ContentPiece, "type">, beat: Beat, clip: Asset): string | null {
+  if (content.type !== "episode" || beat.type === "talking") return null;
+  const audioId = clipSoundId(store, clip);
+  if (!audioId) return null;
+  const n = beat.index;
+  return `Beat ${n}'s clip was made from audio (${audioId}), and beat ${n} is ${offScreenKind(beat)}, so it cannot be approved: a b-roll or text-card beat's clip is made from its still, and its line is read as a voice-over mixed in at export. Make the clip again (generate_clip with beatIndex ${n}).`;
 }
 
 /** Text compared as words: trimmed, with runs of white space as one space. */

@@ -19,7 +19,7 @@ import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
 import { assertReadMatches, assertRecordingMatches, pieceScript } from "@/server/tools/read";
-import { assertBeatReadMatches, beatNow, beatReadOf, characterName, clipReadProblem, isEpisodeTalking, isEpisodeVoiceOver, voiceOverProblem } from "@/server/tools/beat-read";
+import { assertBeatReadMatches, beatNow, beatReadOf, characterName, clipReadProblem, isEpisodeTalking, isEpisodeVoiceOver, offScreenClipProblem, voiceOverProblem } from "@/server/tools/beat-read";
 import { defineTool } from "@/server/tools/registry";
 import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
 
@@ -112,6 +112,10 @@ export const approve = defineTool({
       const talking = !!beat && isEpisodeTalking(content, beat);
       // A b-roll or text-card beat's off-screen voice-over, judged the same way (A55).
       const voiceOver = input.kind === "voice" && !!beat && isEpisodeVoiceOver(content, beat);
+      // An off-screen beat with no line takes no voice-over (A59): the export would mix it in unjudged.
+      if (beat && !talking && !voiceOver && input.kind === "voice") {
+        fail("invalid", `Beat ${beat.index} has no line, so it takes no voice-over. Add a line to the script first, then make the voice-over (generate_voice_over with beatIndex ${beat.index}).`);
+      }
       if ((talking || voiceOver) && input.kind === "voice") refuseArchivedRead(store, content, beat!, input.assetId);
       const asset = requireActiveAsset(store, input.assetId, [...kinds]);
       if (talking && input.kind === "voice") assertBeatReadMatches(store, content, beat!, asset);
@@ -122,6 +126,11 @@ export const approve = defineTool({
       if (talking && input.kind === "clip") {
         const problem = clipReadProblem(store, content, beat!, asset);
         if (problem) fail("conflict", problem);
+      }
+      // An off-screen beat's clip is never driven by audio (A59).
+      if (beat && !talking && input.kind === "clip") {
+        const problem = offScreenClipProblem(store, content, beat, asset);
+        if (problem) fail("invalid", problem);
       }
       // Another read approved: a clip made from the old one keeps its approval and is flagged (its
       // view's `problem`, and the export refuses it) until it is made again from this read (A53).
