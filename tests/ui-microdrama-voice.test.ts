@@ -29,6 +29,7 @@ import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
 import { promptNote } from "@/components/cards/proposal-card";
 import { BeatClipStep, BeatReadStep } from "@/components/microdrama/beat-voice-steps";
 import { SeriesPanel } from "@/components/microdrama/series-panel";
+import { EpisodeExportTab } from "@/components/microdrama/episode-export";
 import { ProjectContext, type ProjectContextValue } from "@/components/project/project-context";
 import { ShotsTab } from "@/components/project/shots-tab";
 import {
@@ -40,6 +41,7 @@ import {
   clipRelation,
   episodeBeatStatus,
   clipOutOfDate,
+  clipProblem,
   hostedReader,
   readOutOfDate,
   plain,
@@ -163,6 +165,9 @@ async function spareKey(options: { jonahVoice?: ProviderVoice | null; unapproved
   };
   return { ...h, project, avery, jonah, content, read, approveRead, clip, beat, piece, revise };
 }
+
+/** An episode's talking beats as the view carries them. */
+const beatVoicesOf = (view: ProjectView, contentId: string) => view.summaries.find((entry) => entry.contentId === contentId)?.beatVoices;
 
 function context(view: ProjectView, extra: Partial<ProjectContextValue> = {}): ProjectContextValue {
   return {
@@ -405,7 +410,12 @@ describe("the read step of an episode's talking beat", () => {
       ["Then whose door does it open?", "Jonah Pike", true],
     ]);
     assert.equal(readOutOfDate(beat, readId), "Beat 3's read is in Avery Lane's voice, and beat 3 is now spoken by Jonah Pike. Make a new read of beat 3 and approve it.");
-    assert.equal(clipOutOfDate(beat, beat.clip.candidates[0].assetId), readOutOfDate(beat, readId));
+    // The clip has its own sentence (A53): it names the clip, then the read's reason, then the way out.
+    assert.equal(
+      clipOutOfDate(beat, beat.clip.candidates[0].assetId),
+      "Beat 3's clip was made from a read that no longer matches the beat. Beat 3's read is in Avery Lane's voice, and beat 3 is now spoken by Jonah Pike. Make a new read of beat 3 and approve it. Then make the clip again from the new read.",
+    );
+    assert.equal(beat.clip.candidates[0].readMatches, false);
     const html = row(render(await s.view(s.project.id), createElement(ShotsTab)), 3);
     assert.equal(buttons(html).filter((entry) => entry.label === "Approve this read").length, 1, "only the read in Jonah's voice");
     assert.equal(buttons(html).some((entry) => entry.label === "Approve"), false, "the clip in Avery's read offers none");
@@ -413,14 +423,31 @@ describe("the read step of an episode's talking beat", () => {
     assert.match(await s.refused("approve", { kind: "voice", contentId: s.content.id, beatIndex: 3, assetId: readId }), /now spoken by Jonah Pike/, "which the server would refuse");
   });
 
-  test("the speaker's voice changed since the read was approved: the step says so", async () => {
-    const s = await spareKey();
+  test("the speaker's voice changed since the read was approved: the read is out of date, as for a changed line, with no Approve, the old voice and the new one, and Make the read again", async () => {
+    const s = await spareKey({ runsClipsFromReads: true });
     s.keyed();
-    await s.approveRead(1, await s.read(1));
+    const readId = await s.read(1);
+    await s.approveRead(1, readId);
+    await s.clip(1);
     await s.ok("set_character_voice", { characterId: s.avery, voice: ADRIAN });
     const beat = await s.beat(1);
-    assert.equal(beat.read.state, "approved", "the read is still Avery's line in Avery's (earlier) voice");
-    assert.equal(beatReadCopy(beat).status, "Read approved in Sarah's voice. Beat 1's clip is made from it. Avery Lane's voice is now Adrian; make the read again to use it.");
+    assert.equal(beat.read.state, "stale", "a read in a voice its speaker no longer has (A53)");
+    const sentence = "Beat 1's read is in Sarah, and Avery Lane's voice is now Adrian, so the read no longer matches Avery Lane's voice. Make a new read of beat 1 and approve it.";
+    const copy = beatReadCopy(beat);
+    assert.deepEqual([copy.status, copy.tone, copy.action], [sentence, "warn", "Make the read again"]);
+    assert.equal(readOutOfDate(beat, readId), sentence);
+    assert.equal(readSource(beat).badge, "Adrian · Fish Audio", "the next read is in Adrian");
+    // The clip made from it stays approved but is out of date, and the beat is not done.
+    assert.equal(clipRelation(beat), "out_of_date");
+    assert.equal(episodeBeatStatus(beat, true, "Needs a clip"), "Clip out of date");
+    const clipCopy = beatClipCopy(beat, { stillApproved: true, hasCandidates: true });
+    assert.equal(clipCopy.outOfDate, plain(beat.clip.problem!));
+    assert.equal(clipCopy.primary.disabledReason, "Beat 1's read is out of date; make the read again first.", "the read comes first");
+    const html = row(render(await s.view(s.project.id), createElement(ShotsTab)), 1);
+    assert.equal(buttons(html).some((entry) => entry.label === "Approve this read"), false, "no Approve on the read in Sarah");
+    assert.ok(enabled(html, "Make the read again"));
+    assert.match(text(html), new RegExp(`Out of date ${sentence.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(await s.refused("approve", { kind: "voice", contentId: s.content.id, beatIndex: 1, assetId: readId }), /voice is now Adrian/, "which the server would refuse");
   });
 
   test("a speaker with no voice: said on the beat, with the way to give one, and the clip made as before", async () => {
@@ -436,6 +463,7 @@ describe("the read step of an episode's talking beat", () => {
     assert.deepEqual(copy, {
       status: "Jonah Pike has no voice, so this clip carries the video model's own voice, which can differ from beat to beat.",
       approved: null,
+      outOfDate: null,
       primary: { label: "Make clip", disabledReason: null },
       secondary: null,
       fromRead: false,
@@ -478,6 +506,7 @@ describe("the clip step of an episode's talking beat", () => {
     assert.deepEqual(copy, {
       status: "Approve a read of beat 2 first, so the clip carries Adrian's voice. A clip made without one carries the video model's own voice.",
       approved: null,
+      outOfDate: null,
       primary: { label: "Make the clip from the read", disabledReason: "Beat 2 has no approved read yet." },
       secondary: { label: "Make the clip without the read", disabledReason: null },
       fromRead: false,
@@ -514,6 +543,7 @@ describe("the clip step of an episode's talking beat", () => {
     assert.deepEqual(copy, {
       status: "The clip is made from the approved read: it carries Sarah's voice and runs as long as the read.",
       approved: null,
+      outOfDate: null,
       primary: { label: "Make the clip from the read", disabledReason: null },
       secondary: { label: "Make it in the model's own voice instead", disabledReason: null },
       fromRead: true,
@@ -529,6 +559,11 @@ describe("the clip step of an episode's talking beat", () => {
     // offline from the read (A50); before A50 its estimate was refused, and these tests set the mock.
     const card = await proposeBeatClip(s.project.id, s.content, 1, false, { call: s.call });
     assert.equal(card.recipeId, "ltx-2.5-a2v");
+    // Both recipes of the path have a logged run now: neither card calls its recipe unverified.
+    assert.doesNotMatch(card.estimate.note, /not verified|unverified/i);
+    const readCard = await proposeBeatRead(s.project.id, s.content.id, 1, null, s.call);
+    assert.equal(readCard.recipeId, "router-fish-s3-pro");
+    assert.doesNotMatch(readCard.estimate.note, /not verified|unverified/i);
     assert.match(card.estimate.note, /Clip from beat 1's approved read/);
     assert.match(card.estimate.note, /^Beat 1 is planned at 4 s and its read lasts/, "the planned-versus-read sentence, as written");
   });
@@ -548,18 +583,42 @@ describe("the clip step of an episode's talking beat", () => {
     assert.match(text(html), /Beat 1 talking hook Ready/);
   });
 
-  test("an approved clip made from an earlier read names that read's voice and offers the clip again from the approved one", async () => {
+  test("an approved clip made from a read that is no longer the approved one: out of date in the server's words, not done, the clip again from the approved read is the way out, and the export blocked", async () => {
     const s = await spareKey({ runsClipsFromReads: true });
     s.keyed();
     await s.approveRead(1, await s.read(1));
     await s.clip(1);
     await s.approveRead(1, await s.read(1));
     const beat = await s.beat(1);
-    assert.equal(clipRelation(beat), "earlier");
+    assert.equal(beat.clip.state, "approved", "the clip keeps its approval (A53)");
+    assert.ok(beat.clip.problem);
+    assert.equal(clipRelation(beat), "out_of_date");
+    const sentence = "Beat 1's clip was made from another read, not from beat 1's approved read, so its sound is not the approved read. Make the clip again from the approved read, or approve that other read again (restore it first if it was archived).";
+    assert.equal(clipProblem(beat), sentence, "the server's sentence without its tool call or the read ids");
     const copy = beatClipCopy(beat, { stillApproved: true, hasCandidates: true });
-    assert.equal(copy.approved, "Clip approved: made from an earlier read in Sarah's voice.");
-    assert.equal(copy.primary.label, "Make the clip again from the approved read");
-    assert.equal(beatReadCopy(beat).status, "Read approved in Sarah's voice. The approved clip was made from an earlier read in Sarah's voice; making the clip again will use this read.");
+    assert.deepEqual([copy.approved, copy.outOfDate, copy.primary.label], [null, sentence, "Make the clip again from the approved read"]);
+    assert.equal(beatReadCopy(beat).status, "Read approved in Sarah's voice. The approved clip is out of date: make the clip again from this read.");
+    assert.equal(episodeBeatStatus(beat, true, "Needs a clip"), "Clip out of date");
+    const view = await s.view(s.project.id);
+    const html = row(render(view, createElement(ShotsTab)), 1);
+    assert.match(html, /data-testid="clip-out-of-date"/);
+    assert.doesNotMatch(text(html), /Clip approved|follows it|matching/, "nothing says it is done");
+    assert.ok(enabled(html, "Make the clip again from the approved read"));
+    assert.match(describedText(html, "Make the clip again from the approved read"), new RegExp(`^\\s*${sentence.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    // Not done in the counts: the board's and the Series tab's.
+    assert.match(readsNeededText(beatVoicesOf(view, s.content.id)) ?? "", /1 approved clip is out of date/);
+    assert.match(text(render(view, createElement(SeriesPanel, {}))), /clips 0 of 4 approved \(1 more out of date\)/);
+    // The Export tab says which beat blocks it before the click, from the state; the button still runs.
+    const exportTab = render(view, createElement(EpisodeExportTab, {}));
+    assert.match(exportTab, /data-testid="episode-export-blockers"/);
+    assert.match(text(exportTab), new RegExp(`The episode cannot be exported yet: beat 1's approved clip is out of date\\. Make it again on the Shots tab\\. ${sentence.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.ok(exportTab.indexOf("episode-export-blockers") < exportTab.indexOf("Export 1080 x 1920"), "said before the button");
+    assert.match(text(exportTab), /Beat 1 Avery holds up a brass key by her mailbox\. Clip out of date/, "the order list does not call it approved");
+    const exportButton = buttons(exportTab).find((entry) => entry.label === "Export 1080 x 1920");
+    assert.match(exportButton?.attributes ?? "", /aria-describedby="export-blockers"/);
+    // The server refuses it, naming the beat; the tab shows that sentence by the button, in the UI's words.
+    const refusal = await s.refused("assemble_ad", { contentId: s.content.id });
+    assert.equal(plain(refusal), `The episode cannot be exported yet. ${sentence}`);
   });
 
   test("an approved clip in the model's own voice on purpose: said on both steps, the read still approved", async () => {

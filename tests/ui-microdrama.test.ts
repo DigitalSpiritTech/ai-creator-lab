@@ -11,6 +11,7 @@
  * Key" with Avery Lane and Jonah Pike, the invented series and people in docs/PRODUCT.md.
  */
 import assert from "node:assert/strict";
+import { plain } from "@/lib/client/plain";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
@@ -231,7 +232,12 @@ describe("the series form", () => {
     const stranger = { ...base, orphanIds: [orphan], roles: { ...base.roles, [orphan]: "Unknown" } };
     const unlinked = await h.failure(MICRODRAMA_TOOLS.saveSeries, { projectId: h.project.id, series: seriesFromDraft(stranger, cast) });
     assert.deepEqual(unlinked.fields, []);
-    assert.deepEqual(placeSeriesErrors(unlinked.fields, unlinked.message, stranger, cast), { fields: {}, general: [unlinked.message] });
+    // As sent, in the UI's words: the tool call and the record id in parentheses are left out.
+    assert.match(unlinked.message, /\(link_library_item\)/);
+    assert.deepEqual(placeSeriesErrors(unlinked.fields, unlinked.message, stranger, cast), {
+      fields: {},
+      general: ["The series cast names a character that is not linked to this project. Link the character first, or take that role out of the cast."],
+    });
     // Only the path places a sentence: words that look like a path are not read.
     assert.deepEqual(placeSeriesErrors([{ path: ["series", "premise"], message: "→ at series.logline" }, { path: ["series"], message: "The series has a field a series does not keep: extra." }], "", base, cast), {
       fields: { premise: "→ at series.logline" },
@@ -244,13 +250,26 @@ describe("the series form", () => {
     });
     // Add an episode: before the series, a sentence with no field, by the button; then its own fields.
     const early = await h.failure(MICRODRAMA_TOOLS.addEpisode, { projectId: h.project.id, title: "The room", hook: "h", cliffhanger: "c" });
-    assert.deepEqual(placeEpisodeErrors(early.fields, early.message), { fields: {}, general: [early.message] });
+    assert.deepEqual(placeEpisodeErrors(early.fields, early.message), { fields: {}, general: [plain(early.message)], lead: null });
     const series = await h.ok<{ series: { revision: number } }>(MICRODRAMA_TOOLS.saveSeries, { projectId: h.project.id, series: { logline: LOGLINE, premise: PREMISE } });
     const missing = await h.failure(MICRODRAMA_TOOLS.addEpisode, { projectId: h.project.id, title: "", hook: "h", cliffhanger: "", revision: series.series.revision });
+    // The server names the new episode in every sentence (A53); each is placed by its path alone.
+    assert.deepEqual(
+      missing.fields.map((field) => [field.path, field.message]),
+      [
+        [["title"], "The new episode (episode 1) needs a title."],
+        [["cliffhanger"], "The new episode (episode 1) needs a cliffhanger (how it ends on an open question)."],
+      ],
+    );
+    // Two fields name the same subject: it is said once beside the button, and each field keeps the rest.
     assert.deepEqual(placeEpisodeErrors(missing.fields, missing.message), {
-      fields: { title: "The episode needs a title.", cliffhanger: "The episode needs a cliffhanger (how it ends on an open question)." },
+      fields: { title: "Needs a title.", cliffhanger: "Needs a cliffhanger (how it ends on an open question)." },
       general: [],
+      lead: "Not added: the new episode (episode 1) needs what the fields above say.",
     });
+    // One field: its sentence whole, nothing said twice.
+    const one = await h.failure(MICRODRAMA_TOOLS.addEpisode, { projectId: h.project.id, title: "", hook: "h", cliffhanger: "c", revision: series.series.revision });
+    assert.deepEqual(placeEpisodeErrors(one.fields, one.message), { fields: { title: "The new episode (episode 1) needs a title." }, general: [], lead: null });
   });
 
   test("before the first save: the empty form, its labels, and Add an episode waiting for the series", async () => {

@@ -24,6 +24,7 @@ import { Input } from "@creator-lab/ui/input";
 import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
 import { Textarea } from "@creator-lab/ui/textarea";
 import { callTool, errorMessage, getJson } from "@/lib/client/api";
+import { plain } from "@/lib/client/plain";
 import { planEpisodeInput, tieAfterFirstSave, tieScript as tieScriptTo } from "@/lib/client/episode-link";
 import type { GenerationProposal } from "@/lib/client/types";
 import type { BeatInput, Script } from "@creator-lab/core/domain/script";
@@ -329,8 +330,8 @@ export function ScriptTab() {
       await refresh();
       setMessage({ tone: "ok", text: MICRODRAMA_COPY.linked(planAs) });
     } catch (cause) {
-      // The server's sentence, beside the choice.
-      setMessage({ tone: "error", text: errorMessage(cause) });
+      // The server's sentence, beside the choice, in the UI's words.
+      setMessage({ tone: "error", text: plain(errorMessage(cause)) });
     } finally {
       setBusy(false);
     }

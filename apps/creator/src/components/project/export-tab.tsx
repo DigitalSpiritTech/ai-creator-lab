@@ -24,6 +24,8 @@ import { type AssemblyStrategy, type Chapter, PIECE_LABELS } from "@creator-lab/
 import { exportSize } from "@creator-lab/core/domain/format";
 import { chapterLines, pieceTotals } from "@/lib/client/video";
 import { episodeLabel } from "@/lib/client/microdrama";
+import { clipProblem, outOfDateClips } from "@/lib/client/beat-voice";
+import { plain } from "@/lib/client/plain";
 import { cn } from "@creator-lab/ui/utils";
 
 /** A recording with cutaways is one recording of up to 60 s with up to 8 b-roll windows. */
@@ -58,6 +60,10 @@ export function ExportTab() {
   const exports = view.exports.filter((record) => record.contentId === content.id);
   const finished = exports.find((record) => record.status === "completed");
   const muteValue = mute ?? content.cut.mute;
+  // An episode: the beats whose approved clip the server says is out of date (A53) block the export.
+  // Said before the click, from the state; the export is not held back, and the server's refusal
+  // lands by the button.
+  const blockers = oneBuild ? outOfDateClips(view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices) : [];
   const captionsValue = captions ?? content.cut.captions;
 
   async function move(position: number, by: number) {
@@ -92,7 +98,7 @@ export function ExportTab() {
       );
       await refresh();
     } catch (cause) {
-      setResult({ tone: "error", text: errorMessage(cause) });
+      setResult({ tone: "error", text: oneBuild ? plain(errorMessage(cause)) : errorMessage(cause) });
     } finally {
       setBusy(false);
     }
@@ -134,7 +140,9 @@ export function ExportTab() {
                 <span className="w-5 text-muted-foreground">{position + 1}</span>
                 <span className="font-medium">Beat {shot?.beatIndex}</span>
                 <span className="truncate text-muted-foreground">{beat?.onScreenText || beat?.visual}</span>
-                <span className="ml-auto">{shot?.clip.state === "approved" ? <Badge variant="secondary">Clip approved</Badge> : <Badge variant="outline">No clip</Badge>}</span>
+                <span className="ml-auto">{shot?.clip.state === "approved" ? (
+                    blockers.some((beat) => beat.beatIndex === shot.beatIndex) ? <Badge variant="outline">Clip out of date</Badge> : <Badge variant="secondary">Clip approved</Badge>
+                  ) : <Badge variant="outline">No clip</Badge>}</span>
                 <Button size="icon-xs" variant="ghost" disabled={busy || position === 0} onClick={() => void move(position, -1)} aria-label={`Move beat ${shot?.beatIndex} earlier`}><ArrowUp /></Button>
                 <Button size="icon-xs" variant="ghost" disabled={busy || position === content.cut.order.length - 1} onClick={() => void move(position, 1)} aria-label={`Move beat ${shot?.beatIndex} later`}><ArrowDown /></Button>
               </li>
@@ -142,6 +150,20 @@ export function ExportTab() {
           })}
         </ol>
       </section>
+      {blockers.length ? (
+        <div id="export-blockers" data-testid="episode-export-blockers">
+          <Notice tone="warn">
+            <p>
+              The episode cannot be exported yet: {blockers.length === 1 ? `beat ${blockers[0].beatIndex}'s approved clip is` : `the approved clips of beats ${blockers.map((beat) => beat.beatIndex).join(", ")} are`} out of date. {blockers.length === 1 ? "Make it again" : "Make them again"} on the Shots tab.
+            </p>
+            <ul className="mt-1 list-disc pl-5">
+              {blockers.map((beat) => (
+                <li key={beat.beatIndex}>{clipProblem(beat)}</li>
+              ))}
+            </ul>
+          </Notice>
+        </div>
+      ) : null}
       <section className="flex flex-wrap items-center gap-4 text-sm">
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={muteValue} onChange={(event) => setMute(event.target.checked)} /> Mute audio
@@ -149,16 +171,27 @@ export function ExportTab() {
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={captionsValue} onChange={(event) => setCaptions(event.target.checked)} /> Burn on-screen text
         </label>
-        <Button onClick={() => void exportAd()} disabled={busy || !ready} title={ready ? undefined : cutaways ? "Approve a talking recording and draft its edit decision list" : "Every beat needs an approved clip"}>
+        <Button
+          onClick={() => void exportAd()}
+          disabled={busy || !ready}
+          title={ready ? undefined : cutaways ? "Approve a talking recording and draft its edit decision list" : "Every beat needs an approved clip"}
+          aria-describedby={[blockers.length ? "export-blockers" : "", oneBuild && result ? "export-result" : ""].filter(Boolean).join(" ") || undefined}
+        >
           <Film /> Export {size.width} x {size.height}
         </Button>
       </section>
+      {oneBuild && result ? (
+        // The server's answer by the button (an episode's refusal names the beat that blocks it).
+        <div id="export-result">
+          <Notice tone={result.tone}>{result.text}</Notice>
+        </div>
+      ) : null}
       {!ready ? (
         <Notice tone="muted">
           {cutaways ? "Approve a talking recording, transcribe it, and draft its edit decision list before export. Every b-roll beat with a window needs an approved clip." : "Every beat needs an approved clip before export."}
         </Notice>
       ) : null}
-      {result ? <Notice tone={result.tone}>{result.text}</Notice> : null}
+      {result && !oneBuild ? <Notice tone={result.tone}>{result.text}</Notice> : null}
       {finished && finished.status === "completed" ? (
         <section className="space-y-2">
           <h2 className="text-sm font-semibold">Latest export</h2>

@@ -12,6 +12,7 @@
  * @packageDocumentation
  */
 import { NEAR_LIMIT_SECONDS } from "@creator-lab/content-microdrama";
+import { plain } from "@/lib/client/plain";
 import { type Series, SeriesSchema } from "@creator-lab/content-microdrama/series";
 import { MAX_IN_FRAME } from "@creator-lab/core/domain/script";
 import type { BeatType } from "@creator-lab/core/domain/script";
@@ -65,6 +66,8 @@ export const MICRODRAMA_COPY = {
   looseIntro: "Tie each to the episode it was written for; planning its shots then numbers and titles that episode from the outline.",
   linkTo: "Tie to episode",
   linkButton: (number: number) => `Tie to episode ${number}`,
+  untie: "Untie",
+  untieHint: (number: number) => `Untie this script from episode ${number}; the script is kept and listed with the scripts tied to no episode.`,
   linkNone: "Every outlined episode has a script. Add an episode to the outline to tie this one to it.",
   linked: (number: number) => `Tied to episode ${number}.`,
   noEpisode: "no episode",
@@ -183,12 +186,14 @@ export interface PlacedErrors<F extends string> {
 
 function place<F extends string>(problems: readonly FieldProblem[], message: string, fieldOf: (path: FieldProblem["path"]) => F | null): PlacedErrors<F> {
   // A refusal with no field list (a conflict, a link the project cannot keep) stays by the button.
-  if (!problems.length) return { fields: {}, general: [message] };
+  // Every sentence in the UI's words: no tool call or record id in parentheses (`plain`).
+  if (!problems.length) return { fields: {}, general: [plain(message)] };
   const placed: PlacedErrors<F> = { fields: {}, general: [] };
-  for (const problem of problems) {
-    const field = fieldOf(problem.path);
-    if (field === null) placed.general.push(problem.message);
-    else placed.fields[field] = placed.fields[field] ? `${placed.fields[field]} ${problem.message}` : problem.message;
+  for (const { path, message: said } of problems) {
+    const field = fieldOf(path);
+    const text = plain(said);
+    if (field === null) placed.general.push(text);
+    else placed.fields[field] = placed.fields[field] ? `${placed.fields[field]} ${text}` : text;
   }
   return placed;
 }
@@ -226,8 +231,25 @@ export function placeSeriesErrors(problems: readonly FieldProblem[], message: st
 export type AddEpisodeField = EpisodeField | "scriptId";
 
 /** Where each sentence of a refused `microdrama_add_episode` belongs (paths are the input's own fields). */
-export function placeEpisodeErrors(problems: readonly FieldProblem[], message: string): PlacedErrors<AddEpisodeField> {
-  return place<AddEpisodeField>(problems, message, (path) => (path.length === 1 && (isEpisodeField(path[0]) || path[0] === "scriptId") ? (path[0] as AddEpisodeField) : null));
+export function placeEpisodeErrors(problems: readonly FieldProblem[], message: string): PlacedErrors<AddEpisodeField> & { lead: string | null } {
+  return sharedSubject(place<AddEpisodeField>(problems, message, (path) => (path.length === 1 && (isEpisodeField(path[0]) || path[0] === "scriptId") ? (path[0] as AddEpisodeField) : null)));
+}
+
+/**
+ * The new episode's field sentences all name it ("The new episode (episode 4) needs a title.", "…
+ * needs a hook …"). With two or more on the form, the subject is said once, beside the button ("Not
+ * added: the new episode (episode 4) needs what the fields above say."), and each field keeps the
+ * rest ("Needs a title."), so the form does not repeat it under every field. This only rewords what
+ * is shown; where a sentence goes is the path's alone.
+ */
+function sharedSubject<F extends string>(placed: PlacedErrors<F>): PlacedErrors<F> & { lead: string | null } {
+  const entries = Object.entries(placed.fields) as [F, string][];
+  const split = entries.map(([field, text]) => [field, /^(.+?) needs (.+)$/.exec(text)] as const);
+  const subject = split[0]?.[1]?.[1];
+  if (entries.length < 2 || !subject || split.some(([, match]) => match?.[1] !== subject)) return { ...placed, lead: null };
+  const fields: Partial<Record<F, string>> = {};
+  for (const [field, match] of split) fields[field] = `Needs ${match![2]}`;
+  return { fields, general: placed.general, lead: `Not added: ${subject.charAt(0).toLowerCase()}${subject.slice(1)} needs what the fields above say.` };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -294,9 +316,12 @@ export function scriptChoiceLabel(entry: ScriptEpisode, outline: readonly Outlin
 }
 
 /** "4 beats · 8 s · stills 4 of 4 approved · clips 2 of 4 approved". */
-export function episodeProgress(episode: EpisodeView): string {
+export function episodeProgress(episode: EpisodeView, clipsOutOfDate = 0): string {
   const beats = `${episode.beatCount} beat${episode.beatCount === 1 ? "" : "s"}`;
-  return `${beats} · ${episodeLength(episode)} · stills ${episode.stillsApproved} of ${episode.beatCount} approved · clips ${episode.clipsApproved} of ${episode.beatCount} approved`;
+  // An approved clip the server says is out of date (A53) is not done: it is counted apart.
+  const done = Math.max(0, episode.clipsApproved - clipsOutOfDate);
+  const stale = clipsOutOfDate ? ` (${clipsOutOfDate} more out of date)` : "";
+  return `${beats} · ${episodeLength(episode)} · stills ${episode.stillsApproved} of ${episode.beatCount} approved · clips ${done} of ${episode.beatCount} approved${stale}`;
 }
 
 /** How close to the limit an episode's made length counts as near it: the plugin's one figure (A53). */

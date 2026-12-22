@@ -12,6 +12,7 @@
  */
 import type { ProviderVoice } from "@creator-lab/core/domain/library";
 import { callTool, getRecipeOptions } from "@/lib/client/api";
+import { plain } from "@/lib/client/plain";
 import { READ_COUNT, ownVoiceRecipe, voiceName } from "@/lib/client/recording";
 import type { GenerationProposal, ProjectState, RecipeOptionsView } from "@/lib/client/types";
 
@@ -25,17 +26,8 @@ export function beatVoiceOf(view: Pick<ProjectState, "summaries">, contentId: st
   return summary?.beatVoices?.find((entry) => entry.beatIndex === beatIndex) ?? null;
 }
 
-/**
- * The server's sentence for a person: the tool calls it suggests to the assistant, in parentheses,
- * are left out ("(generate_voice_over with beatIndex 1)", "(approve kind voice)"); everything else is
- * kept as sent.
- */
-export function plain(message: string): string {
-  return message
-    .replace(/\s*\((?:approve\b|[a-z]+_[a-z_]+\b)[^)]*\)/g, "")
-    .replace(/\s+([.,;:])/g, "$1")
-    .trim();
-}
+/** The server's sentence for a person (tool calls and record ids in parentheses left out); see `plain.ts`. */
+export { plain };
 
 /** Whether the beat's speaker has a voice of their own (hosted or a sample), even one that cannot run here. */
 export function speakerHasVoice(beat: BeatVoice): boolean {
@@ -98,17 +90,24 @@ export const VOICE_FIX_COPY = {
 } as const;
 
 /**
- * How the approved clip relates to the approved read: none approved, made from this read
- * (`follows`), made from a read that is no longer the approved one (`earlier`), or made without a
- * read in the video model's own voice (`own_voice`).
+ * How the approved clip relates to the beat's read, as the server judges it (A53): none approved,
+ * made from the beat's approved read that still matches (`follows`), out of date (`out_of_date`:
+ * the server's `clip.problem` is set: made from another read, from a read no longer approved, or
+ * from one whose line, speaker, or voice changed; it keeps its approval but blocks the export), or
+ * made without a read in the video model's own voice (`own_voice`).
  */
-export type ClipRelation = "none" | "follows" | "earlier" | "own_voice";
+export type ClipRelation = "none" | "follows" | "out_of_date" | "own_voice";
 
 export function clipRelation(beat: BeatVoice): ClipRelation {
-  const { clip, read } = beat;
+  const { clip } = beat;
   if (clip.state !== "approved") return "none";
   if (!clip.fromRead) return "own_voice";
-  return read.state === "approved" && clip.readAssetId === read.assetId ? "follows" : "earlier";
+  return clip.problem ? "out_of_date" : "follows";
+}
+
+/** The server's sentence for an approved clip that is out of date, for a person; null otherwise. */
+export function clipProblem(beat: BeatVoice): string | null {
+  return beat.clip.state === "approved" && beat.clip.problem ? plain(beat.clip.problem) : null;
 }
 
 /** The read step's words: the status line, its tone, and the main button (null when there is none to offer). */
@@ -135,18 +134,16 @@ export function beatReadCopy(beat: BeatVoice, reader: { title: string } | null =
   if (read.state === "approved") {
     const who = voiceWho(read.voice, read.speaker ?? beat.speaker);
     const relation = clipRelation(beat);
-    const clipWho = voiceWho(beat.clip.readVoice, beat.clip.readSpeaker);
     const follows =
       relation === "follows"
         ? " The clip follows it."
         : relation === "own_voice"
           ? " The approved clip does not use it: it was made in the video model's own voice."
-          : relation === "earlier"
-            ? ` The approved clip was made from an earlier read${clipWho ? ` in ${clipWho}` : ""}; making the clip again will use this read.`
+          : relation === "out_of_date"
+            ? " The approved clip is out of date: make the clip again from this read."
             : ` Beat ${n}'s clip is made from it.`;
-    const moved = voice.hosted && read.voice && voice.hosted.id !== read.voice.id ? ` ${name}'s voice is now ${voice.hosted.label}; make the read again to use it.` : "";
     const another = voice.source === "hosted" || voice.source === "sample" ? "Make another read" : reader ? `Make another read with ${reader.title}` : null;
-    return { status: `Read approved${who ? ` in ${who}` : ""}.${follows}${moved}`, tone: "ok", action: another };
+    return { status: `Read approved${who ? ` in ${who}` : ""}.${follows}`, tone: "ok", action: another };
   }
   if (voice.source === "none") {
     return { status: readSource(beat).line, tone: "muted", action: null };
@@ -165,8 +162,10 @@ export function beatReadCopy(beat: BeatVoice, reader: { title: string } | null =
 /** The clip step's words: the status, the approved clip's line, and the two buttons. */
 export interface BeatClipCopy {
   status: string;
-  /** "Clip approved: …", or null when no clip is approved. */
+  /** "Clip approved: …", or null when no clip is approved or the approved one is out of date. */
   approved: string | null;
+  /** The server's sentence for an approved clip that is out of date (A53), for a person; null otherwise. */
+  outOfDate: string | null;
   primary: { label: string; disabledReason: string | null };
   /** The clip in the video model's own voice, on purpose; null when the speaker has no voice. */
   secondary: { label: string; disabledReason: string | null } | null;
@@ -180,9 +179,9 @@ export function beatClipCopy(beat: BeatVoice, options: { stillApproved: boolean;
   const relation = clipRelation(beat);
   const voiced = speakerHasVoice(beat);
   const clipWho = voiceWho(beat.clip.readVoice, beat.clip.readSpeaker);
+  const outOfDate = clipProblem(beat);
   let approved: string | null = null;
   if (relation === "follows") approved = `Clip approved: made from the read${clipWho ? ` in ${clipWho}` : ""}.`;
-  else if (relation === "earlier") approved = `Clip approved: made from an earlier read${clipWho ? ` in ${clipWho}` : ""}.`;
   else if (relation === "own_voice") approved = `Clip approved: it carries the video model's own voice${voiced ? `, not a read in ${voiceNow(beat)}` : ""}.`;
   const noStill = options.stillApproved ? null : "Approve a still first.";
   const readApproved = beat.read.state === "approved";
@@ -191,16 +190,17 @@ export function beatClipCopy(beat: BeatVoice, options: { stillApproved: boolean;
     const status =
       relation === "own_voice"
         ? `The approved clip was made without the read. A clip made from the read carries ${readWho} and runs as long as the read.`
-        : relation === "earlier"
-          ? `The approved clip was made from an earlier read${clipWho ? ` in ${clipWho}` : ""}. A clip made from the approved read carries ${readWho}.`
+        : relation === "out_of_date"
+          ? `A clip made again from the approved read carries ${readWho} and runs as long as the read.`
           : `The clip is made from the approved read: it carries ${readWho} and runs as long as the read.`;
-    const label = relation === "earlier" ? "Make the clip again from the approved read" : options.hasCandidates && relation !== "own_voice" ? "Another clip from the read" : "Make the clip from the read";
-    return { status, approved, primary: { label, disabledReason: noStill }, secondary: { label: "Make it in the model's own voice instead", disabledReason: noStill }, fromRead: true };
+    const label = relation === "out_of_date" ? "Make the clip again from the approved read" : options.hasCandidates && relation !== "own_voice" ? "Another clip from the read" : "Make the clip from the read";
+    return { status, approved, outOfDate, primary: { label, disabledReason: noStill }, secondary: { label: "Make it in the model's own voice instead", disabledReason: noStill }, fromRead: true };
   }
   if (!voiced) {
     return {
       status: `${name === "the speaker" ? "This beat's speaker" : name} has no voice, so this clip carries the video model's own voice, which can differ from beat to beat.`,
       approved,
+      outOfDate,
       primary: { label: options.hasCandidates ? "Another clip" : "Make clip", disabledReason: noStill },
       secondary: null,
       fromRead: false,
@@ -210,7 +210,9 @@ export function beatClipCopy(beat: BeatVoice, options: { stillApproved: boolean;
   return {
     status,
     approved,
-    primary: { label: "Make the clip from the read", disabledReason: noStill ?? `Beat ${n} has no approved read yet.` },
+    outOfDate,
+    // A read out of date (its line, speaker, or voice changed) is not one to make the clip from.
+    primary: { label: "Make the clip from the read", disabledReason: noStill ?? (beat.read.state === "stale" ? `Beat ${n}'s read is out of date; make the read again first.` : `Beat ${n} has no approved read yet.`) },
     secondary: { label: "Make the clip without the read", disabledReason: noStill },
     fromRead: false,
   };
@@ -241,16 +243,30 @@ export const OUT_OF_DATE = "Out of date";
 
 /** What the beat's row says in its status, for an episode's talking beat. */
 export function episodeBeatStatus(beat: BeatVoice, stillApproved: boolean, fallback: string): string {
-  if (beat.clip.state === "approved") return "Ready";
+  if (beat.clip.state === "approved") return beat.clip.problem ? "Clip out of date" : "Ready";
   if (!stillApproved || !speakerHasVoice(beat) || beat.read.state === "approved") return fallback;
   if (beat.read.state === "stale") return "Read out of date";
   return beat.read.state === "candidates" ? "Choose a read" : "Needs a read";
 }
 
-/** How many of an episode's talking beats still need a read, and how many have no voice. */
-export function readsNeeded(beats: readonly BeatVoice[]): { talking: number; voiced: number; needed: number; noVoice: number } {
+/**
+ * How many of an episode's talking beats still need a read, how many have no voice, and how many
+ * approved clips the server says are out of date (A53; not done, and they block the export).
+ */
+export function readsNeeded(beats: readonly BeatVoice[]): { talking: number; voiced: number; needed: number; noVoice: number; clipsOutOfDate: number } {
   const voiced = beats.filter(speakerHasVoice);
-  return { talking: beats.length, voiced: voiced.length, needed: voiced.filter((beat) => beat.read.state !== "approved").length, noVoice: beats.length - voiced.length };
+  return {
+    talking: beats.length,
+    voiced: voiced.length,
+    needed: voiced.filter((beat) => beat.read.state !== "approved").length,
+    noVoice: beats.length - voiced.length,
+    clipsOutOfDate: outOfDateClips(beats).length,
+  };
+}
+
+/** The talking beats whose approved clip the server says is out of date (A53), in beat order. */
+export function outOfDateClips(beats: readonly BeatVoice[] | undefined): BeatVoice[] {
+  return (beats ?? []).filter((beat) => clipProblem(beat) !== null);
 }
 
 /**
@@ -259,7 +275,7 @@ export function readsNeeded(beats: readonly BeatVoice[]): { talking: number; voi
  */
 export function readsNeededText(beats: readonly BeatVoice[] | undefined): string | null {
   if (!beats?.length) return null;
-  const { voiced, needed, noVoice } = readsNeeded(beats);
+  const { voiced, needed, noVoice, clipsOutOfDate } = readsNeeded(beats);
   const parts: string[] = [];
   if (voiced) {
     parts.push(
@@ -271,6 +287,7 @@ export function readsNeededText(beats: readonly BeatVoice[] | undefined): string
     );
   }
   if (noVoice) parts.push(`${noVoice} talking beat${noVoice === 1 ? " has" : "s have"} no voice (the model's own)`);
+  if (clipsOutOfDate) parts.push(`${clipsOutOfDate} approved clip${clipsOutOfDate === 1 ? " is" : "s are"} out of date`);
   return parts.join(" · ");
 }
 

@@ -26,6 +26,7 @@ import { ScriptTab } from "@/components/project/script-tab";
 import { ShotsTab } from "@/components/project/shots-tab";
 import { ApiError, fieldsOf } from "@/lib/client/api";
 import { planEpisodeInput, tieAfterFirstSave } from "@/lib/client/episode-link";
+import { plain } from "@/lib/client/plain";
 import { MICRODRAMA_COPY, castChoices, linkChoices, looseScripts, planChoices, scriptChoiceLabel, seriesDraft, seriesFromDraft, seriesOf } from "@/lib/client/microdrama";
 import type { ProjectView } from "@/lib/client/types";
 import { type ToolContext, callTool, createGenerationContext } from "@/server/tools";
@@ -200,6 +201,53 @@ describe("an episode's title is the outline's", () => {
     assert.match(text(html), /Episode 2: The hall door Not exported/);
     assert.match(render(view, createElement(ScriptTab)), /<option[^>]*selected=""[^>]*>Episode 2: The hall door<\/option>/);
     assert.match(render(view, createElement(ShotsTab, {})), /<h2 class="text-sm font-medium">Episode 2: The hall door<\/h2>/);
+  });
+});
+
+describe("the server's link refusals, where the person acted, in the UI's words (A53)", () => {
+  test("Tie is offered only for an episode with no script; a relink the view did not see coming is refused in the UI's words; Untie frees the episode", async () => {
+    const s = await spareKey();
+    const first = await s.script("The note");
+    await s.ok(MICRODRAMA_TOOLS.linkScript, { projectId: s.project.id, episodeNumber: 2, scriptId: first.id });
+    const other = await s.script("The note, again");
+    let view = await s.view();
+    // Not offered: episode 2 already has a script, so the loose script's choices leave it out.
+    assert.deepEqual(linkChoices(view.outline ?? []).map((choice) => choice.number), [1]);
+    let html = render(view, createElement(SeriesPanel, {}));
+    assert.doesNotMatch(html, /<option[^>]*value="2"[^>]*>Episode 2: The note<\/option>/, "no tie to episode 2 offered");
+    // A stale page can still ask; the refusal is the server's, without the tool call or the id.
+    const refusal = await s.refused(MICRODRAMA_TOOLS.linkScript, { projectId: s.project.id, episodeNumber: 2, scriptId: other.id });
+    assert.match(refusal, /\(scriptId [0-9a-f-]{36}\)/);
+    assert.match(refusal, /microdrama_link_script/);
+    assert.equal(plain(refusal), 'Episode 2 is already linked to "The note". Untie it first, or link the other script to another episode.');
+    assert.deepEqual(await tieAfterFirstSave(s.project.id, 2, other, s.call), { ok: false, text: `Not tied to episode 2: ${plain(refusal)}` });
+    // The way the sentence names: Untie, on episode 2's row.
+    html = render(view, createElement(EpisodeList, { series: seriesOf(view)!.series, navigation }));
+    assert.ok(buttons(html).includes("Untie"));
+    await s.ok(MICRODRAMA_TOOLS.linkScript, { projectId: s.project.id, episodeNumber: 2, scriptId: null });
+    view = await s.view();
+    assert.equal(view.outline?.[1].scriptId, null);
+    assert.deepEqual(looseScripts(view.scriptEpisodes ?? []).map((entry) => entry.title).sort(), ["The note", "The note, again"]);
+  });
+
+  test("restoring an outline without a planned episode is refused, in the UI's words", async () => {
+    const s = await spareKey();
+    const draft = await s.script("The key");
+    await s.ok(MICRODRAMA_TOOLS.linkScript, { projectId: s.project.id, episodeNumber: 1, scriptId: draft.id });
+    await s.ok("plan_shots", { projectId: s.project.id, scriptId: draft.id });
+    const view = await s.view();
+    const saved = seriesOf(view)!;
+    // Version 1 is the series before any episode was outlined.
+    const refusal = await s.refused("restore_document_version", { kind: "piece", subjectId: saved.id, version: 1 });
+    assert.equal(plain(refusal), 'Episode 1, "The key", is planned (its shots are made), so it stays in the outline. Save the outline with episode 1 in it.');
+  });
+
+  test("the UI's words: tool calls and record ids in parentheses are left out, everything else kept", () => {
+    assert.equal(
+      plain("Beat 2's clip was made from another read (11111111-2222-4333-8444-555555555555), not from beat 2's approved read (66666666-7777-4888-8999-aaaaaaaaaaaa), so its sound is not the approved read. Make the clip again from the approved read (generate_clip with beatIndex 2), or approve that other read again (restore it first if it was archived)."),
+      "Beat 2's clip was made from another read, not from beat 2's approved read, so its sound is not the approved read. Make the clip again from the approved read, or approve that other read again (restore it first if it was archived).",
+    );
+    assert.equal(plain("Episode 100 cannot be planned: a series has episodes 1 to 99."), "Episode 100 cannot be planned: a series has episodes 1 to 99.");
   });
 });
 

@@ -182,15 +182,26 @@ export function BeatClipStep({ beatIndex, copy, busy, error, onPrimary, onSecond
   const statusId = `${id}-status`;
   const reasonId = `${id}-reason`;
   const errorId = `${id}-error`;
+  const outOfDateId = `${id}-out-of-date`;
   const primaryReason = copy.primary.disabledReason;
   // A reason that is not already the status line is said beside the buttons.
   const reason = primaryReason && primaryReason !== copy.status ? primaryReason : null;
-  const describe = (disabledReason: string | null) => [statusId, disabledReason && disabledReason !== copy.status ? reasonId : "", error ? errorId : ""].filter(Boolean).join(" ");
+  const describe = (disabledReason: string | null) => [copy.outOfDate ? outOfDateId : "", statusId, disabledReason && disabledReason !== copy.status ? reasonId : "", error ? errorId : ""].filter(Boolean).join(" ");
   return (
     <section className="space-y-2 rounded-lg border bg-card p-3" aria-labelledby={headingId} data-testid="beat-clip-step">
-      <h4 id={headingId} className="text-sm font-medium">
-        2. The clip<span className="sr-only"> of beat {beatIndex}</span>
-      </h4>
+      <div className="flex flex-wrap items-center gap-2">
+        <h4 id={headingId} className="text-sm font-medium">
+          2. The clip<span className="sr-only"> of beat {beatIndex}</span>
+        </h4>
+        {copy.outOfDate ? <Badge variant="outline">{OUT_OF_DATE}</Badge> : null}
+      </div>
+      {copy.outOfDate ? (
+        // The approved clip keeps its approval but stands for the beat no more (A53): the server's
+        // sentence first, then the way out, the step's main button.
+        <div id={outOfDateId} data-testid="clip-out-of-date">
+          <Notice tone="warn">{copy.outOfDate}</Notice>
+        </div>
+      ) : null}
       <p id={statusId} className="text-xs text-muted-foreground">
         {copy.status}
       </p>
