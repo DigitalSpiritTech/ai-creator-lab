@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { MAX_VOICE_ID_LENGTH, type ReadPause, VoiceIdSchema, coveringLength, describeReadCuts, planReadCuts, recipeMaxFrames } from "@creator-lab/core/catalog";
+import { MAX_VOICE_ID_LENGTH, type ReadCutPlan, type ReadPause, VoiceIdSchema, coveringLength, describeReadCuts, planReadCuts, recipeMaxFrames } from "@creator-lab/core/catalog";
 import type { ContentPiece } from "@creator-lab/core/domain/content";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import { type ProviderVoice, ProviderVoiceIdSchema } from "@creator-lab/core/domain/library";
@@ -161,12 +161,13 @@ describe("where a read is cut (pure)", () => {
     const result = planReadCuts({ readSeconds: 12, pauses: [{ start: 7.2, end: 7.6 }], ...ltx });
     assert.ok(result.ok);
     const { plan } = result;
-    assert.deepEqual(plan.cuts.map((cut) => [cut.kind, cut.frame]), [["limit", 120], ["pause", Math.round(7.4 * 24)]]);
-    assert.match(describeReadCuts(plan, 5.04), /^3 segments, cut at 5\.00 s, 7\.42 s\. No pause falls within 5\.04 s of the cut at 5\.00 s, so it is made at the model's limit, mid-sound\.$/);
+    assert.deepEqual(plan.cuts.map((cut) => [cut.kind, cut.frame]), [["speech", 120], ["pause", Math.round(7.4 * 24)]]);
+    assert.equal(plan.cuts[0].atLimit, true);
+    assert.match(describeReadCuts(plan, 5.04), /^3 segments, cut at 5\.00 s, 7\.42 s\. The cut at 5\.00 s is mid-sound: no pause falls within the run of up to 5\.04 s that ends there\.$/);
     // Where the rest fits one run, a pause within reach is not cut: fewer segments come first.
     const rest = planReadCuts({ readSeconds: 9, pauses: [{ start: 7.2, end: 7.6 }], ...ltx });
     assert.ok(rest.ok);
-    assert.deepEqual(rest.plan.cuts.map((cut) => cut.kind), ["limit"]);
+    assert.deepEqual(rest.plan.cuts.map((cut) => cut.kind), ["speech"]);
     // A cut at the limit leaves the last segment its second.
     const tail = planReadCuts({ readSeconds: 5.5, pauses: [], ...ltx });
     assert.ok(tail.ok);
@@ -178,7 +179,7 @@ describe("where a read is cut (pure)", () => {
     assert.equal(long.ok, false);
     assert.match(!long.ok ? long.reason : "", /The read lasts 59\.0 s, which needs 15 runs of at most 4 s; a recording is at most 13 runs\./);
     const edges = planReadCuts({ readSeconds: 7, pauses: [{ start: 0, end: 0.4 }, { start: 6.6, end: 7 }], ...ltx });
-    assert.ok(edges.ok && edges.plan.cuts.every((cut) => cut.kind === "limit"));
+    assert.ok(edges.ok && edges.plan.cuts.every((cut) => cut.kind === "speech"));
   });
 });
 
@@ -345,7 +346,7 @@ describe("generate_take from an approved read", () => {
     const [longRead] = await long.submit(await long.ok("generate_voice_over", { projectId: long.project.id, contentId: long.contentId, read: true, recipeId: "mock-text-to-speech" }));
     await long.ok("approve", { kind: "read", contentId: long.contentId, assetId: longRead });
     const forced = await long.ok("generate_take", { contentId: long.contentId });
-    assert.match(forced.estimate.note, /Recording from the approved read: 2 segments, cut at [\d.]+ s\. No pause falls within 5 s of the cut at [\d.]+ s, so it is made at the model's limit, mid-sound\./);
+    assert.match(forced.estimate.note, /Recording from the approved read: 2 segments, cut at [\d.]+ s\. The cut at [\d.]+ s is mid-sound: no pause falls within the run of up to 5 s that ends there\./);
   });
 
   test("without an approved read the recording is made as before, and with no hosted voice nothing is said about one", async () => {
@@ -602,14 +603,16 @@ describe("A44: the run cap is part of the cut search, and a read within the reci
       assert.equal(plan.segments.length, 13, "within the cap, never refused while a plan fits");
       for (const segment of plan.segments) assert.ok(segment.frames <= (maxFrames ?? 120) && segment.frames >= 24, `segment ${segment.index}: ${segment.frames} frames`);
       assert.equal(plan.segments.reduce((sum, segment) => sum + segment.frames, 0), plan.totalFrames);
-      // Cutting only in pauses (every 4 s) would take 15 runs; four cuts at the limit is the fewest that fits.
-      const limits = plan.cuts.filter((cut) => cut.kind === "limit");
+      // Cutting only in pauses (every 4 s) would take 15 runs; four cuts inside speech is the fewest that fits.
+      const limits = plan.cuts.filter((cut) => cut.kind === "speech");
       assert.equal(limits.length, 4);
-      assert.ok(limits.every((cut) => cut.pauseInReach));
+      assert.ok(limits.every((cut) => cut.reason === "plan"));
       for (const cut of plan.cuts.filter((entry) => entry.kind === "pause")) assert.ok(cut.pause && cut.seconds > cut.pause.start && cut.seconds < cut.pause.end);
       const card = describeReadCuts(plan, 5.04);
       assert.match(card, /^13 segments, cut at /);
-      assert.match(card, new RegExp(`The cuts at ${limits.map((cut) => cut.seconds.toFixed(2).replace(".", "\\.")).join(" s, ")} s are made at the model's limit, mid-sound, because cutting only in pauses would take more than 13 runs\\.$`));
+      const times = limits.map((cut) => `${cut.seconds.toFixed(2)} s`);
+      const list = `${times.slice(0, -1).join(", ")}, and ${times[times.length - 1]}`.replaceAll(".", "\\.");
+      assert.match(card, new RegExp(`The cuts at ${list} are mid-sound: a pause was within reach, but no plan through it has fewer cuts inside speech, or fewer runs, within the 13-run limit\\.$`));
     });
   }
 
@@ -728,5 +731,74 @@ describe("A44: cards made before a line changed, the voice of a recording's read
     assert.equal((await callTool(s.tools, "set_character_voice", { characterId: s.character.id, voice: { ...SARAH, id: long } })).ok, false);
     assert.equal((await callTool(s.tools, "recipe_options", { projectId: s.project.id, capability: "text_to_speech", voiceId: long })).ok, false);
     assert.ok((await callTool(s.tools, "recipe_options", { projectId: s.project.id, capability: "text_to_speech", voiceId: "a".repeat(64) })).ok);
+  });
+});
+
+describe("A46: a cut inside speech falls wherever a shorter run allows, and the card says what is true (pure)", () => {
+  const ltx = { fps: 24, maxSeconds: 5.04, maxFrames: 121 };
+
+  /** The reviewer's invariants for any plan. */
+  function holds(plan: ReadCutPlan, pauses: readonly ReadPause[], maxFrames: number, label: string): void {
+    assert.equal(plan.segments.reduce((sum, segment) => sum + segment.frames, 0), plan.totalFrames, `${label}: frames sum to the total`);
+    assert.ok(plan.segments.length <= 13, `${label}: within 13 runs`);
+    for (const segment of plan.segments) {
+      assert.ok(segment.frames <= maxFrames, `${label}: run ${segment.index} is ${segment.frames} frames, over ${maxFrames}`);
+      if (plan.segments.length > 1) assert.ok(segment.frames >= plan.fps, `${label}: run ${segment.index} is ${segment.frames} frames, under a second`);
+    }
+    assert.equal(plan.cuts.length, plan.segments.length - 1);
+    for (const cut of plan.cuts) {
+      const inside = pauses.find((pause) => cut.seconds > pause.start && cut.seconds < pause.end && pause.start > 0);
+      if (cut.kind === "pause") assert.ok(cut.pause && cut.frame / plan.fps > cut.pause.start && cut.frame / plan.fps < cut.pause.end, `${label}: the pause cut at ${cut.seconds} s is inside its pause`);
+      else assert.equal(inside, undefined, `${label}: the cut at ${cut.seconds} s is inside a pause, so it is not mid-sound`);
+    }
+  }
+
+  test("(a) 265 frames with one pause: one cut inside speech, not two", () => {
+    const pauses = [{ start: 5.85, end: 6.15 }];
+    const result = planReadCuts({ readSeconds: 265 / 24, pauses, ...ltx });
+    assert.ok(result.ok);
+    holds(result.plan, pauses, 121, "265 frames");
+    assert.deepEqual(result.plan.segments.map((segment) => segment.frames), [120, 24, 121]);
+    assert.deepEqual(result.plan.cuts.map((cut) => [cut.kind, cut.frame, cut.reason]), [["speech", 120, "no_pause"], ["pause", 144, null]]);
+    assert.equal(describeReadCuts(result.plan, 5.04), "3 segments, cut at 5.00 s, 6.00 s. The cut at 5.00 s is mid-sound: no pause falls within the run of up to 5.04 s that ends there.");
+  });
+
+  test("(b) a cut at the limit inside a pause is a pause cut, and the card does not call it mid-sound", () => {
+    const pauses = [{ start: 5.0, end: 5.3 }];
+    const result = planReadCuts({ readSeconds: 6.5, pauses, ...ltx });
+    assert.ok(result.ok);
+    holds(result.plan, pauses, 121, "6.5 s");
+    assert.deepEqual(result.plan.segments.map((segment) => segment.frames), [121, 35]);
+    assert.deepEqual(result.plan.cuts.map((cut) => [cut.kind, cut.frame]), [["pause", 121]]);
+    assert.equal(describeReadCuts(result.plan, 5.04), "2 segments, cut in the read's pauses at 5.04 s.");
+  });
+
+  test("a pause within the run that only a run under a second could use is said so", () => {
+    // 5.4 s, one pause at 4.5 to 4.6 s: a cut there would leave under a second after it.
+    const pauses = [{ start: 4.5, end: 4.6 }];
+    const result = planReadCuts({ readSeconds: 5.4, pauses, ...ltx });
+    assert.ok(result.ok);
+    holds(result.plan, pauses, 121, "5.4 s");
+    assert.deepEqual(result.plan.cuts.map((cut) => [cut.kind, cut.reason]), [["speech", "too_short"]]);
+    assert.match(describeReadCuts(result.plan, 5.04), /The cut at [\d.]+ s is mid-sound: the only pause within the run that ends there would leave a run shorter than a second\.$/);
+  });
+
+  test("the invariants hold over many reads, pauses, and frame limits", () => {
+    let seed = 7;
+    const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    for (let round = 0; round < 150; round++) {
+      const readSeconds = 1 + random() * 58;
+      const pauses: ReadPause[] = [];
+      for (let at = 0.3 + random() * 2; at < readSeconds; at += 0.4 + random() * 4) pauses.push({ start: at, end: Math.min(readSeconds, at + 0.08 + random() * 0.6) });
+      for (const [fps, maxSeconds, maxFrames] of [[24, 5.04, 121], [24, 5, undefined], [16, 4.8125, 77]] as const) {
+        const result = planReadCuts({ readSeconds, pauses, fps, maxSeconds, maxFrames });
+        const limit = maxFrames ?? Math.floor(maxSeconds * fps + 1e-6);
+        if (!result.ok) {
+          assert.ok(Math.ceil(Math.ceil(readSeconds * fps - 1e-6) / limit) > 13, `round ${round}: refused only past 13 runs (${result.reason})`);
+          continue;
+        }
+        holds(result.plan, pauses, limit, `round ${round} at ${fps} fps`);
+      }
+    }
   });
 });
