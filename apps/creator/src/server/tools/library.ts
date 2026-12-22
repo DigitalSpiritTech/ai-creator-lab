@@ -32,6 +32,7 @@ import {
   updateProduct,
 } from "@creator-lab/core/domain/library";
 import { bibleContent, productContent } from "@creator-lab/core/domain/document";
+import type { Script } from "@creator-lab/core/domain/script";
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
 import { defineTool, ownerOf } from "@/server/tools/registry";
@@ -203,16 +204,41 @@ function ancestry(store: Store, assetId: string): Set<string> {
   return seen;
 }
 
+/**
+ * Refuses unlinking a character that a beat names (in frame or speaking) in the current version of
+ * one of the project's scripts, or in the version a content piece was planned from: the beat would
+ * name a character the project no longer has. The sentence names the script, the beat, and the
+ * character, and what to change.
+ */
+function refuseWhileCast(store: Store, projectId: string, characterId: string, name: string): void {
+  const versions = new Map<string, Script>();
+  for (const script of store.scripts.listByProject(projectId)) versions.set(`${script.id}:${script.version}`, script);
+  for (const content of store.content.listByProject(projectId)) {
+    const script = store.scripts.get(content.scriptId, content.scriptVersion);
+    if (script) versions.set(`${script.id}:${script.version}`, script);
+  }
+  for (const script of versions.values()) {
+    for (const beat of script.beats) {
+      const inFrame = beat.inFrame?.includes(characterId) ?? false;
+      const speaks = beat.speakerId === characterId;
+      if (!inFrame && !speaks) continue;
+      const role = inFrame && speaks ? "in frame and speaking" : inFrame ? "in frame" : "speaking";
+      fail("invalid", `Beat ${beat.index} of "${script.title}" names ${name} (${role}). Change that beat's cast in the script before unlinking ${name}.`);
+    }
+  }
+}
+
 export const unlinkLibraryItem = defineTool({
   name: "unlink_library_item",
   description:
-    "Detach a Library item from a project. The item stays in the Library unchanged. Refused while an approved still or clip in the project was made from the item's images (or the project's reference sheet), so approved shots never lose their source.",
+    "Detach a Library item from a project. The item stays in the Library unchanged. Refused while an approved still or clip in the project was made from the item's images (or the project's reference sheet), so approved shots never lose their source, and while a beat of one of the project's scripts names the character in frame or as its speaker.",
   input: z.object({ projectId: IdSchema, itemId: IdSchema }).strict(),
   output: z.object({ projectId: IdSchema, itemId: IdSchema, unlinked: z.literal(true) }),
   run: ({ store }, input) =>
     store.transaction(() => {
       const link = store.library.getLink(input.projectId, input.itemId) ?? fail("not_found", "This Library item is not linked to the project.");
       const item = store.library.getRequired(input.itemId);
+      if (item.kind === "character") refuseWhileCast(store, input.projectId, item.id, item.bible.name);
       const held = new Set(libraryItemAssetIds(item));
       if (link.kind === "character" && link.sheetAssetId) held.add(link.sheetAssetId);
       for (const content of store.content.listByProject(input.projectId)) {

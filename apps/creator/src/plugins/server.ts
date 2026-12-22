@@ -5,6 +5,7 @@
  * recipes to the catalog, and adds its plugin tools to the roster. Kept out of the browser bundle.
  * @packageDocumentation
  */
+import { microdramaServerPlugin } from "@creator-lab/content-microdrama/server";
 import { socialPostServerPlugin } from "@creator-lab/content-social-post/server";
 import type { PluginDefinition } from "@creator-lab/core/registry";
 import { starterRecipesPlugin } from "@creator-lab/recipes/plugin";
@@ -18,7 +19,7 @@ export const SERVER_PLUGINS: readonly PluginDefinition[] = [starterRecipesPlugin
  * Server halves of installed content plugins: the same manifest plus tools, piece schemas, and an
  * assistant. Each replaces the data-only entry with the same id in `INSTALLED_PLUGINS`.
  */
-export const SERVER_PARTS: readonly PluginDefinition[] = [socialPostServerPlugin];
+export const SERVER_PARTS: readonly PluginDefinition[] = [socialPostServerPlugin, microdramaServerPlugin];
 
 /** The installed plugins as the server registers them: each with its server half when it has one. */
 export function serverDefinitions(installed: readonly PluginDefinition[] = INSTALLED_PLUGINS, parts: readonly PluginDefinition[] = SERVER_PARTS): PluginDefinition[] {

@@ -38,7 +38,7 @@ export const PORT_REFUSED_TOOLS: ReadonlySet<string> = new Set(["submit_proposal
 
 /** What one plugin's port may reach. */
 export interface PortScope {
-  /** The plugin's own piece types. */
+  /** The plugin's own piece types, and the document piece types its content types keep (the Microdrama series). */
   pieceTypes: ReadonlySet<string>;
   /** The Apps of the plugin's content types: only their projects are in scope. */
   appIds: ReadonlySet<string>;
@@ -50,7 +50,7 @@ export interface PortScope {
 export function scopeOf(manifest: Pick<PluginManifest, "contentTypes"> | undefined, toolsFor: (contentTypeId: string) => readonly string[]): PortScope {
   const types = manifest?.contentTypes ?? [];
   return {
-    pieceTypes: new Set(types.map((type) => type.pieceType)),
+    pieceTypes: new Set(types.flatMap((type) => [type.pieceType, ...(type.documentPieceTypes ?? [])])),
     appIds: new Set(types.map((type) => type.app.id)),
     tools: new Set(types.flatMap((type) => toolsFor(type.id)).filter((name) => !PORT_REFUSED_TOOLS.has(name))),
   };

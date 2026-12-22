@@ -82,10 +82,14 @@ function approvedVoice(context: ToolContext, target: GenerationTarget): Asset | 
   return asset && asset.kind === "audio" && asset.audio && asset.state.state === "active" ? asset : null;
 }
 
-/** The project's character as an identity reference: the approved sheet, else the locked face. */
-function identityReference(context: ToolContext, projectId: string): Asset | null {
+/**
+ * The project's character as an identity reference: the approved sheet, else the locked face. With
+ * `characterId` (a talking beat's speaker), that character's; without, the first linked character
+ * that has one, as before casts existed.
+ */
+function identityReference(context: ToolContext, projectId: string, characterId?: string): Asset | null {
   for (const link of context.store.library.listLinks(projectId)) {
-    if (link.kind !== "character") continue;
+    if (link.kind !== "character" || (characterId && link.itemId !== characterId)) continue;
     const item = context.store.library.get(link.itemId);
     if (!item || item.kind !== "character" || item.archived) continue;
     const id = link.sheetAssetId ?? item.bible.references.faceAssetId;
@@ -171,7 +175,7 @@ export function chainedTake(
   if (spine?.audio && spine.audio.durationSeconds > strategy.plan.totalSeconds + 0.05) {
     fail("invalid", `The beat's voice recording lasts ${spine.audio.durationSeconds.toFixed(1)} s; a ${strategy.plan.totalSeconds.toFixed(1)} s clip would cut it. Make the clip at least ${Math.ceil(spine.audio.durationSeconds + 0.4)} s.`);
   }
-  const identity = maxImages(args.recipe) >= 2 && spec.beat.type === "talking" ? identityReference(context, args.projectId) : null;
+  const identity = maxImages(args.recipe) >= 2 && spec.beat.type === "talking" ? identityReference(context, args.projectId, spec.beat.speakerId) : null;
   const rendered = renderChain(spec, strategy.plan, args.recipe, serverPlugins.renderers());
   if (!rendered.ok) fail("invalid", rendered.error);
   return { strategy, plan: strategy.plan, prompts: rendered.segments, still, identity: identity && identity.id !== still.id ? identity : null, spine };

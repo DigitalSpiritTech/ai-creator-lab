@@ -9,9 +9,18 @@ import { fail } from "./failure";
 export const BeatTypeSchema = z.enum(["talking", "broll", "textcard"]);
 export type BeatType = z.infer<typeof BeatTypeSchema>;
 
-/** The Ad's purposes, then the long-form ones a Video adds (`intro`, `point`, `outro`). */
-export const BeatPurposeSchema = z.enum(["hook", "problem", "reveal", "proof", "cta", "intro", "point", "outro"]);
+/**
+ * The Ad's purposes, then the long-form ones a Video adds (`intro`, `point`, `outro`), then the
+ * dramatic ones a Microdrama episode adds (`setup`, `conflict`, `twist`, `cliffhanger`). Which of
+ * them a script accepts depends on the piece it is for (`PURPOSES` in `./content`): an Ad, a Video,
+ * and a Short take the first eight, as before; an episode takes hook, setup, conflict, reveal,
+ * twist, and cliffhanger.
+ */
+export const BeatPurposeSchema = z.enum(["hook", "problem", "reveal", "proof", "cta", "intro", "point", "outro", "setup", "conflict", "twist", "cliffhanger"]);
 export type BeatPurpose = z.infer<typeof BeatPurposeSchema>;
+
+/** The most characters one beat shows in frame (shot and reverse shot, or both in one frame). */
+export const MAX_IN_FRAME = 2;
 
 /**
  * The most beats any script holds (a Video's). Each content type has its own, lower limit
@@ -48,11 +57,30 @@ const beatFields = {
    * continues the chapter before. Editing it keeps every approval.
    */
   section: optionalText(80),
+  /**
+   * The Library characters in frame (their ids; each must be linked to the project), at most two.
+   * Left out means what it meant before casts existed: the project's first character, on a talking
+   * beat. Left out of storage while unset, so a beat without a cast is saved as before.
+   */
+  inFrame: z
+    .array(IdSchema)
+    .min(1, "Name at least one character in frame, or leave inFrame out for the project's first character.")
+    .max(MAX_IN_FRAME, `A beat shows at most ${MAX_IN_FRAME} characters in frame.`)
+    .optional()
+    .describe("Ids of the linked Library characters in frame, at most two. Leave out for the project's first character."),
+  /**
+   * The one linked character who speaks the beat's line (on camera on a talking beat, as the
+   * voice-over otherwise). Left out means the project's first character, as before.
+   */
+  speakerId: IdSchema.optional().describe("Id of the one linked character who speaks the line. Leave out for the project's first character; an episode's talking beats must name it, in frame."),
 };
 
-type BeatShape = { type: BeatType; spokenLine: string; onScreenText: string; durationSeconds: number };
+type BeatShape = { type: BeatType; spokenLine: string; onScreenText: string; durationSeconds: number; inFrame?: string[] };
 
 function checkBeat(beat: BeatShape, context: z.RefinementCtx): void {
+  if (beat.inFrame && new Set(beat.inFrame).size !== beat.inFrame.length) {
+    context.addIssue({ code: "custom", message: "Name each character in frame once.", path: ["inFrame"] });
+  }
   if (beat.type === "talking" && beat.spokenLine.length === 0) {
     context.addIssue({ code: "custom", message: "A talking beat needs a spoken line.", path: ["spokenLine"] });
   }
@@ -130,29 +158,36 @@ export function createScript(id: string, projectId: string, title: string, beats
   });
 }
 
-/** What a still is composed from. A change here invalidates the beat's still and clip. */
+/**
+ * What a still is composed from, including who is in frame when the beat names it. A change here
+ * invalidates the beat's still and clip. A beat without a cast signs exactly as before.
+ */
 export function visualSignature(beat: Beat): string {
-  return JSON.stringify([beat.type, beat.visual, beat.setting, beat.productVisible]);
+  const base = [beat.type, beat.visual, beat.setting, beat.productVisible];
+  return JSON.stringify(beat.inFrame ? [...base, beat.inFrame] : base);
 }
 
 /**
  * What a clip adds on top of its still: its length, and on a talking beat the line the video model
- * speaks. A b-roll or text card clip never carries its line (that is the voice-over), so editing
- * the line there keeps the clip.
+ * speaks and (when the beat names one) who speaks it. A b-roll or text card clip never carries its
+ * line (that is the voice-over), so editing the line or the speaker there keeps the clip.
  */
 export function clipSignature(beat: Beat): string {
-  return JSON.stringify([beat.type === "talking" ? beat.spokenLine : "", beat.durationSeconds]);
+  const talking = beat.type === "talking";
+  const base = [talking ? beat.spokenLine : "", beat.durationSeconds];
+  return JSON.stringify(talking && beat.speakerId ? [...base, beat.speakerId] : base);
 }
 
-/** What a voice-over is made from. A change here invalidates the beat's voice-over. */
+/** What a voice-over is made from: the line, and the speaker when the beat names one. A change here invalidates the beat's voice-over. */
 export function voiceSignature(beat: Beat): string {
-  return JSON.stringify([beat.spokenLine]);
+  return JSON.stringify(beat.speakerId ? [beat.spokenLine, beat.speakerId] : [beat.spokenLine]);
 }
 
 /**
- * Compares two versions of a script: a beat whose visual changed loses its still and clip; a
- * talking beat whose line or length changed loses only its clip; a line change on any beat loses
- * its voice-over; text-only edits (on-screen text, purpose, notes) keep everything.
+ * Compares two versions of a script: a beat whose visual (or who is in frame) changed loses its
+ * still and clip; a talking beat whose line, length, or speaker changed loses only its clip; a line
+ * or speaker change on any beat loses its voice-over; text-only edits (on-screen text, purpose,
+ * notes) keep everything.
  */
 export function diffScripts(before: Script, after: Script): ScriptChange {
   const change: ScriptChange = { stillInvalidated: [], clipInvalidated: [], voiceInvalidated: [], added: [], removed: [] };

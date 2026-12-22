@@ -1,0 +1,16 @@
+{
+  "name": "@creator-lab/content-microdrama",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT",
+  "description": "The Microdrama App as a plugin: a series is a project, each episode a vertical 9:16 piece of up to 32 beats and 180 s with a cast per beat, and the series document (logline, premise, cast roles, an outline per episode).",
+  "exports": {
+    ".": "./src/index.ts",
+    "./series": "./src/series.ts",
+    "./server": "./src/server.ts"
+  },
+  "dependencies": {
+    "@creator-lab/core": "0.0.1",
+    "zod": "4.6.7"
+  }
+}

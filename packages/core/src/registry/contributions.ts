@@ -11,6 +11,8 @@
  */
 import type { z } from "zod";
 import type { Asset } from "../domain/asset";
+import type { ContentPiece } from "../domain/content";
+import type { Script } from "../domain/script";
 import type { DocumentAuthor } from "../domain/document";
 import type { PieceBody, PluginPiece, PluginPieceInput } from "../domain/piece";
 import type { Project } from "../domain/project";
@@ -80,6 +82,13 @@ export interface AssistantView {
   project: Project;
   pieces: PluginPiece[];
   linked: { kind: "character" | "product" | "set"; id: string; name: string }[];
+  /** The content type's document pieces (`documentPieceTypes`, such as the Microdrama series), newest first. */
+  documents?: PluginPiece[];
+  /**
+   * The project's core content pieces of this content type's piece type, when it is a core one (an
+   * `episode`), with the script version each was planned from, so a stage can read beats and casts.
+   */
+  contents?: { content: ContentPiece; script: Script | undefined }[];
 }
 
 /** The next step and what the assistant should do there, plus lines describing the pieces. */

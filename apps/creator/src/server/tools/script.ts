@@ -9,6 +9,7 @@ import {
   ContentPieceSchema,
   type ContentPieceType,
   MAX_BEATS,
+  MAX_EPISODES,
   SHORT_BEATS_FIXED,
   type Slot,
   checkScriptFits,
@@ -38,6 +39,7 @@ import {
 } from "@creator-lab/core/domain/script";
 import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
+import { checkCastFor } from "@/server/tools/cast";
 import { type ToolContext, defineTool } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
 
@@ -46,7 +48,7 @@ const NO_BEATS = "A script needs at least one beat.";
 export const saveScript = defineTool({
   name: "save_script",
   description:
-    "Save a script as ordered beats (talking, broll, textcard), or a new version of an existing script (pass scriptId and baseVersion). Beats are numbered from 1 in the order given. To save part of a long script, pass mode \"append\" (beats added after the current ones) or \"replace_from\" with fromBeat (the beats from that number on replaced; an empty list drops them), each with scriptId and baseVersion; the whole result is checked and saved as the new version. The project's content type sets the limits: an Ad (UGC Creator) 15 to 30 s in at most 8 beats; a Video (Video Studio) at most 64 beats and 600 s, with a section (chapter title) on each beat that starts a chapter; a Short's script at most 12 beats and 60 s, and a new version keeps its number of beats (each is one of its Video's). Editing a beat's visual withdraws that beat's approved still and clip; editing only its spoken line or length withdraws only its clip; other edits (sections included) keep approvals.",
+    "Save a script as ordered beats (talking, broll, textcard), or a new version of an existing script (pass scriptId and baseVersion). Beats are numbered from 1 in the order given. To save part of a long script, pass mode \"append\" (beats added after the current ones) or \"replace_from\" with fromBeat (the beats from that number on replaced; an empty list drops them), each with scriptId and baseVersion; the whole result is checked and saved as the new version. The project's content type sets the limits: an Ad (UGC Creator) 15 to 30 s in at most 8 beats; a Video (Video Studio) at most 64 beats and 600 s, with a section (chapter title) on each beat that starts a chapter; a Short's script at most 12 beats and 60 s, and a new version keeps its number of beats (each is one of its Video's). Editing a beat's visual withdraws that beat's approved still and clip; editing only its spoken line or length withdraws only its clip; other edits (sections included) keep approvals. In a Microdrama series each episode is its own script of at most 32 beats and 180 s, with the purposes hook, setup, conflict, reveal, twist, and cliffhanger; each beat may name who is in frame (inFrame, up to two linked characters) and who speaks (speakerId), and every talking beat of an episode names its speaker, in frame. Changing who is in frame withdraws the beat's still and clip; changing the speaker withdraws a talking beat's clip and the beat's voice-over.",
   input: z
     .object({
       projectId: IdSchema,
@@ -78,7 +80,10 @@ export const saveScript = defineTool({
       }
       if (!input.scriptId) {
         if (input.beats.length === 0) fail("invalid", NO_BEATS);
-        checkScriptFits(scriptPieceType(store, input.projectId), input.beats.map((beat) => BeatInputSchema.parse(beat)));
+        const type = scriptPieceType(store, input.projectId);
+        const parsed = input.beats.map((beat) => BeatInputSchema.parse(beat));
+        checkScriptFits(type, parsed);
+        checkCastFor(store, input.projectId, type, parsed.map((beat, position) => ({ ...beat, index: position + 1 })));
         const script = store.scripts.create(createScript(newId(), input.projectId, input.title, input.beats, time));
         return { script, change: null, updatedContentIds: [] };
       }
@@ -102,10 +107,11 @@ export function scriptPieceType(store: Store, projectId: string, scriptId?: stri
   return projectPieceType(store, projectId, registry);
 }
 
-/** The piece type plan_shots makes in a project: `video` in Video Studio, `ad` otherwise. */
-export function projectPieceType(store: Store, projectId: string, registry: Pick<PluginRegistry, "contentTypeForApp"> = serverPlugins): "ad" | "video" {
+/** The piece type plan_shots makes in a project: `video` in Video Studio, `episode` in a Microdrama series, `ad` otherwise. */
+export function projectPieceType(store: Store, projectId: string, registry: Pick<PluginRegistry, "contentTypeForApp"> = serverPlugins): "ad" | "video" | "episode" {
   const project = store.projects.getRequired(projectId);
-  return registry.contentTypeForApp(project.appId)?.pieceType === "video" ? "video" : "ad";
+  const pieceType = registry.contentTypeForApp(project.appId)?.pieceType;
+  return pieceType === "video" || pieceType === "episode" ? pieceType : "ad";
 }
 
 /**
@@ -122,7 +128,10 @@ export function saveScriptRevision(
   const time = now();
   // A Short's script keeps one beat per source beat: refused before anything is written.
   for (const content of store.content.listByScript(current.id)) checkShortBeatCount(content, beats.length);
-  checkScriptFits(scriptPieceType(store, current.projectId, current.id), beats.map((beat) => BeatInputSchema.parse(beat)));
+  const type = scriptPieceType(store, current.projectId, current.id);
+  const parsed = beats.map((beat) => BeatInputSchema.parse(beat));
+  checkScriptFits(type, parsed);
+  checkCastFor(store, current.projectId, type, parsed.map((beat, position) => ({ ...beat, index: position + 1 })));
   const revised = reviseScript(current, title, beats, time);
   const script = store.scripts.saveVersion(revised.script);
   const updatedContentIds: string[] = [];
@@ -137,13 +146,20 @@ export function saveScriptRevision(
 export const planShots = defineTool({
   name: "plan_shots",
   description:
-    "Create the project's content piece with one shot per beat of the script's current version (an Ad in a UGC Creator project, a horizontal 16:9 Video in a Video Studio project), or (with contentId) bring an existing piece up to the script's current version without losing approvals for unchanged beats.",
+    "Create the project's content piece with one shot per beat of the script's current version (an Ad in a UGC Creator project, a horizontal 16:9 Video in a Video Studio project, a vertical episode in a Microdrama series, numbered by episodeNumber), or (with contentId) bring an existing piece up to the script's current version without losing approvals for unchanged beats.",
   input: z
     .object({
       projectId: IdSchema,
       scriptId: IdSchema,
       contentId: IdSchema.optional(),
       title: text(120).optional(),
+      episodeNumber: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_EPISODES)
+        .optional()
+        .describe("A Microdrama series only: the new episode's number (the series outline's number for it). Default: one more than the highest episode planned so far."),
     })
     .strict(),
   output: ContentPieceSchema,
@@ -152,14 +168,19 @@ export const planShots = defineTool({
       const time = now();
       const script = store.scripts.getRequired(input.scriptId);
       if (script.projectId !== input.projectId) fail("invalid", "This script belongs to another project.");
+      const type = projectPieceType(store, input.projectId);
+      if (input.episodeNumber !== undefined && type !== "episode") fail("invalid", `episodeNumber is for an episode of a Microdrama series; this project makes ${type === "video" ? "Videos" : "Ads"}.`);
       if (!input.contentId) {
         if (store.content.listByScript(script.id).some((content) => content.type === "short")) {
           fail("invalid", "This script belongs to a Short. Pass the Short's contentId to bring it up to date.");
         }
-        const type = projectPieceType(store, input.projectId);
-        return store.content.create(planContentShots(newId(), script, input.title ?? script.title, time, newId, "full", type));
+        const episode = type === "episode" ? { number: episodeNumberFor(store, input.projectId, script.id, input.episodeNumber) } : undefined;
+        return store.content.create(planContentShots(newId(), script, input.title ?? script.title, time, newId, "full", type, episode));
       }
       const content = store.content.getRequired(input.contentId);
+      if (input.episodeNumber !== undefined && content.episode?.number !== input.episodeNumber) {
+        fail("invalid", `This is episode ${content.episode?.number}; an episode keeps its number. Leave episodeNumber out to bring it up to date.`);
+      }
       if (content.projectId !== input.projectId || content.scriptId !== script.id) {
         fail("invalid", "This content piece uses a different script.");
       }
@@ -170,6 +191,24 @@ export const planShots = defineTool({
       return store.content.update(syncShotsToScript(content, script, diffScripts(before, script), time, newId, before));
     }),
 });
+
+/**
+ * The number a new episode of a series takes: the one asked for, refused when another episode of
+ * the project (or this script's) already has it; else one more than the highest so far.
+ */
+export function episodeNumberFor(store: Store, projectId: string, scriptId: string, requested?: number): number {
+  const episodes = store.content.listByProject(projectId).filter((content) => content.type === "episode");
+  const planned = episodes.find((content) => content.scriptId === scriptId);
+  if (planned) fail("invalid", `This script is episode ${planned.episode?.number}'s ("${planned.title}"). Pass its contentId to bring it up to date, or write the next episode as a new script.`);
+  if (requested === undefined) {
+    const next = Math.max(0, ...episodes.map((content) => content.episode?.number ?? 0)) + 1;
+    if (next > MAX_EPISODES) fail("invalid", `A series has at most ${MAX_EPISODES} episodes.`);
+    return next;
+  }
+  const taken = episodes.find((content) => content.episode?.number === requested);
+  if (taken) fail("invalid", `Episode ${requested} already has its shots planned ("${taken.title}"). Pass its contentId to bring it up to date, or choose another episodeNumber.`);
+  return requested;
+}
 
 export const setCutOrder = defineTool({
   name: "set_cut_order",

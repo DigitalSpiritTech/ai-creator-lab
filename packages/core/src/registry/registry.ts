@@ -217,9 +217,12 @@ export function createPluginRegistry<C = unknown>(): PluginRegistry<C> {
         if (tool.input.def.type !== "object") fail(id, `tool ${tool.name} must take an object input.`);
       }
       for (const repeated of duplicates([...tools.map((tool) => tool.name), ...toolDefinitions.map((tool) => tool.name)])) fail(id, `tool ${repeated} is registered twice.`);
-      const ownPieceTypes = new Set(manifest.contentTypes.map((type) => type.pieceType));
+      for (const type of manifest.contentTypes) {
+        for (const repeated of duplicates([type.pieceType, ...(type.documentPieceTypes ?? [])])) fail(id, `content type ${type.id} names piece type ${repeated} twice.`);
+      }
+      const ownPieceTypes = new Set(manifest.contentTypes.flatMap((type) => [type.pieceType, ...(type.documentPieceTypes ?? [])]));
       for (const piece of pieces) {
-        if (!ownPieceTypes.has(piece.pieceType)) fail(id, `piece type ${piece.pieceType} is not the piece type of one of this plugin's content types.`);
+        if (!ownPieceTypes.has(piece.pieceType)) fail(id, `piece type ${piece.pieceType} is not the piece type or a document piece type of one of this plugin's content types.`);
       }
       for (const repeated of duplicates([...pieceTypes.keys(), ...pieces.map((piece) => piece.pieceType)])) fail(id, `piece type ${repeated} is registered twice.`);
       for (const assistant of assistantDefinitions) {

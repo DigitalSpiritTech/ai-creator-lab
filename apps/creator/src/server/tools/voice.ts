@@ -22,6 +22,8 @@ import { extractVoiceSample } from "@/server/media/audio";
 import { type ProposalSpec, buildProposal } from "@/server/tools/proposals";
 import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/registry";
 import { requireActiveAsset } from "@/server/tools/shared";
+import { beatCastIn, castMember, linkedCharacters } from "@/server/tools/cast";
+import { firstCharacter } from "@creator-lab/core/domain/cast";
 import type { Store } from "@/server/store";
 
 function linkedCharacter(store: Store, projectId: string, characterId?: string): CharacterItem {
@@ -43,8 +45,15 @@ function scriptOf(store: Store, content: ContentPiece): Script {
   return store.scripts.get(content.scriptId, content.scriptVersion) ?? fail("storage", "This content piece's script version is missing.");
 }
 
-/** The first approved talking clip in cut order, with its spoken line. */
-function approvedTalkingClip(store: Store, projectId: string): { clip: Asset; line: string } | undefined {
+/**
+ * The first approved talking clip in cut order, with its spoken line. With `characterId`, only a
+ * clip of a beat that character speaks (its speakerId, or the project's first character when the
+ * beat names none), so a voice sample is never taken from another character's line. In a project
+ * whose beats name no speaker and whose sample is for its first character, that is every talking
+ * beat, as before.
+ */
+function approvedTalkingClip(store: Store, projectId: string, characterId?: string): { clip: Asset; line: string } | undefined {
+  const first = firstCharacter(linkedCharacters(store, projectId))?.id;
   for (const content of store.content.listByProject(projectId).sort((a, b) => b.updatedAt - a.updatedAt)) {
     const script = store.scripts.get(content.scriptId, content.scriptVersion);
     if (!script) continue;
@@ -52,6 +61,7 @@ function approvedTalkingClip(store: Store, projectId: string): { clip: Asset; li
       const shot = content.shots.find((entry) => entry.id === shotId);
       const beat = shot && script.beats[shot.beatIndex - 1];
       if (!shot || !beat || beat.type !== "talking" || shot.clip.state !== "approved") continue;
+      if (characterId && (beat.speakerId ?? first) !== characterId) continue;
       const clip = store.assets.get(shot.clip.assetId);
       if (clip && clip.kind === "video" && clip.state.state === "active" && clip.video?.hasAudio) return { clip, line: beat.spokenLine };
     }
@@ -78,7 +88,7 @@ export async function ensureVoiceSample(
   const { store } = context;
   const current = character.bible.references.voiceAssetId ? store.assets.get(character.bible.references.voiceAssetId) : undefined;
   if (current && current.state.state === "active" && current.kind === "audio") return { sample: current, character, taken: false };
-  const found = approvedTalkingClip(store, projectId);
+  const found = approvedTalkingClip(store, projectId, character.id);
   if (!found) {
     fail("invalid", missing ?? `${character.bible.name} has no voice sample yet. Approve a talking clip (its audio becomes the sample), or upload a recording of the creator's voice on the Assets tab.`);
   }
@@ -111,7 +121,9 @@ export const extractVoiceSampleTool = defineTool({
       sample = await extractVoiceSample(store, clip, line, { now: context.now(), newId: context.newId });
       updated = store.library.update(setCharacterReference(character, "voice", sample, context.now())) as CharacterItem;
     } else {
-      const found = approvedTalkingClip(store, input.projectId) ?? fail("invalid", "No talking clip is approved yet. Approve one, or name a clip with clipAssetId.");
+      const found =
+        approvedTalkingClip(store, input.projectId, character.id) ??
+        fail("invalid", input.characterId ? `No talking clip of ${character.bible.name} is approved yet. Approve a clip of a beat ${character.bible.name} speaks, or name a clip with clipAssetId.` : "No talking clip is approved yet. Approve one, or name a clip with clipAssetId.");
       sample = await extractVoiceSample(store, found.clip, found.line, { now: context.now(), newId: context.newId });
       updated = store.library.update(setCharacterReference(character, "voice", sample, context.now())) as CharacterItem;
     }
@@ -251,12 +263,16 @@ export const generateVoiceOver = defineTool({
     let target: GenerationTarget;
     let durationSeconds: number;
     let limitNote: string | undefined;
+    // The read is every line in one voice: the project's first character's. A beat's line is read
+    // in its speaker's voice (the project's first character when the beat names none, as before).
+    let character: CharacterItem;
     if (input.read) {
       const read = readOf(store, content);
       limitNote = read.note;
       shot = read.spec;
       target = { kind: "take", contentId: content.id, slot: "read" };
       durationSeconds = read.seconds;
+      character = linkedCharacter(store, input.projectId);
     } else {
       const script = scriptOf(store, content);
       const beat = script.beats[input.beatIndex! - 1] ?? fail("not_found", `Beat ${input.beatIndex} is not in the script.`);
@@ -264,8 +280,9 @@ export const generateVoiceOver = defineTool({
       shot = { kind: "speech", line: beat.spokenLine.trim() };
       target = { kind: "shot", contentId: content.id, beatIndex: beat.index, slot: "voice" };
       durationSeconds = beat.durationSeconds;
+      const speaker = beatCastIn(store, input.projectId, beat).speaker;
+      character = speaker ? castMember(store, input.projectId, speaker.id).item : linkedCharacter(store, input.projectId);
     }
-    const character = linkedCharacter(store, input.projectId);
     const choice = await chooseVoice(context, input.projectId, character, input.recipeId);
     const base = { projectId: input.projectId, capability: "text_to_speech" as const, shot, count: input.count, target, durationSeconds };
     if (choice.kind === "hosted") {

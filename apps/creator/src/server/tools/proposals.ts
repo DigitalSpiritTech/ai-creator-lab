@@ -80,6 +80,23 @@ export function ratioMatters(capability: Capability): boolean {
 }
 
 /**
+ * The most reference images any recipe for `capability` that can run here takes at `ratio` (its
+ * executor configured, or a backend that can run it, and the ratio supported), or undefined when no
+ * recipe for it can run at all (the recipe pick then refuses as before).
+ */
+export async function maxRunnableReferences(context: ToolContext, capability: Capability, ratio?: AspectRatio): Promise<number | undefined> {
+  const generation = requireGeneration(context);
+  const routing = generation.routing?.();
+  const runnable = (await generation.recipes()).filter(
+    (recipe) =>
+      recipe.capability === capability &&
+      (routing ? placeRecipe(recipe, routing).ok : !!generation.executors.forRecipe(recipe)) &&
+      (!ratio || !ratioMatters(capability) || supportsAspectRatio(recipe, ratio)),
+  );
+  return runnable.length ? Math.max(...runnable.map((recipe) => referenceRange(recipe)[1])) : undefined;
+}
+
+/**
  * A preferred recipe: an id to use when it can run, or one that must run once the choices before it
  * are exhausted (`requiredBy` names whose default it is, for the refusal).
  */
