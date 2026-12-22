@@ -3,6 +3,9 @@
  * key. The body is built from the recipe's semantic field map and checked against the model's published
  * schema; results are parsed per model family and downloaded immediately (Router keeps outputs for 24
  * hours). A lost response is collected again under the same key, which Router replays without charging twice.
+ * Images, video, and speech are retrieved; a speech model's answer is the audio's bytes (Fish Audio,
+ * B35), committed as an audio output the way the workflow executor commits one. Text and
+ * transcription models are not run here.
  *
  * Queued-only models (`delivery: "queued"`, see `./router-queue`) are submitted with
  * `comfy.models.submit` under the same key, their request id saved as the job's `providerRef` at once,
@@ -125,6 +128,23 @@ export function parseCredits(value: string | null | undefined): number | null {
   if (value === null || value === undefined || !/^\d+(\.\d+)?$/.test(value.trim())) return null;
   const credits = Number(value);
   return Number.isFinite(credits) && credits >= 0 ? credits : null;
+}
+
+/**
+ * The file type of a speech model's bytes, by their signature, else by the media type Router sent:
+ * MP3, WAV, or FLAC, the containers an audio asset may be. Anything else (Opus, raw PCM) is refused
+ * as the provider's failure, not saved under a wrong name.
+ */
+export function routerAudioExtension(bytes: Uint8Array, mime: string): "mp3" | "wav" | "flac" {
+  const head = Buffer.from(bytes.subarray(0, 12));
+  if (head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WAVE") return "wav";
+  if (head.toString("latin1", 0, 4) === "fLaC") return "flac";
+  if (head.toString("latin1", 0, 3) === "ID3" || (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0)) return "mp3";
+  const type = mime.split(";")[0].trim().toLowerCase();
+  if (type === "audio/mpeg" || type === "audio/mp3") return "mp3";
+  if (type === "audio/wav" || type === "audio/x-wav" || type === "audio/wave") return "wav";
+  if (type === "audio/flac" || type === "audio/x-flac") return "flac";
+  throw new ExecutorFailure(jobError("provider", "The provider's audio is not MP3, WAV, or FLAC, so it cannot be saved as a voice recording.", false, "unexpected_response"));
 }
 
 function extensionFor(bytes: Uint8Array, media: "image" | "video"): string {
@@ -380,17 +400,20 @@ export class RouterExecutor implements Executor {
     if (job.status !== "retrieving") return { kind: "not_ready", job };
     const recipe = this.recipeOf(job.request);
     const media = capabilityMedia(recipe.capability);
-    if (media === "text" || media === "audio" || media === "transcript") {
-      const what = media === "text" ? "Text" : media === "audio" ? "Speech" : "Transcription";
-      return this.retrieveFailed(job, jobError("invalid", `${what} models are not retrieved from Router.`));
+    if (media === "text" || media === "transcript") {
+      return this.retrieveFailed(job, jobError("invalid", `${media === "text" ? "Text" : "Transcription"} models are not retrieved from Router.`));
     }
     try {
       const found = this.pending.get(job.id) ?? (recipe.delivery === "queued" ? await this.replayQueued(job, recipe) : await this.replay(job));
       const bytes = found.kind === "inline" ? found.bytes : await downloadMedia(found.url, this.mediaPorts);
-      const { absolute, relative } = outputLocation(destination, `${job.id}-0.${extensionFor(bytes, media)}`);
+      // Speech is committed as the workflow executor commits it: decoded, long enough to be a word,
+      // and not silent (`commitOutput`); it has no shape to check.
+      const extension = media === "audio" ? routerAudioExtension(bytes, found.kind === "inline" ? found.mime : "") : extensionFor(bytes, media);
+      const { absolute, relative } = outputLocation(destination, `${job.id}-0.${extension}`);
       const temporary = await tempBeside(absolute);
       const aspect = job.request.input.aspectRatio ?? recipe.defaults.aspectRatio;
-      const expectation: OutputExpectation = { media, ratio: aspect ? ratioValue(aspect) : undefined, ...(await this.clipExpectation(job)) };
+      const expectation: OutputExpectation =
+        media === "audio" ? { media } : { media, ratio: aspect ? ratioValue(aspect) : undefined, ...(await this.clipExpectation(job)) };
       try {
         await writeFile(temporary, bytes);
       } catch (cause) {

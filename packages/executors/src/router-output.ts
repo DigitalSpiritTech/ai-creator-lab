@@ -26,6 +26,7 @@ export function routerFamily(recipe: Pick<RouterRecipe, "model" | "fieldMap">): 
     openai: "openai",
     pruna: "pruna",
     elevenlabs: "binary",
+    fishaudio: "binary",
   };
   return byProvider[provider];
 }
