@@ -7,7 +7,7 @@
 import { z } from "zod";
 import { AssetSchema } from "@creator-lab/core/domain/asset";
 import { IdSchema, RevisionSchema } from "@creator-lab/core/domain/common";
-import { type ContentPiece, ContentPieceSchema, ContentPieceTypeSchema, EpisodeRefSchema, ShortPathSchema } from "@creator-lab/core/domain/content";
+import { type ContentPiece, ContentPieceSchema, ContentPieceTypeSchema, EpisodeRefSchema, MAX_EPISODE_SECONDS, ShortPathSchema } from "@creator-lab/core/domain/content";
 import { namesCast, resolveBeatCast } from "@creator-lab/core/domain/cast";
 import { ContentFormatSchema } from "@creator-lab/core/domain/format";
 import type { Store } from "@/server/store";
@@ -51,7 +51,7 @@ import { RecordingViewSchema, recordingView } from "@/server/tools/read";
 import { castMembers, libraryLookup, linkedCharacters } from "@/server/tools/cast";
 import { projectPieceType } from "@/server/tools/script";
 import { OutlineEpisodeViewSchema, ScriptEpisodeViewSchema, outlineViews } from "@/server/tools/outline";
-import { BeatVoiceViewSchema, type WouldRead, beatVoiceViews } from "@/server/tools/beat-read";
+import { BeatVoiceViewSchema, type WouldRead, beatVoiceViews, episodeLength } from "@/server/tools/beat-read";
 import { wouldReadIn } from "@/server/tools/voice";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
@@ -177,7 +177,21 @@ export const EpisodeViewSchema = z.object({
   scriptId: IdSchema,
   scriptVersion: z.number().int().positive(),
   beatCount: z.number().int().nonnegative(),
+  /** The planned length: the script's beats added up, in seconds (the same as `plannedSeconds`). */
   totalSeconds: z.number().nonnegative(),
+  /** The planned length in seconds (A51). */
+  plannedSeconds: z.number().nonnegative(),
+  /**
+   * The length as made (A51): per beat, the approved clip's length as the export cuts it, else the
+   * approved read's when it still matches the beat (its clip runs as long), else the planned seconds.
+   */
+  madeSeconds: z.number().nonnegative(),
+  /** How many beats each source decided in `madeSeconds`. */
+  madeFrom: z.object({ clip: z.number().int().nonnegative(), read: z.number().int().nonnegative(), planned: z.number().int().nonnegative() }),
+  /** The episode limit, 180 s. */
+  limitSeconds: z.number().positive(),
+  /** `madeSeconds` past the limit. The export is not refused for it: it runs as long as its clips. */
+  overLimit: z.boolean(),
   stillsApproved: z.number().int().nonnegative(),
   clipsApproved: z.number().int().nonnegative(),
   /** The newest completed export's asset, or null. */
@@ -233,8 +247,10 @@ export function episodeViews(store: Store, contents: ContentPiece[]): z.infer<ty
     .filter((content) => content.type === "episode" && content.episode)
     .sort((a, b) => a.episode!.number - b.episode!.number)
     .map((content) => {
-      const beats = store.scripts.get(content.scriptId, content.scriptVersion)?.beats ?? [];
+      const script = store.scripts.get(content.scriptId, content.scriptVersion);
+      const beats = script?.beats ?? [];
       const exported = store.content.listExports(content.id).find((record) => record.status === "completed");
+      const length = episodeLength(store, content, script);
       return {
         number: content.episode!.number,
         title: content.title,
@@ -243,6 +259,11 @@ export function episodeViews(store: Store, contents: ContentPiece[]): z.infer<ty
         scriptVersion: content.scriptVersion,
         beatCount: beats.length,
         totalSeconds: Math.round(beats.reduce((sum, beat) => sum + beat.durationSeconds, 0) * 100) / 100,
+        plannedSeconds: length.plannedSeconds,
+        madeSeconds: length.madeSeconds,
+        madeFrom: length.beats,
+        limitSeconds: length.limitSeconds ?? MAX_EPISODE_SECONDS,
+        overLimit: length.overLimit,
         stillsApproved: content.shots.filter((shot) => shot.still.state === "approved").length,
         clipsApproved: content.shots.filter((shot) => shot.clip.state === "approved").length,
         exportAssetId: exported?.status === "completed" ? exported.assetId : null,

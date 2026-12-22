@@ -9,8 +9,8 @@
  * @packageDocumentation
  */
 import type { ContentPiece } from "@creator-lab/core/domain/content";
-import type { EpisodeBeatVoice } from "@creator-lab/content-microdrama/assistant";
 import type { CharacterItem } from "@creator-lab/core/domain/library";
+import type { AssistantBeatVoice } from "@creator-lab/core/registry";
 import { FACE_LOCK } from "@creator-lab/recipes/prompts";
 import type { Store } from "@/server/store";
 import type { ToolContext } from "@/server/tools";
@@ -52,7 +52,7 @@ function runningFor(store: Store, projectId: string, characterId: string): Set<s
 }
 
 /** One cast member's line: what is locked, approved, and set, and the next step with its tool call. */
-function memberLine(store: Store, projectId: string, member: ReturnType<typeof castView>[number], candidates: { face: string[]; body: string[]; sheet: string[] }): string {
+function memberLine(store: Store, projectId: string, member: ReturnType<typeof castView>[number], candidates: { face: string[]; body: string[]; sheet: string[] }, wouldRead?: WouldRead): string {
   const item = store.library.get(member.characterId) as CharacterItem | undefined;
   const name = member.name;
   const id = member.characterId;
@@ -91,6 +91,9 @@ function memberLine(store: Store, projectId: string, member: ReturnType<typeof c
           : `the reference sheet: generate_reference_sheet with projectId ${projectId} and characterId ${id}.`;
   } else if (!member.voice.hosted) {
     next = `ask which hosted voice ${name} speaks in, with a default: set_character_voice with characterId ${id} (a stock voice from its description, or a Fish Audio id the user gives).`;
+  } else if (wouldRead?.source === "unavailable") {
+    // The same judgement as the beats' voices (A51): a hosted voice nothing here can read, no sample.
+    next = wouldRead.note ?? `${name}'s hosted voice cannot be read here and there is no voice sample to clone.`;
   } else next = "ready.";
   return `  ${name} (characterId ${id}): ${facts.join("; ")}. Next: ${next}`;
 }
@@ -99,13 +102,13 @@ function memberLine(store: Store, projectId: string, member: ReturnType<typeof c
  * The facts lines for a series (or any content type made of core content pieces). Empty when the
  * project has none of them to say.
  */
-export function coreContentLines(store: Store, projectId: string, pieceType: string): string[] {
+export function coreContentLines(store: Store, projectId: string, pieceType: string, castVoices?: Record<string, WouldRead>): string[] {
   const lines: string[] = [];
   const cast = castView(store, projectId);
   const candidates = characterCandidates(store, projectId);
   if (cast.length) {
     lines.push("Cast (each linked character, what it has, and its next step):");
-    for (const member of cast) lines.push(memberLine(store, projectId, member, candidates.get(member.characterId) ?? { face: [], body: [], sheet: [] }));
+    for (const member of cast) lines.push(memberLine(store, projectId, member, candidates.get(member.characterId) ?? { face: [], body: [], sheet: [] }, castVoices?.[member.characterId]));
   } else lines.push("Cast: no character is linked to this project yet.");
   const linked = new Set(cast.map((member) => member.characterId));
   const library = store.library.list({ kind: "character", includeArchived: false }).filter((item) => !linked.has(item.id));
@@ -140,11 +143,11 @@ export function coreContentLines(store: Store, projectId: string, pieceType: str
  * still matches the beat, and the clip), with the approved read's length added, for the Microdrama
  * stage to pick a talking beat's next step and say why. Empty for a content type of other pieces.
  */
-export async function episodeBeatVoices(context: ToolContext, projectId: string, pieceType: string): Promise<Record<string, EpisodeBeatVoice[]>> {
+export async function episodeBeatVoices(context: ToolContext, projectId: string, pieceType: string): Promise<Record<string, AssistantBeatVoice[]>> {
   const { store } = context;
   if (pieceType !== "episode") return {};
   const voices = new Map<string, WouldRead>();
-  const out: Record<string, EpisodeBeatVoice[]> = {};
+  const out: Record<string, AssistantBeatVoice[]> = {};
   for (const content of store.content.listByProject(projectId).filter((piece) => piece.type === pieceType)) {
     const script = store.scripts.get(content.scriptId, content.scriptVersion);
     const views = await beatVoiceViews(store, content, script, async (character) => {

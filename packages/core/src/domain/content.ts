@@ -649,6 +649,59 @@ export function updateCut(content: ContentPiece, patch: CutPatch, now: number): 
   });
 }
 
+/** A content piece's length as planned and as its approved clips and reads make it (A51). */
+export interface MadeLength {
+  /** The script's beats added up, in seconds. */
+  plannedSeconds: number;
+  /** Per beat: the approved clip's length as the export cuts it, else the approved read's, else the planned length. */
+  madeSeconds: number;
+  /** The piece type's limit in seconds (`MAX_SECONDS`), or null without one. */
+  limitSeconds: number | null;
+  /** `madeSeconds` past the limit; the export is not refused for it, it runs as long as its clips. */
+  overLimit: boolean;
+  /** How many beats each source decided. */
+  beats: { clip: number; read: number; planned: number };
+}
+
+/**
+ * A piece's length as planned and as made (A51), pure. A beat with an approved, active clip counts
+ * that clip's length as `beginExport` cuts it (whole frames at 24 fps); else a beat with an approved
+ * read that still matches it (`readSeconds`, the app's judgement) counts the read's, since the clip
+ * made from it runs as long; else the beat's planned seconds. Rounded to hundredths.
+ */
+export function madeLength(
+  content: Pick<ContentPiece, "type" | "shots">,
+  script: Pick<Script, "beats">,
+  findAsset: (assetId: string) => Asset | undefined,
+  readSeconds: (beatIndex: number) => number | undefined = () => undefined,
+): MadeLength {
+  const beats = { clip: 0, read: 0, planned: 0 };
+  let planned = 0;
+  let made = 0;
+  for (const beat of script.beats) {
+    planned += beat.durationSeconds;
+    const shot = content.shots.find((entry) => entry.beatIndex === beat.index);
+    const clip = shot?.clip.state === "approved" ? findAsset(shot.clip.assetId) : undefined;
+    if (clip && clip.state.state === "active") {
+      made += wholeFrames(clip.video?.durationSeconds ?? beat.durationSeconds) / EXPORT_FPS;
+      beats.clip += 1;
+      continue;
+    }
+    const read = readSeconds(beat.index);
+    if (read !== undefined) {
+      made += read;
+      beats.read += 1;
+      continue;
+    }
+    made += beat.durationSeconds;
+    beats.planned += 1;
+  }
+  const round = (value: number) => Math.round(value * 100) / 100;
+  const limitSeconds = MAX_SECONDS[content.type];
+  const madeSeconds = round(made);
+  return { plannedSeconds: round(planned), madeSeconds, limitSeconds, overLimit: limitSeconds !== null && madeSeconds > limitSeconds, beats };
+}
+
 /**
  * Freezes the approved clips, in cut order, into a rendering export record.
  * Every shot needs an approved, active clip; the first one without names its beat.

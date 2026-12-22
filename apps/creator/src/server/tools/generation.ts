@@ -296,7 +296,7 @@ export const composeStill = defineTool({
       labels.push(label);
       return references.length;
     };
-    const parts: Extract<ShotSpecInput, { kind: "still" }> = { kind: "still", beat, format: content.format };
+    const parts: Extract<ShotSpecInput, { kind: "still" }> = { kind: "still", beat, format: content.format, ...(content.type === "episode" ? { episode: true as const } : {}) };
     // A Short's beat from a horizontal Video is recomposed from the Video's approved still: it goes
     // first, so the renderer keeps the same person, product, set, and moment in a vertical frame.
     const recomposeFrom = recomposeSource(store, content, beat.index);
@@ -561,6 +561,7 @@ export const generateClip = defineTool({
         ...(shown ? { character: clipCharacter(shown) } : {}),
         ...(clipCast.length ? { cast: clipCast } : {}),
         ...(cast.product ? { product: { name: cast.product.name, ...(cast.product.appearance ? { appearance: cast.product.appearance } : {}) } } : {}),
+        ...(content.type === "episode" ? { episode: true as const } : {}),
       },
       references: lastAssetId
         ? [

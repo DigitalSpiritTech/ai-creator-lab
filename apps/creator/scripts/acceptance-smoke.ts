@@ -871,6 +871,7 @@ async function runMicrodrama(client: Client, flow: Awaited<ReturnType<typeof run
     // The clip is made from the read: speech to video from the still and the read, the read as its sound.
     const clipCard = await client.tool<GenerationProposal>("generate_clip", { contentId: episode.id, beatIndex, recipeId: "mock-speech-to-video" }, projectId);
     check(clipCard.capability === "speech_to_video" && clipCard.references.map((reference) => reference.role).join() === "image1,voice" && clipCard.references[1].assetId === readId, `beat ${beatIndex}'s clip follows its read`);
+    check((clipCard.spec as { episode?: boolean } | undefined)?.episode === true && (still.spec as { episode?: boolean } | undefined)?.episode === true, `beat ${beatIndex}'s still and clip specs say they are an episode's (A51)`);
     if (beatIndex === 2) check((clipCard.spec as ClipSpec | undefined)?.character?.name === "Jonah Pike", "beat 2's clip speaks as Jonah Pike");
     const clipId = await client.submitTake(projectId, episode.id, clipCard, "beat", beatIndex);
     await client.tool("approve", { kind: "clip", contentId: episode.id, beatIndex, assetId: clipId }, projectId);
@@ -887,17 +888,20 @@ async function runMicrodrama(client: Client, flow: Awaited<ReturnType<typeof run
   check(hash(bytes) === asset.sha256, "the episode MP4 downloads intact");
   const sound = await soundStreams(bytes);
   check(sound.join() === "aac", `the episode has one AAC sound stream (${sound.join() || "none"})`);
-  type SeriesState = { cast: { name: string; sheet: { state: string } }[]; episodes: { number: number; exportAssetId: string | null }[]; beatCasts: { beats: { speaker: { name: string } | null; inFrame: unknown[] }[] }[] };
+  type SeriesState = { cast: { name: string; sheet: { state: string } }[]; episodes: { number: number; exportAssetId: string | null; plannedSeconds: number; madeSeconds: number; madeFrom: { clip: number } }[]; beatCasts: { beats: { speaker: { name: string } | null; inFrame: unknown[] }[] }[] };
   const state = await client.tool<SeriesState>("get_project_state", { projectId }, projectId);
   check(state.cast.map((member) => `${member.name}:${member.sheet.state}`).join() === "Avery Lane:approved,Jonah Pike:approved", "the cast shows both characters with approved sheets");
   check(state.beatCasts[0].beats.map((beat) => beat.speaker?.name).join() === "Avery Lane,Jonah Pike,Avery Lane,Avery Lane", "each beat's speaker is shown by name");
   check(state.episodes.length === 1 && state.episodes[0].exportAssetId === asset.id, "the episode list shows episode 1 with its export");
-  type BeatVoices = { summaries: { contentId: string; beatVoices?: { beatIndex: number; read: { state: string }; clip: { fromRead: boolean; readAssetId: string | null; readVoice: { label: string } | null } }[] }[] };
+  const [made] = state.episodes;
+  check(made.madeFrom.clip === 4 && Math.abs(made.madeSeconds - asset.video!.durationSeconds) < 0.15, `the episode's made length follows its clips: ${made.madeSeconds} s made, ${made.plannedSeconds} s planned (A51)`);
+  type BeatVoices = { summaries: { contentId: string; beatVoices?: { beatIndex: number; read: { state: string }; clip: { fromRead: boolean; readAssetId: string | null; readVoice: { label: string } | null; candidates: { readAssetId: string | null; readMatches: boolean | null }[] } }[] }[] };
   const views = (await client.tool<BeatVoices>("get_project_state", { projectId }, projectId)).summaries.find((summary) => summary.contentId === episode.id)?.beatVoices ?? [];
   check(
     views.map((view) => `${view.beatIndex}:${view.read.state}:${view.clip.fromRead}:${view.clip.readVoice?.label}`).join() === "1:approved:true:Sarah,2:approved:true:Adrian,3:approved:true:Sarah" && views.every((view, index) => view.clip.readAssetId === reads[index]),
     "the project view shows every talking beat's clip made from its read, in its speaker's voice",
   );
+  check(views.every((view, index) => view.clip.candidates.some((candidate) => candidate.readAssetId === reads[index] && candidate.readMatches === true)), "each clip candidate names the read it was made from, still matching (A51)");
   // The Library's Avery goes back to no voice for the steps after this one; Jonah keeps Adrian.
   await client.tool("set_character_voice", { characterId: avery, voice: null }, projectId);
   step(client, `microdrama: "The Spare Key" with Avery Lane (Sarah) and Jonah Pike (Adrian), series saved, episode 1 (alternating speakers, a two-shot) planned, every talking beat read in its speaker's voice and its clip made from the read, exported at 1080 x 1920 with one AAC sound stream (${bytes.length} bytes)`);

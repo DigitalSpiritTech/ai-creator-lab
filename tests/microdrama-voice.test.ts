@@ -164,8 +164,9 @@ describe("the read of an episode's talking beat (A48)", () => {
     assert.equal(proposal.prompt, "This key is not mine.");
     const view = await callTool(keyed, "get_project_state", { projectId: s.project.id });
     const beats = view.ok ? (view.output as { summaries: PieceSummary[] }).summaries[0].beatVoices! : [];
-    assert.deepEqual(beats[0].voice, { source: "hosted", hosted: SARAH, sampleAssetId: null, note: null });
-    assert.deepEqual(beats[1].voice, { source: "hosted", hosted: ADRIAN, sampleAssetId: null, note: null });
+    const fish = { recipeId: "router-fish-s3-pro", recipeTitle: "Fish Audio S3 Pro voice on Comfy Router" };
+    assert.deepEqual(beats[0].voice, { source: "hosted", hosted: SARAH, sampleAssetId: null, ...fish, note: null });
+    assert.deepEqual(beats[1].voice, { source: "hosted", hosted: ADRIAN, sampleAssetId: null, ...fish, note: null });
   });
 
   test("in a series of more than one episode a voice-over names its episode; with one it may be left out", async () => {
@@ -302,7 +303,12 @@ describe("no silent drift, and the model's own voice on purpose (A48)", () => {
     await s.ok("approve", { kind: "clip", contentId: s.content.id, beatIndex: 1, assetId: clipId });
     assert.equal(s.piece().shots[0].voice.state, "approved");
     const view = (await s.beatVoices())[0];
-    assert.deepEqual(view.clip, { state: "approved", assetId: clipId, fromRead: false, readAssetId: null, readVoice: null, readSpeaker: null });
+    const { candidates, ...clip } = view.clip;
+    assert.deepEqual(clip, { state: "approved", assetId: clipId, fromRead: false, readAssetId: null, readVoice: null, readSpeaker: null });
+    assert.deepEqual(
+      candidates.map(({ assetId, fromRead, readAssetId, readMatches }) => ({ assetId, fromRead, readAssetId, readMatches })),
+      [{ assetId: clipId, fromRead: false, readAssetId: null, readMatches: null }],
+    );
     assert.equal(view.read.state, "approved");
     // With a voice and no read, naming the model says what is given up.
     const jonah = await s.ok("generate_clip", { contentId: s.content.id, beatIndex: 2, recipeId: "mock-image-to-video" });
@@ -389,7 +395,7 @@ describe("the project view and the export (A48)", () => {
     let views: BeatVoiceView[] = await s.beatVoices();
     assert.deepEqual(views.map((view) => view.beatIndex), [1, 2, 3], "talking beats only");
     assert.deepEqual(views[0].speaker, { characterId: s.avery, name: "Avery Lane" });
-    assert.deepEqual(views[0].read, { state: "none", assetId: null, candidateIds: [], problem: null, voice: null, speaker: null });
+    assert.deepEqual(views[0].read, { state: "none", assetId: null, candidateIds: [], problem: null, voice: null, speaker: null, candidates: [] });
     const reads: string[] = [];
     for (const beatIndex of [1, 2, 3]) {
       const readId = await s.read(beatIndex);
@@ -402,7 +408,9 @@ describe("the project view and the export (A48)", () => {
     const [broll] = await s.submit(await s.ok("generate_clip", { contentId: s.content.id, beatIndex: 4, recipeId: "mock-image-to-video" }));
     await s.ok("approve", { kind: "clip", contentId: s.content.id, beatIndex: 4, assetId: broll });
     views = await s.beatVoices();
-    assert.deepEqual(views[1].read, { state: "approved", assetId: reads[1], candidateIds: [reads[1]], problem: null, voice: ADRIAN, speaker: { characterId: s.jonah, name: "Jonah Pike" } });
+    const { candidates: readCandidates, ...approvedRead } = views[1].read;
+    assert.deepEqual(approvedRead, { state: "approved", assetId: reads[1], candidateIds: [reads[1]], problem: null, voice: ADRIAN, speaker: { characterId: s.jonah, name: "Jonah Pike" } });
+    assert.deepEqual(readCandidates.map(({ assetId, matches }) => ({ assetId, matches })), [{ assetId: reads[1], matches: true }]);
     assert.deepEqual(
       views.map((view) => ({ fromRead: view.clip.fromRead, readAssetId: view.clip.readAssetId, readVoice: view.clip.readVoice?.label, readSpeaker: view.clip.readSpeaker?.name })),
       [

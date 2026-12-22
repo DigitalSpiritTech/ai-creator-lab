@@ -11,8 +11,8 @@ import type { ContentPiece, Shot, Slot } from "@creator-lab/core/domain/content"
 import type { PluginPiece } from "@creator-lab/core/domain/piece";
 import type { Project } from "@creator-lab/core/domain/project";
 import type { Beat, Script } from "@creator-lab/core/domain/script";
-import type { AssistantView } from "@creator-lab/core/registry";
-import { type EpisodeBeatVoice, MICRODRAMA_SYSTEM_PROMPT, READ_THEN_CLIP, type MicrodramaView, microdramaAssistant, microdramaStage } from "@creator-lab/content-microdrama/assistant";
+import type { AssistantBeatVoice, AssistantView } from "@creator-lab/core/registry";
+import { MICRODRAMA_SYSTEM_PROMPT, READ_THEN_CLIP, type MicrodramaView, microdramaAssistant, microdramaStage } from "@creator-lab/content-microdrama/assistant";
 import { MICRODRAMA_ASSISTANTS } from "@creator-lab/content-microdrama/server";
 import { SOCIAL_POST_SYSTEM_PROMPT } from "@creator-lab/content-social-post/server";
 import { CREATIVE_DIRECTOR_PROMPT, VIDEO_DIRECTOR_PROMPT, agentTools, systemPrompt } from "@/server/agent";
@@ -183,18 +183,18 @@ describe("the drama director's stage", () => {
 
   const CONTENT = "1e6b7f9d-6a7c-4b8d-9e9f-0a1b2c3d4e56";
   /** Beat 1's voice as A48's project view gives it, with the fields the stage reads. */
-  const beatOne = (fields: { voice?: Partial<EpisodeBeatVoice["voice"]>; read?: Partial<EpisodeBeatVoice["read"]>; readSeconds?: number | null }): MicrodramaView["beatVoices"] => ({
-    [CONTENT]: [
-      {
-        beatIndex: 1,
-        speaker: { characterId: AVERY, name: "Avery Lane" },
-        voice: { source: "hosted", hosted: { label: "Sarah" }, note: null, ...fields.voice },
-        read: { state: "none", assetId: null, candidateIds: [], problem: null, ...fields.read },
-        readSeconds: fields.readSeconds ?? null,
-        clip: { state: "empty", fromRead: false },
-      },
-    ],
-  });
+  const beatOne = (fields: { voice?: Partial<AssistantBeatVoice["voice"]>; read?: Partial<AssistantBeatVoice["read"]>; readSeconds?: number | null }): MicrodramaView["beatVoices"] => {
+    const entry: AssistantBeatVoice = {
+      beatIndex: 1,
+      plannedSeconds: 3,
+      speaker: { characterId: AVERY, name: "Avery Lane" },
+      voice: { source: "hosted", hosted: { provider: "fish", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" }, sampleAssetId: null, recipeId: "router-fish-s3-pro", recipeTitle: "Fish Audio S3 Pro", note: null, ...fields.voice },
+      read: { state: "none", assetId: null, candidateIds: [], problem: null, voice: null, speaker: null, candidates: [], ...fields.read },
+      readSeconds: fields.readSeconds ?? null,
+      clip: { state: "empty", assetId: null, fromRead: false, readAssetId: null, readVoice: null, readSpeaker: null, candidates: [] },
+    };
+    return { [CONTENT]: [entry] };
+  };
 
   test("a talking beat's next step follows its voice: the voice named, a stale read remade, a speaker with no voice offered one, the clip as long as the read", () => {
     const documents = [series(SERIES)];

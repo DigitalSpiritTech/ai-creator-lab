@@ -300,7 +300,7 @@ describe("the episode list", () => {
       { number: 3, title: "The door", hook: "h3", cliffhanger: "c3", synopsis: "" },
     ],
   };
-  const planned = [{ number: 1, title: "The key", contentId: "c-1", scriptId: "s-1", scriptVersion: 2, beatCount: 4, totalSeconds: 12, stillsApproved: 4, clipsApproved: 4, exportAssetId: "e-1" }];
+  const planned = [{ number: 1, title: "The key", contentId: "c-1", scriptId: "s-1", scriptVersion: 2, beatCount: 4, totalSeconds: 12, plannedSeconds: 12, madeSeconds: 12, madeFrom: { clip: 4, read: 0, planned: 0 }, limitSeconds: 180, overLimit: false, stillsApproved: 4, clipsApproved: 4, exportAssetId: "e-1" }];
   // The server's outline view: episode 2 tied to its script "s-2" (titled unlike the outline), episode 3 to none.
   const outlineView = [
     { number: 1, title: "The key", scriptId: "s-1", scriptVersion: 2, contentId: "c-1" },
