@@ -20,7 +20,7 @@ export function EpisodeExportTab({ host }: Partial<PanelProps>) {
   const { view, selectedContentId, selectContent, focusDocument } = useProject();
   const content = selectedContent(view.contents, selectedContentId);
   const episode = content?.episode ? (view.episodes ?? []).find((entry) => entry.contentId === content.id) : undefined;
-  const rows = episodeRows(seriesOf(view)?.series ?? null, view.episodes ?? [], view.scripts);
+  const rows = episodeRows(seriesOf(view)?.series ?? null, view.outline ?? [], view.episodes ?? []);
   const next = episode ? nextEpisodeAfter(episode.number, rows) : null;
   return (
     <div className="space-y-6">

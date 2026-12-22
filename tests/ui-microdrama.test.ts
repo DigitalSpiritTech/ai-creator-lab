@@ -43,9 +43,9 @@ import {
   planChoices,
   refusedBeat,
   seriesDraft,
-  seriesErrorField,
+  placeEpisodeErrors,
+  placeSeriesErrors,
   seriesFromDraft,
-  seriesProblem,
   toggleInFrame,
 } from "@/lib/client/microdrama";
 import { toolPlaces } from "@/lib/client/tool-toasts";
@@ -73,6 +73,12 @@ function harness() {
     if (!result.ok) assert.fail(`${name} failed: ${result.failure.message}`);
     return result.output as T;
   };
+  /** A refusal as the server gives it: the sentence and, from the Microdrama tools, the fields it names. */
+  const failure = async (name: string, input: unknown) => {
+    const result = await callTool(tools, name, input);
+    assert.equal(result.ok, false, `${name} should be refused`);
+    return result.ok ? { message: "", fields: [] } : { message: result.failure.message, fields: result.failure.fields ?? [] };
+  };
   const refused = async (name: string, input: unknown): Promise<string> => {
     const result = await callTool(tools, name, input);
     assert.equal(result.ok, false, `${name} should be refused`);
@@ -80,7 +86,7 @@ function harness() {
   };
   /** The project page's view: `get_project_state` plus what the route adds. */
   const view = async (projectId: string): Promise<ProjectView> => ({ ...(await ok<ProjectView>("get_project_state", { projectId })), targets: {}, recipes: {}, exports: [], autoApprove: false });
-  return { ...context, now, tools, ok, refused, view };
+  return { ...context, now, tools, ok, refused, failure, view };
 }
 
 /** Episode 1 of "The Spare Key": alternating speakers, beat 3 with both in frame, a b-roll line Jonah reads. */
@@ -208,24 +214,43 @@ describe("the series form", () => {
     assert.deepEqual(withJonah.cast, [...saved.cast, { characterId: JONAH.id, role: "The neighbor across the hall" }]);
   });
 
-  test("what blocks a save is said before it", () => {
-    assert.equal(seriesProblem(seriesDraft(null, CAST)), MICRODRAMA_COPY.needsLogline);
-    const draft = seriesDraft(saved, CAST);
-    assert.equal(seriesProblem(draft), null);
-    assert.equal(seriesProblem({ ...draft, episodes: [{ ...draft.episodes[0], hook: " " }] }), "Episode 1 needs a title, a hook, and a cliffhanger.");
-  });
-
-  test("a server refusal lands on the field it names", async () => {
+  test("a server refusal lands on the field its path names, each field its own sentence; one that names no field stays by the button", async () => {
     const h = await spareKey("linked");
-    const draft = seriesDraft(saved, CAST);
-    const empty = await h.refused(MICRODRAMA_TOOLS.saveSeries, { projectId: h.project.id, series: { logline: " ", premise: PREMISE } });
-    assert.equal(seriesErrorField(empty, draft), "logline");
-    const title = await h.refused(MICRODRAMA_TOOLS.saveSeries, { projectId: h.project.id, series: { logline: LOGLINE, premise: PREMISE, episodes: [{ number: 1, title: "", hook: "h", cliffhanger: "c" }] } });
-    assert.equal(seriesErrorField(title, draft), "episode:1:title");
-    const stranger = await h.refused(MICRODRAMA_TOOLS.saveSeries, { projectId: h.project.id, series: { logline: LOGLINE, premise: PREMISE, cast: [{ characterId: randomUUID(), role: "Unknown" }] } });
-    assert.equal(seriesErrorField(stranger, draft), "cast");
-    const conflict = await h.refused(MICRODRAMA_TOOLS.addEpisode, { projectId: h.project.id, title: "The key", hook: "h", cliffhanger: "c" });
-    assert.equal(seriesErrorField(conflict, draft), null, "a refusal about no document yet stays by the button");
+    const cast = castChoices(await h.view(h.project.id));
+    // The form sends what it holds: an empty logline and an empty title are the server's to refuse.
+    const base = seriesDraft(saved, cast);
+    const draft = { ...base, logline: " ", episodes: [{ ...base.episodes[0], title: "" }], roles: { [cast[0].id]: "Finds a key that is not hers", [cast[1].id]: "" } };
+    const refused = await h.failure(MICRODRAMA_TOOLS.saveSeries, { projectId: h.project.id, series: seriesFromDraft(draft, cast) });
+    assert.deepEqual(refused.fields.map((field) => field.path), [["series", "logline"], ["series", "episodes", 0, "title"]]);
+    assert.deepEqual(placeSeriesErrors(refused.fields, refused.message, draft, cast), {
+      fields: { logline: "The series needs a logline (the series in one sentence).", "episode:1:title": "Episode 1 needs a title." },
+      general: [],
+    });
+    // A refusal with no field list (a character not linked) stays by the button, as sent.
+    const orphan = randomUUID();
+    const stranger = { ...base, orphanIds: [orphan], roles: { ...base.roles, [orphan]: "Unknown" } };
+    const unlinked = await h.failure(MICRODRAMA_TOOLS.saveSeries, { projectId: h.project.id, series: seriesFromDraft(stranger, cast) });
+    assert.deepEqual(unlinked.fields, []);
+    assert.deepEqual(placeSeriesErrors(unlinked.fields, unlinked.message, stranger, cast), { fields: {}, general: [unlinked.message] });
+    // Only the path places a sentence: words that look like a path are not read.
+    assert.deepEqual(placeSeriesErrors([{ path: ["series", "premise"], message: "→ at series.logline" }, { path: ["series"], message: "The series has a field a series does not keep: extra." }], "", base, cast), {
+      fields: { premise: "→ at series.logline" },
+      general: ["The series has a field a series does not keep: extra."],
+    });
+    // A role is placed on its character's field by its position in what was sent; two on one field are joined.
+    assert.deepEqual(placeSeriesErrors([{ path: ["series", "cast", 0, "role"], message: "One." }, { path: ["series", "cast", 0], message: "Two." }, { path: ["series", "cast"], message: "Three." }], "", draft, cast).fields, {
+      [`role:${cast[0].id}`]: "One. Two.",
+      cast: "Three.",
+    });
+    // Add an episode: before the series, a sentence with no field, by the button; then its own fields.
+    const early = await h.failure(MICRODRAMA_TOOLS.addEpisode, { projectId: h.project.id, title: "The room", hook: "h", cliffhanger: "c" });
+    assert.deepEqual(placeEpisodeErrors(early.fields, early.message), { fields: {}, general: [early.message] });
+    const series = await h.ok<{ series: { revision: number } }>(MICRODRAMA_TOOLS.saveSeries, { projectId: h.project.id, series: { logline: LOGLINE, premise: PREMISE } });
+    const missing = await h.failure(MICRODRAMA_TOOLS.addEpisode, { projectId: h.project.id, title: "", hook: "h", cliffhanger: "", revision: series.series.revision });
+    assert.deepEqual(placeEpisodeErrors(missing.fields, missing.message), {
+      fields: { title: "The episode needs a title.", cliffhanger: "The episode needs a cliffhanger (how it ends on an open question)." },
+      general: [],
+    });
   });
 
   test("before the first save: the empty form, its labels, and Add an episode waiting for the series", async () => {
@@ -234,7 +259,6 @@ describe("the series form", () => {
     assert.match(text(html), new RegExp(escape(MICRODRAMA_COPY.noSeries)));
     for (const label of ["Logline (one sentence)", "Premise", "Avery Lane's role", "Jonah Pike's role", "Title", "Hook (the first three seconds)", "Cliffhanger (how it ends)"]) labelled(html, label);
     assert.ok(disabledButton(html, "Save series"));
-    assert.match(text(html), /Write the logline and the premise to save\./);
     // The disabled Add button says why, in text tied to it.
     const addButton = buttons(html).find((entry) => entry.label === "Add episode 1")?.attributes ?? "";
     assert.match(addButton, /disabled=""/);
@@ -277,25 +301,38 @@ describe("the episode list", () => {
     ],
   };
   const planned = [{ number: 1, title: "The key", contentId: "c-1", scriptId: "s-1", scriptVersion: 2, beatCount: 4, totalSeconds: 12, stillsApproved: 4, clipsApproved: 4, exportAssetId: "e-1" }];
-  const scripts = [{ id: "s-1", title: "The key" }, { id: "s-2", title: " the NOTE " }];
+  // The server's outline view: episode 2 tied to its script "s-2" (titled unlike the outline), episode 3 to none.
+  const outlineView = [
+    { number: 1, title: "The key", scriptId: "s-1", scriptVersion: 2, contentId: "c-1" },
+    { number: 2, title: "The note", scriptId: "s-2", scriptVersion: 1, contentId: null },
+    { number: 3, title: "The door", scriptId: null, scriptVersion: null, contentId: null },
+  ];
+  const scriptEpisodes = [
+    { scriptId: "s-1", title: "The key", version: 2, episodeNumber: 1, contentId: "c-1" },
+    { scriptId: "s-2", title: "Ep. 2 draft", version: 1, episodeNumber: 2, contentId: null },
+    { scriptId: "s-3", title: "The door", version: 1, episodeNumber: null, contentId: null },
+  ];
 
-  test("planned, script written (matched by title), and outlined with no script yet, in number order", () => {
-    const rows = episodeRows(outline, planned, scripts);
+  test("planned, tied to a script, and outlined with no script yet, in number order, by the server's link alone", () => {
+    const rows = episodeRows(outline, outlineView, planned);
     assert.deepEqual(rows.map((row) => `${row.number}:${row.state}`), ["1:planned", "2:script", "3:outlined"]);
     assert.equal(rows[1].state === "script" && rows[1].scriptId, "s-2");
+    assert.equal(rows[2].state, "outlined", "the script titled The door is not episode 3's until it is tied");
     assert.equal(nextNumber(outline, planned), 4);
     assert.equal(nextEpisodeAfter(1, rows)?.number, 2);
     assert.equal(nextEpisodeAfter(3, rows), null);
+    // An episode planned under a number the outline does not have is listed too.
+    const extra = episodeRows(outline, outlineView, [...planned, { ...planned[0], number: 7, contentId: "c-7", scriptId: "s-7", title: "Bonus" }]);
+    assert.deepEqual(extra.map((row) => `${row.number}:${row.state}`), ["1:planned", "2:script", "3:outlined", "7:planned"]);
   });
 
-  test("a script is planned as its outline episode by title, else the lowest unplanned one", () => {
-    assert.deepEqual(planChoices(outline, planned, "The note"), { choices: [{ number: 2, title: "The note" }, { number: 3, title: "The door" }], preferred: 2 });
-    assert.equal(planChoices(outline, planned, "Something else").preferred, 2);
-    assert.equal(planChoices(null, [], "x").preferred, null);
+  test("a tied script plans as its episode; a loose one chooses an untied outlined episode or the next number", () => {
+    assert.deepEqual(planChoices("s-2", outlineView, scriptEpisodes, 4), { linked: 2, choices: [], preferred: 2 });
+    assert.deepEqual(planChoices("s-3", outlineView, scriptEpisodes, 4), { linked: null, choices: [{ number: 3, title: "The door" }, { number: 4, title: null }], preferred: 3 });
   });
 
   test("after an export, the next episode is offered in its state", () => {
-    const rows = episodeRows(outline, planned, scripts);
+    const rows = episodeRows(outline, outlineView, planned);
     const noop = () => undefined;
     const next = (row: (typeof rows)[number] | null) => text(renderToStaticMarkup(createElement(NextEpisode, { after: 1, next: row, open: noop, openSeries: noop })));
     assert.match(next(rows[1]), /Episode 1 is exported\. Episode 2, “The note”, has a script; plan its shots next\. Open episode 2's script/);
@@ -396,11 +433,14 @@ describe("the series' panels", () => {
     assert.match(html, /<input type="checkbox"[^>]*aria-label="Jonah Pike in frame on beat 3"[^>]*checked=""/);
   });
 
-  test("Script with no episode yet: an outlined episode's script starts from its title, said by the first of the cast", async () => {
+  test("Script with no episode yet: an outlined episode's script shows the outline's title, is tied at its first save, and is said by the first of the cast", async () => {
     const h = await spareKey("series");
     const view = await h.view(h.project.id);
     const html = render(view, createElement(ScriptTab), { focusedDocument: { newEpisode: { number: 2, title: "The note" }, nonce: 1 } });
-    assert.match(html, /aria-label="Script title" maxLength="120" value="The note"|value="The note"[^>]*aria-label="Script title"/);
+    // The outline's title, shown and not offered as a second title; tied to episode 2 at the first save.
+    assert.doesNotMatch(html, /aria-label="Script title"/);
+    assert.match(html, /data-testid="episode-title">Episode 2: The note</);
+    assert.match(text(html), new RegExp(escape(MICRODRAMA_COPY.composingFor(2, "The note"))));
     assert.match(html, /<option[^>]*value="new" selected=""[^>]*>New episode script<\/option>/);
     assert.match(html, /<option[^>]*selected=""[^>]*>Avery Lane<\/option>/, "the first beat's speaker is the first of the cast");
   });
@@ -513,14 +553,16 @@ describe("an Ad's and a Video's panels are as before", () => {
 });
 
 describe("coming back to the Script tab", () => {
-  test("a new episode's script asked for from the Series tab, once saved, opens as that script", async () => {
+  test("a new episode's script asked for from the Series tab, once tied, opens as that script; a script of the same title not tied does not", async () => {
     const h = await spareKey("series");
-    await h.ok("save_script", { projectId: h.project.id, title: "The note", beats: episodeOne(h.avery, h.jonah) });
-    const view = await h.view(h.project.id);
-    const html = render(view, createElement(ScriptTab), { focusedDocument: { newEpisode: { number: 2, title: "The note" }, nonce: 1 } });
-    assert.match(html, /<option[^>]*selected=""[^>]*>The note \(shots not planned\)<\/option>/);
+    const { script: loose } = await h.ok<{ script: { id: string } }>("save_script", { projectId: h.project.id, title: "The note", beats: episodeOne(h.avery, h.jonah) });
+    let html = render(await h.view(h.project.id), createElement(ScriptTab), { focusedDocument: { newEpisode: { number: 2, title: "The note" }, nonce: 1 } });
+    assert.match(html, /value="new" selected=""/, "a title is not a link: a new script is started for episode 2");
+    await h.ok(MICRODRAMA_TOOLS.linkScript, { projectId: h.project.id, episodeNumber: 2, scriptId: loose.id });
+    html = render(await h.view(h.project.id), createElement(ScriptTab), { focusedDocument: { newEpisode: { number: 2, title: "The note" }, nonce: 1 } });
+    assert.match(html, /<option[^>]*selected=""[^>]*>Episode 2: The note \(shots not planned\)<\/option>/);
     assert.doesNotMatch(html, /value="new" selected=""/);
-    assert.match(html, /<option[^>]*selected=""[^>]*>Episode 2: The note<\/option>/, "it is planned as the outline episode of its title");
+    assert.doesNotMatch(html, /aria-label="Plan as episode"/, "a tied script plans as its episode, with no choice");
     assert.ok(buttons(html).some((entry) => entry.label === "Plan shots as episode 2"));
   });
 });
