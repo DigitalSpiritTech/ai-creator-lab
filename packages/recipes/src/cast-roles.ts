@@ -1,15 +1,18 @@
 /**
- * A beat's named cast as the prompt renderers read it (Microdrama, C21 and C22): who is in frame,
+ * A beat's named cast as the prompt renderers read it (Microdrama, C21 to C23): who is in frame,
  * where each stands, and who speaks on camera. Shared by the house, Gemini, GPT Image, and MiniMax H3
  * renderers.
  *
- * What the renderers key on: a spec's `cast`, which the tools set only when the beat names its cast
- * (`inFrame` or `speakerId`). Every talking beat of an episode names its speaker, and no Ad, Video,
- * or Short beat names a cast unless someone sets `inFrame` or `speakerId` on it through the tools
- * (only the Microdrama workspace and the drama director do). A spec without a cast never reaches
- * these helpers, so it renders byte for byte as before.
+ * What the renderers key on ({@link castShape}): the spec's `episode` marker (A51: `true` only on an
+ * episode's still or clip, set by `compose_still` and `generate_clip` for a Microdrama episode and
+ * carried into each chain segment) and its `cast` (set when the beat names who is in frame or who
+ * speaks). The drama framing below needs both. A beat of an Ad, a Video, or a Short that names a cast
+ * gets its people right in that piece's own look: two in frame become a pair in the piece's look (the
+ * speaker talks to the camera as the creator would, the other beside them, quiet); one named
+ * character is the piece's ordinary single-person prompt, whose identity fields already hold that
+ * character. A spec without a cast renders byte for byte as before.
  *
- * When the cast shapes a prompt (a drama shot, never the creator talking into a phone):
+ * An episode's shot with a cast (a drama shot, never the creator talking into a phone):
  * - two people in frame: a scene between them. The cast's order is the order their reference images
  *   are sent and their place in the frame, left to right (`inFrame` order). On a talking beat the
  *   speaker talks to the other person, who listens with a closed mouth.
@@ -51,9 +54,18 @@ export function looksToCamera(visual: string): boolean {
   return TO_CAMERA.test(visual);
 }
 
-/** Whether a beat's cast changes the prompt: it names one (see the module notes); false means the single-person prompt. */
-export function castShapesPrompt(cast: readonly CastRole[] | undefined): cast is readonly CastRole[] {
-  return !!cast?.length;
+/**
+ * How a spec's cast shapes its prompt (see the module notes): `drama` for an episode's shot that
+ * names its cast; `pair` for two people in frame on any other piece's beat, in that piece's look;
+ * `plain` for everything else (no cast, or one named character outside an episode): the piece's
+ * ordinary prompt.
+ */
+export type CastShape = "drama" | "pair" | "plain";
+
+export function castShape(spec: { cast?: readonly CastRole[]; episode?: boolean }): CastShape {
+  if (!spec.cast?.length) return "plain";
+  if (spec.episode === true) return "drama";
+  return spec.cast.length > 1 ? "pair" : "plain";
 }
 
 /** Whether a single (one person talking) looks straight into the lens: its visual asks for it. */

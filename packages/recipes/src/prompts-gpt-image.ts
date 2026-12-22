@@ -25,7 +25,7 @@ import {
   sentence,
   withoutProductName,
 } from "./prompts";
-import { SIDES, castShapesPrompt, onCameraSpeaker, otherOf, singleToCamera } from "./cast-roles";
+import { SIDES, castShape, onCameraSpeaker, otherOf, singleToCamera } from "./cast-roles";
 
 const NO_TEXT = "no text, captions, logos, or watermarks";
 const CONTRAST = "the outfit contrasts clearly with the background so the silhouette reads";
@@ -183,12 +183,14 @@ function castPerson(member: CastMember): string {
 }
 
 /**
- * The start frame of a beat whose named cast shapes it (`./cast-roles`): two people in one frame
- * (left to right in cast order, each from their own image, the speaker talking to the listener), one
- * person talking to someone just off camera (a single), or one person reacting in silence. Labeled segments as in {@link gptStillPrompt}, kept short enough
- * for two full visual cores.
+ * The start frame of a beat whose named cast shapes it (`./cast-roles`). In an episode (`drama`, the
+ * default): two people in one frame (left to right in cast order, each from their own image, the
+ * speaker talking to the listener), one person talking to someone just off camera (a single), or one
+ * person reacting in silence, in a live-action look. Outside one: two people in the piece's own look,
+ * the speaker talking to the camera and the other beside them. Labeled segments as in
+ * {@link gptStillPrompt}, kept short enough for two full visual cores.
  */
-export function gptCastStillPrompt(spec: StillSpec, cast: readonly CastMember[]): string {
+export function gptCastStillPrompt(spec: StillSpec, cast: readonly CastMember[], drama = true): string {
   const { beat, product, set } = spec;
   const format = formatOf(spec);
   const two = cast.length > 1;
@@ -201,7 +203,11 @@ export function gptCastStillPrompt(spec: StillSpec, cast: readonly CastMember[])
   if (single) action = lens ? `${cast[0].name} is speaking straight into the camera, mouth slightly open mid-sentence.` : `${cast[0].name} is speaking to someone just off camera, mouth slightly open mid-sentence.`;
   else if (!two) action = `${cast[0].name} is not speaking, mouth closed, a small natural reaction on the face.`;
   else if (speaker < 0) action = "Neither is speaking; both have their mouths closed and natural expressions.";
-  else {
+  else if (!drama) {
+    const talker = cast[speaker].name;
+    const listener = cast[otherOf(speaker)].name;
+    action = `${talker} is ${ACTIONS[format].talking}; ${listener} is beside ${talker}, not speaking, mouth closed, eyes on ${talker}, with a small natural reaction.`;
+  } else {
     const talker = cast[speaker].name;
     const listener = cast[otherOf(speaker)].name;
     action = `${talker} is speaking to ${listener}, turned toward ${listener}, mouth slightly open mid-sentence; ${listener} listens, mouth closed, eyes on ${talker}, with a small natural reaction.`;
@@ -217,27 +223,32 @@ export function gptCastStillPrompt(spec: StillSpec, cast: readonly CastMember[])
   const photographed = two && cast.some((member) => member.character?.photographed) ? "match each real person exactly as photographed; " : "";
   const shape = format === "16:9" ? "horizontal 16:9" : "vertical 9:16";
   return lines(
-    two
-      ? `Intended use: the start frame of a two-person dialogue beat in a ${shape} video.`
-      : single
-        ? `Intended use: a single in a dialogue scene, the start frame of one person's line in a ${shape} video.`
-        : `Intended use: a reaction shot, the start frame of one beat in a ${shape} video.`,
+    !drama
+      ? FRAME[format].use
+      : two
+        ? `Intended use: the start frame of a two-person dialogue beat in a ${shape} video.`
+        : single
+          ? `Intended use: a single in a dialogue scene, the start frame of one person's line in a ${shape} video.`
+          : `Intended use: a reaction shot, the start frame of one beat in a ${shape} video.`,
     images(castRefs(spec, cast)),
     scene ? `Scene: ${scene}.` : undefined,
     subjects,
     single
       ? `Framing: a medium close-up; ${cast[0].name} ${lens ? "looks straight into the lens, speaking to the viewer" : "looks just off camera at the person they are talking to, never into the lens"}.`
-      : `Framing: ${two ? "a medium two-shot" : "a close-up reaction shot"}; nobody looks at the camera.`,
+      : drama
+        ? `Framing: ${two ? "a medium two-shot" : "a close-up reaction shot"}; nobody looks at the camera.`
+        : "Framing: a medium two-shot.",
     `Action: ${action} ${sentence(visual)}`,
     productLine(spec),
-    "Style: photorealistic, candid live-action look, natural light, real-world textures.",
+    drama ? "Style: photorealistic, candid live-action look, natural light, real-world textures." : FRAME[format].style,
     `Constraints: ${two ? "one photograph of one moment, not a split screen, collage, or side-by-side panels; " : ""}${keep}${photographed}${inline(onlyDescribedObjects(visual))}; ${product && beat.productVisible ? `${NO_PRODUCT_TEXT}; ` : ""}${NO_TEXT}; ${FRAME[format].chrome}.`,
   );
 }
 
 export function gptStillPrompt(spec: StillSpec): string {
   if (spec.recompose) return gptRecomposePrompt(spec);
-  if (castShapesPrompt(spec.cast)) return gptCastStillPrompt(spec, spec.cast!);
+  const shape = castShape(spec);
+  if (shape !== "plain") return gptCastStillPrompt(spec, spec.cast!, shape === "drama");
   const { beat, character, product, set } = spec;
   const format = formatOf(spec);
   // The visual core puts the person in the frame; with no image of them (a bible and no locked

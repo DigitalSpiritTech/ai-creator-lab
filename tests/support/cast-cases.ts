@@ -1,7 +1,10 @@
 /**
  * Shot specs for a Microdrama beat's named cast ("The Spare Key", Avery Lane and Jonah Pike, both
  * invented in docs/PRODUCT.md), rendered in every style that writes stills or clips, for the
- * snapshot tests in prompts-cast.test.ts (C21, and C22's single and confession to camera). The ids are fixed placeholders: prompts never print them.
+ * snapshot tests in prompts-cast.test.ts (C21, and C22's single and confession to camera), each
+ * spec marked as an episode's (`episode: true`, A51) as compose_still and generate_clip write it. And
+ * the same people on an Ad's and a Video's beat that names a cast (C23, `pieceCastSpecs`): no marker,
+ * so each renders in its piece's own look. The ids are fixed placeholders: prompts never print them.
  * @packageDocumentation
  */
 import type { PromptStyle } from "@creator-lab/core/catalog";
@@ -39,18 +42,26 @@ const jonahStill = { name: jonah.name, visualCore: jonah.visualCore, wardrobe: J
 const averyClip = { ...averyStill, voice: "a natural voice, unhurried with natural pauses" };
 const jonahClip = { ...jonahStill, voice: "a natural voice, slow, with long pauses" };
 
-/** A still spec as compose_still writes it for a named cast: the first in frame also in the single-person fields. */
+/**
+ * A still spec as compose_still writes it for a named cast: the first in frame also in the
+ * single-person fields, and the episode marker (pass `episode: undefined` in `extra` for another piece).
+ */
 function still(source: Beat, cast: NonNullable<Extract<ShotSpecInput, { kind: "still" }>["cast"]>, extra: Partial<Extract<ShotSpecInput, { kind: "still" }>> = {}): ShotSpecInput {
   const [first] = cast;
-  return { kind: "still", beat: source, visualCore: first.visualCore, wardrobe: first.wardrobe ?? null, ...(first.character ? { character: first.character } : {}), cast, ...extra };
+  return { kind: "still", beat: source, visualCore: first.visualCore, wardrobe: first.wardrobe ?? null, ...(first.character ? { character: first.character } : {}), cast, episode: true, ...extra };
 }
 
-/** A clip spec as generate_clip writes it: the speaker (or the first in frame on b-roll) as the character. */
+/** A clip spec as generate_clip writes it: the speaker (or the first in frame on b-roll) as the character, and the episode marker. */
 function clip(source: Beat, cast: NonNullable<Extract<ShotSpecInput, { kind: "clip" }>["cast"]>, extra: Partial<Extract<ShotSpecInput, { kind: "clip" }>> = {}): ShotSpecInput {
   const shown = (source.type === "talking" ? cast.find((member) => member.speaks) : undefined) ?? cast[0];
   const { speaks: _speaks, ...character } = shown;
   void _speaks;
-  return { kind: "clip", beat: source, durationSeconds: source.durationSeconds, character, cast, ...extra };
+  return { kind: "clip", beat: source, durationSeconds: source.durationSeconds, character, cast, episode: true, ...extra };
+}
+
+/** Drops the keys `extra` set to undefined, so a spec for another piece has no `episode` key at all. */
+function parse(spec: ShotSpecInput): ShotSpec {
+  return ShotSpecSchema.parse(Object.fromEntries(Object.entries(spec).filter(([, value]) => value !== undefined)));
 }
 
 export function castSpecs(): Record<string, ShotSpec> {
@@ -103,7 +114,57 @@ export function castSpecs(): Record<string, ShotSpec> {
     clipSilentTwoShot: clip(BEATS.silentTwoShot, [{ ...averyClip, speaks: false }, { ...jonahClip, speaks: false }]),
     clipTextcardReaction: clip(BEATS.textcardReaction, [{ ...averyClip, speaks: false }]),
   };
-  return Object.fromEntries(Object.entries(specs).map(([name, spec]) => [name, ShotSpecSchema.parse(spec)]));
+  return Object.fromEntries(Object.entries(specs).map(([name, spec]) => [name, parse(spec)]));
+}
+
+/**
+ * The same people on a beat of another piece that names a cast (C23): an Ad's (vertical) and a
+ * Video's (horizontal) beat, with no episode marker. Two in frame, two silent, and one named
+ * character talking.
+ */
+export function pieceCastSpecs(): Record<string, ShotSpec> {
+  const other = { episode: undefined };
+  const sheets = [
+    { ...averyStill, character: { mode: "sheet" as const, image: 1 }, speaks: true },
+    { ...jonahStill, character: { mode: "sheet" as const, image: 2 }, speaks: false },
+  ];
+  const averySingle = [{ ...averyStill, character: { mode: "sheet" as const, image: 1 }, speaks: true }];
+  const specs: Record<string, ShotSpecInput> = {
+    adStillTwo: still(BEATS.twoShot, sheets, other),
+    adStillTwoSilent: still(BEATS.silentTwoShot, sheets.map((member) => ({ ...member, speaks: false })), other),
+    adStillOne: still(BEATS.confession, averySingle, other),
+    videoStillTwo: still(BEATS.twoShot, sheets, { ...other, format: "16:9" }),
+    videoStillOne: still(BEATS.reverseShot, [{ ...jonahStill, character: { mode: "sheet", image: 1 }, speaks: true }], { ...other, format: "16:9" }),
+    adClipTwo: clip(BEATS.twoShot, [{ ...averyClip, speaks: true }, { ...jonahClip, speaks: false }], other),
+    adClipTwoSpeech: clip(BEATS.twoShot, [{ ...averyClip, speaks: true }, { ...jonahClip, speaks: false }], { ...other, mode: "speech" }),
+    adClipTwoSilent: clip(BEATS.silentTwoShot, [{ ...averyClip, speaks: false }, { ...jonahClip, speaks: false }], other),
+    adClipOne: clip(BEATS.reverseShot, [{ ...jonahClip, speaks: true }], other),
+    adClipOneSpeech: clip(BEATS.reverseShot, [{ ...jonahClip, speaks: true }], { ...other, mode: "speech" }),
+    videoClipTwo: clip(BEATS.twoShot, [{ ...averyClip, speaks: true }, { ...jonahClip, speaks: false }], { ...other, format: "16:9" }),
+  };
+  return Object.fromEntries(Object.entries(specs).map(([name, spec]) => [name, parse(spec)]));
+}
+
+export const PIECE_STILL_CASES = ["adStillTwo", "adStillTwoSilent", "adStillOne", "videoStillTwo", "videoStillOne"];
+export const PIECE_CLIP_CASES = ["adClipTwo", "adClipTwoSilent", "adClipOne", "videoClipTwo"];
+export const PIECE_SPEECH_CASES = ["adClipTwoSpeech", "adClipOneSpeech"];
+
+/** An Ad's and a Video's beats that name a cast, in every still style, the house and H3 clips, and the house speech clips. */
+export function pieceCastRenderCases(): Record<string, string> {
+  const specs = pieceCastSpecs();
+  const out: Record<string, string> = {};
+  const render = (key: string, spec: ShotSpec, style: PromptStyle, capability: string) => {
+    const rendered = renderPrompt(spec, styleRecipe(style, capability));
+    out[key] = rendered.ok ? rendered.prompt : `ERROR ${rendered.error}`;
+  };
+  for (const style of ["standard", "gemini-image", "gpt-image"] as PromptStyle[]) {
+    for (const name of PIECE_STILL_CASES) render(`${style}:${name}`, specs[name], style, "image_edit");
+  }
+  for (const style of ["standard", "minimax-h3"] as PromptStyle[]) {
+    for (const name of PIECE_CLIP_CASES) render(`${style}:${name}`, specs[name], style, "image_to_video");
+  }
+  for (const name of PIECE_SPEECH_CASES) render(`standard:${name}`, specs[name], "standard", "speech_to_video");
+  return out;
 }
 
 export const CAST_STILL_CASES = [

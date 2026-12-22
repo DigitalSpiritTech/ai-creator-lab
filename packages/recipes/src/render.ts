@@ -23,7 +23,7 @@ import type { PromptRendererContribution, RendererTable, ShotRenderers } from "@
 import { geminiBodyPrompt, geminiFacePrompt, geminiProductPhotoPrompt, geminiRefinePrompt, geminiSheetPrompt, geminiStillPrompt } from "./prompts-gemini-image";
 import { gptBodyPrompt, gptFacePrompt, gptProductPhotoPrompt, gptRefinePrompt, gptSheetPrompt, gptStillPrompt } from "./prompts-gpt-image";
 import { H3_HORIZONTAL_STYLE, H3_PROMPT_LIMIT, type H3ShotSpecInput, renderH3SingleShot } from "./prompts-minimax-h3";
-import { castShapesPrompt, onCameraSpeaker, otherOf, singleToCamera } from "./cast-roles";
+import { castShape, onCameraSpeaker, otherOf, singleToCamera } from "./cast-roles";
 import {
   PROMPT_LIMIT,
   bodyPrompt,
@@ -56,9 +56,11 @@ const STANDARD: Required<ShotRenderers> = {
       format: spec.format,
       recompose: spec.recompose,
       ...(spec.cast ? { cast: spec.cast } : {}),
+      ...(spec.episode ? { episode: true } : {}),
     }),
   refine: (spec) => refinePrompt(spec.instruction, spec.subject),
-  clip: (spec) => clipPrompt(spec.beat, { product: spec.product, speech: spec.mode === "speech", format: spec.format, ...(spec.cast ? { cast: spec.cast } : {}) }),
+  clip: (spec) =>
+    clipPrompt(spec.beat, { product: spec.product, speech: spec.mode === "speech", format: spec.format, ...(spec.cast ? { cast: spec.cast } : {}), ...(spec.episode ? { episode: true } : {}) }),
   speech: (spec) => spec.line,
   // The recording's read: each line its own sentence and paragraph, so the voice pauses between lines.
   read: (spec) => readText(spec.lines),
@@ -164,7 +166,8 @@ function speakerId(name: string): string {
  * horizontal one is a steady eye-level camera, and the talking creator looks into the lens of either.
  */
 export function h3ClipSpec(spec: ClipSpec): H3ShotSpecInput {
-  if (castShapesPrompt(spec.cast)) return h3CastClipSpec(spec, spec.cast!);
+  const shape = castShape(spec);
+  if (shape !== "plain") return h3CastClipSpec(spec, spec.cast!, shape === "drama");
   const { beat, character, product } = spec;
   const horizontal = spec.format === "16:9";
   const talking = beat.type === "talking" && !!character;
@@ -217,13 +220,15 @@ export function h3ClipSpec(spec: ClipSpec): H3ShotSpecInput {
 const H3_SCENE_STYLE = { "9:16": "live-action, candid vertical drama", "16:9": "live-action, candid horizontal 16:9 drama" } as const;
 
 /**
- * The H3 shot spec for a beat whose named cast shapes it (`./cast-roles`), in a drama scene's look:
- * every person in frame is a subject <Picture 1> shows (so the base mode points at the image instead
- * of restating them). On a talking beat with two in frame the speaker turns to the listener and only
- * the speaker has a line; one person talking looks just off camera at the person they talk to, never
- * into the lens; the renderer keeps every subject without a line silent ("lips remain closed").
+ * The H3 shot spec for a beat whose named cast shapes it (`./cast-roles`): every person in frame is a
+ * subject <Picture 1> shows (so the base mode points at the image instead of restating them), and
+ * only the speaker has a line (the renderer keeps every subject without one silent: "lips remain
+ * closed"). In an episode (`drama`), a drama scene's look: with two in frame the speaker turns to the
+ * listener; one person talking looks just off camera at the person they talk to, never into the lens.
+ * Outside one (two in frame), the piece's own look: the speaker looks into the camera as its creator
+ * would, in its own camera, and the other stays quiet beside them.
  */
-function h3CastClipSpec(spec: ClipSpec, cast: NonNullable<ClipSpec["cast"]>): H3ShotSpecInput {
+function h3CastClipSpec(spec: ClipSpec, cast: NonNullable<ClipSpec["cast"]>, drama = true): H3ShotSpecInput {
   const { beat, product } = spec;
   const horizontal = spec.format === "16:9";
   const two = cast.length > 1;
@@ -239,8 +244,11 @@ function h3CastClipSpec(spec: ClipSpec, cast: NonNullable<ClipSpec["cast"]>): H3
   const setting = clampWords(plain(beat.setting), H3_LIMITS.setting) || "the setting shown in <Picture 1>";
   const shown = { subject: ids[lead], ...(two ? { subjects: ids } : {}) };
   const talker = speaker >= 0 ? cast[speaker] : undefined;
+  // Outside an episode the pair is in the piece's look: its style, its talking camera, its tone.
+  const style = drama ? { style: H3_SCENE_STYLE[horizontal ? "16:9" : "9:16"] } : horizontal ? { style: H3_HORIZONTAL_STYLE } : {};
+  const talkingCamera = drama || horizontal ? ({ move: "static", detail: "at eye level, keeping the framing of <Picture 1>" } as const) : ({ move: "shake_slightly", amplitude: "small" } as const);
   return {
-    style: H3_SCENE_STYLE[horizontal ? "16:9" : "9:16"],
+    ...style,
     durationSeconds: spec.durationSeconds,
     subjects: cast.map((member, index) => ({
       id: ids[index],
@@ -266,15 +274,17 @@ function h3CastClipSpec(spec: ClipSpec, cast: NonNullable<ClipSpec["cast"]>): H3
             ? singleToCamera(cast, beat)
               ? `${names[0]} looks straight into the lens and talks with small natural head movement`
               : `${names[0]} looks just off camera at the person they are talking to and talks with small natural head movement, never into the lens`
-            : speaker >= 0
-              ? `${names[speaker]} turns to ${names[otherOf(speaker)]} and talks with small natural head movement while ${names[otherOf(speaker)]} listens, eyes on ${names[speaker]}`
+            : speaker >= 0 && !drama
+              ? `${names[speaker]} looks into the ${horizontal ? "camera" : "phone camera"} and talks with an easy smile and small natural head movement while ${names[otherOf(speaker)]} stays quiet beside them`
+              : speaker >= 0
+                ? `${names[speaker]} turns to ${names[otherOf(speaker)]} and talks with small natural head movement while ${names[otherOf(speaker)]} listens, eyes on ${names[speaker]}`
               : beat.type === "textcard"
                 ? "The scene stays almost still with very subtle natural motion"
                 : `The moment shown in <Picture 1> continues in one simple, smooth motion, ${two ? "both people reacting in silence" : `${names[0]} reacting in silence`}`,
         // A drama shot is filmed at eye level, never as a handheld phone (H3's shake_slightly says "phone").
         camera:
           speaker >= 0 || beat.type === "talking"
-            ? { move: "static", detail: "at eye level, keeping the framing of <Picture 1>" }
+            ? talkingCamera
             : beat.type === "broll"
               ? { move: "push_in", amplitude: "small", speed: "slow" }
               : { move: "static" },
@@ -283,7 +293,7 @@ function h3CastClipSpec(spec: ClipSpec, cast: NonNullable<ClipSpec["cast"]>): H3
     ],
     dialogue:
       talker && beat.spokenLine
-        ? [{ speaker: ids[speaker], shot: 1, text: plain(beat.spokenLine).replace(/\.\.\.|…/g, ","), ...(talker.voice ? {} : { tone: "in a natural, conversational voice" }) }]
+        ? [{ speaker: ids[speaker], shot: 1, text: plain(beat.spokenLine).replace(/\.\.\.|…/g, ","), ...(talker.voice ? {} : { tone: drama ? "in a natural, conversational voice" : "in a relaxed, natural voice" }) }]
         : [],
     ...(product ? { product: { name: product.name, ...(product.appearance ? { appearance: product.appearance } : {}) } } : {}),
     soundscape: `Quiet ambient sound of ${setting.replace(/^the setting shown in <Picture 1>$/, "the room")}.`,
