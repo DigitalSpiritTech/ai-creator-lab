@@ -50,6 +50,8 @@ import { recordDocument } from "@/server/tools/documents";
 import { RecordingViewSchema, recordingView } from "@/server/tools/read";
 import { castMembers, libraryLookup, linkedCharacters } from "@/server/tools/cast";
 import { projectPieceType } from "@/server/tools/script";
+import { BeatVoiceViewSchema, type WouldRead, beatVoiceViews } from "@/server/tools/beat-read";
+import { wouldReadIn } from "@/server/tools/voice";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
 
@@ -75,6 +77,12 @@ export const PieceSummarySchema = z.object({
   recording: RecordingViewSchema.nullable().default(null),
   /** An episode's number in its series; absent on every other piece. */
   episode: EpisodeRefSchema.optional(),
+  /**
+   * An episode's talking beats in their speakers' voices (A48), in beat order: each beat's speaker,
+   * the voice a read would be made in, the read's state, and whether the approved clip was made from
+   * the read (and in whose voice). Set by get_project_state on episodes only.
+   */
+  beatVoices: z.array(BeatVoiceViewSchema).optional(),
 });
 export type PieceSummary = z.infer<typeof PieceSummarySchema>;
 
@@ -97,6 +105,25 @@ export function pieceSummaries(store: Store, contents: ContentPiece[]): PieceSum
       ...(content.episode ? { episode: content.episode } : {}),
     };
   });
+}
+
+/** An episode's summary with its talking beats' voices (A48); every other summary as it is. */
+async function withBeatVoices(context: ToolContext, contents: ContentPiece[], summaries: PieceSummary[]): Promise<PieceSummary[]> {
+  const { store } = context;
+  return Promise.all(
+    summaries.map(async (summary, index) => {
+      const content = contents[index];
+      if (content.type !== "episode") return summary;
+      const script = store.scripts.get(content.scriptId, content.scriptVersion);
+      const voices = new Map<string, WouldRead>();
+      const beatVoices = await beatVoiceViews(store, content, script, async (character) => {
+        const known = voices.get(character.id) ?? (await wouldReadIn(context, content.projectId, character));
+        voices.set(character.id, known);
+        return known;
+      });
+      return { ...summary, beatVoices };
+    }),
+  );
 }
 
 /** A character by id and name, as a beat's cast names it. */
@@ -259,7 +286,8 @@ export const getProjectState = defineTool({
     "Read everything about one project: the brief, linked Library characters (with this project's wardrobe and reference sheet), products, sets, scripts, content pieces with shots (contents: Ads, Videos, and Shorts, each summarized in summaries with its type, format, beat count, length, and a Short's source and picks) or named slots (pieces, of a plugin content type), active assets (newest 200), unfinished jobs, chained recordings (segment X of N, notices, seam findings), and this project's recipe preferences. In a Microdrama series (and wherever a beat names who is in frame or speaks) also the cast (each linked character with its sheet and voice) and each script's beats with who is in frame and who speaks, by id and name; in a series, the episodes in order. Call this before deciding the next step.",
   input: z.object({ projectId: IdSchema }).strict(),
   output: ProjectStateSchema,
-  run: ({ store }, { projectId }) => {
+  run: async (context, { projectId }) => {
+    const { store } = context;
     const project = store.projects.getRequired(projectId);
     const characters: { item: CharacterItem; link: CharacterLink }[] = [];
     const products: ProductItem[] = [];
@@ -281,7 +309,7 @@ export const getProjectState = defineTool({
       sets,
       scripts,
       contents,
-      summaries: pieceSummaries(store, contents),
+      summaries: await withBeatVoices(context, contents, pieceSummaries(store, contents)),
       pieces: store.pieces.listByProject(projectId),
       assets: store.assets.list({ projectId, state: "active", limit: 200 }),
       activeJobs: store.jobs.listByProject(projectId).filter((job) => job.status !== "completed" && job.status !== "failed"),

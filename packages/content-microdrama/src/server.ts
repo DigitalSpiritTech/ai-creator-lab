@@ -21,7 +21,7 @@ import { IdSchema, RevisionSchema, optionalText, text } from "@creator-lab/core/
 import { MAX_EPISODES } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
 import { type PluginPiece, PluginPieceSchema, createPiece, revisePiece } from "@creator-lab/core/domain/piece";
-import { type ContentAssistantDefinition, type PluginToolPort, definePlugin, definePluginTool } from "@creator-lab/core/registry";
+import { type ContentAssistantDefinition, type LinkedCharacter, type PluginToolPort, definePlugin, definePluginTool } from "@creator-lab/core/registry";
 import { MICRODRAMA_APP, MICRODRAMA_CONTENT_TYPE, MICRODRAMA_TOOLS, SERIES_PIECE_TYPE, microdramaPlugin } from "./index";
 import { type Series, SeriesEpisodeSchema, SeriesInputSchema, SeriesSchema, addEpisode, castIds, normalizeSeries } from "./series";
 
@@ -56,12 +56,25 @@ async function projectView(port: PluginToolPort, projectId: string) {
  * sentence names the character (by id when it is not linked) and what to do.
  */
 function checkCast(series: Series, characters: z.infer<typeof ProjectViewSchema>["characters"]): void {
+  const problem = castLinkProblem(
+    series,
+    characters.map(({ item }) => ({ id: item.id, name: item.bible.name, archived: item.archived })),
+  );
+  if (problem) fail("invalid", problem);
+}
+
+/**
+ * Why a series cast cannot be used with these linked characters, in the words used at save, or null:
+ * a role whose character is not linked, or is archived. Shared by the save and a restore from history.
+ */
+export function castLinkProblem(series: Pick<Series, "cast">, linked: readonly LinkedCharacter[]): string | null {
   for (const id of castIds(series)) {
-    const linked = characters.find(({ item }) => item.id === id);
-    if (!linked) fail("invalid", `The series cast names a character (${id}) that is not linked to this project. Link the character first (link_library_item), or take that role out of the cast.`);
-    const name = linked.item.bible.name;
-    if (linked.item.archived) fail("invalid", `${name} is archived in the Library. Restore ${name} (archive_library_item with restore true), or take ${name}'s role out of the cast.`);
+    const character = linked.find((entry) => entry.id === id);
+    if (!character) return `The series cast names a character (${id}) that is not linked to this project. Link the character first (link_library_item), or take that role out of the cast.`;
+    const name = character.name;
+    if (character.archived) return `${name} is archived in the Library. Restore ${name} (archive_library_item with restore true), or take ${name}'s role out of the cast.`;
   }
+  return null;
 }
 
 function checkRevisionOf(piece: PluginPiece, revision: number | undefined): void {
@@ -146,6 +159,6 @@ export const MICRODRAMA_ASSISTANTS: ContentAssistantDefinition[] = [];
 export const microdramaServerPlugin = definePlugin({
   ...microdramaPlugin,
   tools: MICRODRAMA_TOOL_DEFINITIONS,
-  pieces: [{ pieceType: SERIES_PIECE_TYPE, body: SeriesSchema }],
+  pieces: [{ pieceType: SERIES_PIECE_TYPE, body: SeriesSchema, checkLinks: (body, linked) => castLinkProblem(SeriesSchema.parse(body), linked) }],
   assistants: MICRODRAMA_ASSISTANTS,
 });

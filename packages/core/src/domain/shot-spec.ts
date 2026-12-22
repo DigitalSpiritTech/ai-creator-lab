@@ -11,7 +11,7 @@
  * @packageDocumentation
  */
 import { z } from "zod";
-import { text } from "./common";
+import { IdSchema, text } from "./common";
 import { ContentFormatSchema, RecomposeSchema } from "./format";
 import { BeatSchema, MAX_IN_FRAME } from "./script";
 
@@ -140,8 +140,12 @@ const ClipSpecSchema = z
   })
   .strict();
 
-/** A line read in the creator's voice: every speech model reads the words as they are. */
-const SpeechSpecSchema = z.object({ kind: z.literal("speech"), line: text(300) }).strict();
+/**
+ * A line read in the creator's voice: every speech model reads the words as they are. In an episode
+ * (A48) a talking beat's read also names its speaker, so a read or a card made for another speaker
+ * is told apart from one for the beat as it is now; left out everywhere else.
+ */
+const SpeechSpecSchema = z.object({ kind: z.literal("speech"), line: text(300), speakerId: IdSchema.optional() }).strict();
 
 /** One line of a script as a recording speaks it: the beat it belongs to and its words. */
 const SpokenLineSchema = z.object({ beatIndex: z.number().int().positive(), text: text(300) }).strict();

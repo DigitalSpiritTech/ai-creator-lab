@@ -276,6 +276,12 @@ export const ExportSourceSchema = z
     window: z.object({ start: z.number().nonnegative(), end: z.number().positive() }).strict().optional(),
     /** A Short's reframed beat: the horizontal clip is cropped to 9:16 around `focusX` before scaling. */
     reframe: z.object({ focusX: z.number().min(0).max(1) }).strict().optional(),
+    /**
+     * An episode's talking clip made from its read (A48): its sound is the read, already leveled to the
+     * export's voice level and encoded once, so the export keeps it as it is (no second leveling).
+     * Absent on every other source.
+     */
+    leveled: z.literal(true).optional(),
   })
   .strict();
 export type ExportSource = z.infer<typeof ExportSourceSchema>;
@@ -645,6 +651,8 @@ export function beginExport(
   script: Script,
   findAsset: (assetId: string) => Asset | undefined,
   now: number,
+  /** Whether an approved clip's sound is a leveled read (A48, an episode's talking clip made from its read). */
+  leveledSound?: (assetId: string) => boolean,
 ): ExportRecord {
   if (script.id !== content.scriptId || script.version !== content.scriptVersion) {
     fail("conflict", "The script changed. Review the shots before exporting.");
@@ -679,6 +687,7 @@ export function beginExport(
       speech: beat?.type === "talking",
       ...(voice ? { voice } : {}),
       ...(shot.reframe ? { reframe: { focusX: shot.reframe.focusX } } : {}),
+      ...(beat?.type === "talking" && leveledSound?.(asset.id) ? { leveled: true as const } : {}),
     };
   });
   const sections = sources.map((source) => ({ durationSeconds: source.durationSeconds, section: script.beats[source.beatIndex - 1]?.section ?? "" }));

@@ -33,6 +33,8 @@ import { reviseEdl } from "@creator-lab/core/domain/edl";
 import type { Store } from "@/server/store";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
 import { checkPieceBody, savePiece } from "@/server/tools/pieces";
+import { linkedCharacters } from "@/server/tools/cast";
+import { serverPlugins } from "@/plugins/server";
 import { saveScriptRevision } from "@/server/tools/script";
 
 /** Appends a version of a document after its live record was saved. A save that changed nothing records nothing. */
@@ -150,7 +152,12 @@ export const restoreDocumentVersion = defineTool({
         document = recordDocument(context, "edl", subjectId, saved.edl!, version);
       } else if (source.kind === "piece") {
         const piece = store.pieces.getRequired(subjectId);
-        const saved = savePiece(context, revisePiece(piece, { body: checkPieceBody(piece.type, source.content) }, time), version);
+        const body = checkPieceBody(piece.type, source.content);
+        // A restored body is checked against the project's links today, in the words used at save (A48).
+        const linked = linkedCharacters(store, piece.projectId);
+        const problem = serverPlugins.pieceType(piece.type)?.checkLinks?.(body, linked);
+        if (problem) fail("invalid", `Version ${version} cannot be restored as it is. ${problem}`);
+        const saved = savePiece(context, revisePiece(piece, { body }, time), version);
         document = context.store.documents.latest("piece", saved.id);
       } else {
         const item = store.library.getRequired(subjectId);

@@ -16,7 +16,8 @@ import { attentionFocus } from "@/server/media/crop";
 import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@/server/media/lifecycle";
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
-import { assertReadMatches, pieceScript } from "@/server/tools/read";
+import { assertReadMatches, pieceScript, recordingReadId } from "@/server/tools/read";
+import { assertBeatReadMatches, isEpisodeTalking } from "@/server/tools/beat-read";
 import { defineTool } from "@/server/tools/registry";
 import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
 
@@ -102,6 +103,14 @@ export const approve = defineTool({
       const kinds = input.kind === "still" ? (["image"] as const) : input.kind === "voice" ? (["audio"] as const) : (["video", "storyboard"] as const);
       const asset = requireActiveAsset(store, input.assetId, [...kinds]);
       const content = store.content.getRequired(input.contentId!);
+      // An episode's talking beat (A48): a read of words or a speaker the beat no longer has is never
+      // approved, nor a clip made from such a read.
+      const beat = content.type === "episode" && (input.kind === "voice" || input.kind === "clip") ? pieceScript(store, content).beats[input.beatIndex! - 1] : undefined;
+      if (beat && isEpisodeTalking(content, beat)) {
+        const readId = input.kind === "voice" ? asset.id : recordingReadId(store, asset);
+        const read = readId ? store.assets.get(readId) : undefined;
+        if (read) assertBeatReadMatches(store, content, beat, read);
+      }
       const result = approveCandidate(content, input.beatIndex!, input.kind, asset.id, time, short);
       const saved = result.content === content ? content : store.content.update(result.content);
       const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
