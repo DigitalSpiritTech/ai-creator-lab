@@ -376,15 +376,8 @@ function stillPreserve(character: NonNullable<StillPromptParts["character"]>): s
 export interface ClipPromptParts {
   /** The project's product: its name is removed from the visual, and a visible product is held steady by reference to the still. */
   product?: ProductLook;
-  /** The speech comes from a recording (speech to video), so the prompt describes the delivery and never asks for a line. */
+  /** The speech comes from a recording (speech to video), so the prompt describes the delivery and never quotes the line. */
   speech?: boolean;
-  /**
-   * With `speech`: also name the words the recording says, quoted after the person as LTX reads
-   * dialogue, as a description of the sound it is given (never a line to say). Only for a model
-   * whose sound is fixed by the recording and that reads quoted dialogue (LTX 2.5 audio to video,
-   * see `quotesHeardWords` in `render.ts`); the beat's line must be exactly what that recording says.
-   */
-  heardWords?: boolean;
   /** The content piece's shape: a vertical Ad or Short (the default) or a horizontal Video. */
   format?: ContentFormat;
 }
@@ -418,8 +411,7 @@ const REAL_TIME = "no cuts, natural real-time speed";
  * Speech mode (the sound is a supplied recording): the paragraph the B40 spike sent unchanged to LTX
  * 2.5 audio to video, where the lips followed the speech in every clip (docs/VERIFICATION.md,
  * 2026-12-21 12:41): delivery, gesture, and framing, no ambience line (the sound is the recording).
- * With `heardWords`, one sentence names the words that recording says, after the action, as LTX
- * writes dialogue; it describes the sound and asks for nothing new.
+ * It never names the words (naming them is untried, TASKS C20).
  */
 export function clipPrompt(beat: Beat, parts: ClipPromptParts = {}): string {
   const ambient = beat.setting ? clause(beat.setting) : "the room";
@@ -427,15 +419,13 @@ export function clipPrompt(beat: Beat, parts: ClipPromptParts = {}): string {
   const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
   const hold = product && beat.productVisible ? "The product keeps the shape and proportions it has in the start image, its front toward the camera." : "";
   if (beat.type === "talking") {
-    const spoken = beat.spokenLine.trim();
-    const line = /[.!?]$/.test(spoken) ? spoken : `${spoken}.`;
+    const line = /[.!?]$/.test(beat.spokenLine.trim()) ? beat.spokenLine.trim() : `${beat.spokenLine.trim()}.`;
     const camera = TALKING_CAMERA[parts.format ?? "9:16"];
     return [
       START_IMAGE,
       parts.speech
         ? `The person in the start image looks into ${camera.lens} and talks naturally, mouth and expression following the voice, with small natural head movement.`
         : `The person in the start image looks into ${camera.lens}, smiles easily, and says in a relaxed, natural voice, "${line}" A small nod follows the last word.`,
-      parts.speech && parts.heardWords && spoken ? `The words the person says are "${line}"` : "",
       hold,
       `${camera.framing}, ${REAL_TIME}.`,
       parts.speech ? "" : `Quiet ambient sound of ${ambient}, no music.`,

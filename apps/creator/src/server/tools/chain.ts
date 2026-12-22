@@ -28,7 +28,7 @@ import { fail } from "@creator-lab/core/domain/failure";
 import type { EstimateSummary, GenerationInput, GenerationTarget } from "@creator-lab/core/domain/job";
 import type { ClipSpec, ShotSpec, SpokenLine, TakeSpec } from "@creator-lab/core/domain/shot-spec";
 import type { EstimateOutcome } from "@creator-lab/executors";
-import { type ChainSegmentPrompt, renderChain, withContinuity } from "@creator-lab/recipes/chain";
+import { type ChainSegmentPrompt, renderChain } from "@creator-lab/recipes/chain";
 import { renderPrompt } from "@creator-lab/recipes/render";
 import { serverPlugins } from "@/plugins/server";
 import { resolveMediaPath } from "@/server/media/paths";
@@ -204,7 +204,8 @@ export function segmentLines(lines: readonly SpokenLine[], pauses: readonly Read
  * A talking recording made from an approved read (A41): a speech to video recipe follows the read
  * in segments of at most one run, cut in the read's pauses (`planReadCuts`), each started from the
  * last frame of the one before and lip-synced to its slice. Every segment's prompt is the speech
- * clip prompt (it never quotes the words: the model follows the sound) with continuity written in.
+ * clip prompt exactly as the B40 spike sent it (it never quotes the words: the model follows the
+ * sound), with no continuity sentences: the spike verified that paragraph on a cut chain (C19).
  * A read within one run is one segment. Refuses a read longer than a recording may be, or one the
  * recipe cannot follow, in plain words.
  */
@@ -243,7 +244,7 @@ export async function readTake(
     };
     const rendered = renderPrompt(spec, args.recipe, serverPlugins.renderers());
     if (!rendered.ok) fail("invalid", `Segment ${segment.index}: ${rendered.error}`);
-    return { index: segment.index, line: lines[position], prompt: withContinuity(rendered.prompt, position, plan.segments.length, "talking"), spec };
+    return { index: segment.index, line: lines[position], prompt: rendered.prompt, spec };
   });
   const identity = maxImages(args.recipe) >= 2 ? identityReference(context, args.projectId) : null;
   return {
