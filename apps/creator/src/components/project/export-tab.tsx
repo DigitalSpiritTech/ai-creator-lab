@@ -28,6 +28,7 @@ import { clipProblem, outOfDateClips } from "@/lib/client/beat-voice";
 import { approvedVoiceOverProblem, outOfDateVoiceOvers, voiceOversOf } from "@/lib/client/voice-over";
 import { plain } from "@/lib/client/plain";
 import { busyProps } from "@/lib/client/focus";
+import { mixedVoiceSentence, mixedVoices } from "@/lib/client/heard-voices";
 import { cn } from "@creator-lab/ui/utils";
 
 /** A recording with cutaways is one recording of up to 60 s with up to 8 b-roll windows. */
@@ -83,6 +84,9 @@ export function ExportTab() {
       ].sort((a, b) => a.beatIndex - b.beatIndex)
     : [];
   const captionsValue = captions ?? content.cut.captions;
+  // An episode: a character heard in more than one voice in its approved sound (D30, after A58). The
+  // server lets a stand-in clone and the hosted voice it stands in for both match; said, not blocked.
+  const mixed = oneBuild ? mixedVoices(view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices, voiceOversOf(view, content.id)) : [];
 
   async function move(position: number, by: number) {
     if (!content) return;
@@ -188,6 +192,15 @@ export function ExportTab() {
           </Notice>
         </div>
       ) : null}
+      {mixed.length ? (
+        <div id="export-voices" data-testid="episode-export-voices">
+          <Notice tone="warn">
+            {mixed.map((entry) => (
+              <p key={entry.characterId}>{mixedVoiceSentence(entry)}</p>
+            ))}
+          </Notice>
+        </div>
+      ) : null}
       <section className="flex flex-wrap items-center gap-4 text-sm">
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={muteValue} onChange={(event) => setMute(event.target.checked)} /> Mute audio
@@ -201,7 +214,7 @@ export function ExportTab() {
           disabled={!ready}
           {...busyProps(busy)}
           title={ready ? undefined : cutaways ? "Approve a talking recording and draft its edit decision list" : "Every beat needs an approved clip"}
-          aria-describedby={[blockers.length ? "export-blockers" : "", oneBuild && result ? "export-result" : ""].filter(Boolean).join(" ") || undefined}
+          aria-describedby={[blockers.length ? "export-blockers" : "", mixed.length ? "export-voices" : "", oneBuild && result ? "export-result" : ""].filter(Boolean).join(" ") || undefined}
         >
           <Film /> Export {size.width} x {size.height}
         </Button>

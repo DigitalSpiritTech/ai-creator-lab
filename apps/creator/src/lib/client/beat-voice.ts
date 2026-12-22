@@ -145,6 +145,13 @@ export function beatReadCopy(beat: BeatVoice, reader: { title: string } | null =
     const another = voice.source === "hosted" || voice.source === "sample" ? "Make another read" : reader ? `Make another read with ${reader.title}` : null;
     return { status: `Read approved${who ? ` in ${who}` : ""}.${follows}`, tone: "ok", action: another };
   }
+  // The approved read was deleted everywhere (A58): the slot is empty, and the clip made from it
+  // stands until another read is approved.
+  if (read.state === "none" && read.deletedAssetId) {
+    const clipStands = clipRelation(beat) === "follows" ? " The approved clip made from it still stands; once you approve a new read, make the clip again from it." : "";
+    const action = voice.source === "hosted" || voice.source === "sample" ? "Make the read" : reader ? `Make the read with ${reader.title}` : null;
+    return { status: `Beat ${n}'s approved read was deleted.${clipStands}${action ? "" : ` ${readSource(beat).line}`}`, tone: "warn", action };
+  }
   if (voice.source === "none") {
     return { status: readSource(beat).line, tone: "muted", action: null };
   }
@@ -206,7 +213,11 @@ export function beatClipCopy(beat: BeatVoice, options: { stillApproved: boolean;
       fromRead: false,
     };
   }
-  const status = `Approve a read of beat ${n} first, so the clip carries ${voiceNow(beat)}. A clip made without one carries the video model's own voice.`;
+  // The approved clip was made from a read since deleted everywhere (A58): it stands as the server judges it.
+  const status =
+    beat.read.deletedAssetId && relation === "follows"
+      ? `The approved clip was made from beat ${n}'s deleted read and still stands. To change it, approve a new read of beat ${n}, then make the clip again from it.`
+      : `Approve a read of beat ${n} first, so the clip carries ${voiceNow(beat)}. A clip made without one carries the video model's own voice.`;
   return {
     status,
     approved,
@@ -269,13 +280,20 @@ export function outOfDateClips(beats: readonly BeatVoice[] | undefined): BeatVoi
   return (beats ?? []).filter((beat) => clipProblem(beat) !== null);
 }
 
+/** "1 approved clip is out of date", from a count (the server's `episodes[].clipsOutOfDate`, A58); null for none. */
+export function clipsOutOfDateCount(count: number): string | null {
+  return count ? `${count} approved clip${count === 1 ? " is" : "s are"} out of date` : null;
+}
+
 /**
  * "2 of 3 talking beats still need a read · 1 talking beat has no voice", "Reads approved on all 3
  * talking beats", or null for an episode with no talking beat.
  */
-export function readsNeededText(beats: readonly BeatVoice[] | undefined): string | null {
+export function readsNeededText(beats: readonly BeatVoice[] | undefined, counts: { clipsOutOfDate?: number } = {}): string | null {
   if (!beats?.length) return null;
-  const { voiced, needed, noVoice, clipsOutOfDate } = readsNeeded(beats);
+  const { voiced, needed, noVoice } = readsNeeded(beats);
+  // The server's count when the caller has it (the episode list, A58); else the beats' own flags.
+  const clipsOutOfDate = counts.clipsOutOfDate ?? readsNeeded(beats).clipsOutOfDate;
   const parts: string[] = [];
   if (voiced) {
     parts.push(
@@ -287,7 +305,8 @@ export function readsNeededText(beats: readonly BeatVoice[] | undefined): string
     );
   }
   if (noVoice) parts.push(`${noVoice} talking beat${noVoice === 1 ? " has" : "s have"} no voice (the model's own)`);
-  if (clipsOutOfDate) parts.push(`${clipsOutOfDate} approved clip${clipsOutOfDate === 1 ? " is" : "s are"} out of date`);
+  const stale = clipsOutOfDateCount(clipsOutOfDate);
+  if (stale) parts.push(stale);
   return parts.join(" · ");
 }
 
