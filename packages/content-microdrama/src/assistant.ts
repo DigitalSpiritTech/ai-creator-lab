@@ -28,6 +28,13 @@
  * which voice; the Cast lines count the approved voice-overs with the reads, and warn before the first
  * character who reads the lines that name no speaker is archived or unlinked.
  *
+ * A58 (C26): an episode's reads, voice-overs, and talking clips come only from generate_voice_over
+ * and generate_clip, never propose_candidates. One voice per character: the Cast lines say what a
+ * hosted voice set or cleared does to hosted reads, clones of the sample, and stand-ins
+ * (`voiceMadeIn.standsInFor`); a character's approved sound in more than one matching voice in an
+ * episode is said before the export, without blocking it. A read deleted everywhere leaves its clip
+ * standing, so the stage does not send the user back to it.
+ *
  * The read-then-clip guidance for talking beats (A48) lives in one place, {@link READ_THEN_CLIP}; its
  * tool texts are also what an MCP client reads for those two tools in a series (A51).
  * @packageDocumentation
@@ -70,6 +77,7 @@ export const READ_THEN_CLIP = {
   - A read that no longer matches the beat (its line, its speaker, or the speaker's voice changed): approving it and making a clip from it are refused. Say what changed and propose a new read.
   - A clip carries the read it was made from: a newer read approved, or a new voice, means the clip is made again; until then it stays approved but flagged, cannot be approved again, and the export refuses the episode.
   - An off-screen line (b-roll or text card) is read in its reader's voice (the beat's speaker, else the project's first character) and goes out of date the same way as a read: make the voice-over again, and the export waits for it.
+  - Never use propose_candidates for an episode's read, voice-over, or talking clip (the server refuses those cards): generate_voice_over and generate_clip make them, with beatIndex, and a beat's clip carries only that beat's approved read, never another beat's or another character's.
   - A read or clip card made before the line, speaker, or voice changed is refused when the user accepts it, and nothing is spent: propose it again.
   - A read under 1 s or over 60 s: change the line and make a new read.
   - A first-and-last clip while a read is approved: leave mode out to make the clip from the read.
@@ -268,6 +276,11 @@ function staleNote(what: "read" | "clip" | "voice-over", earlier: readonly { ass
 /** A talking beat's read for the beat line: its state (a stale read said as such, stale candidates counted) and the voice a read is made in. */
 function readText(slot: Slot, voice: AssistantBeatVoice | undefined): string {
   if (!voice) return `read ${slotText(slot)}`;
+  // A58: the approved read was deleted everywhere; a clip made from it stands while that read's job matches the beat.
+  if (voice.read.state === "none" && voice.read.deletedAssetId) {
+    const stands = voice.clip.state === "approved" && voice.clip.fromRead && voice.clip.readAssetId === voice.read.deletedAssetId && !voice.clip.problem;
+    return stands ? "read deleted (its approved clip stands and keeps the read's sound; a new read is needed only for a new clip)" : "read deleted";
+  }
   const earlier = voice.read.candidates.filter((entry) => !entry.matches).length;
   const current = voice.read.candidates.length - earlier;
   const state =
@@ -323,7 +336,7 @@ function beatLine(beat: Beat, shot: Shot | undefined, names: Map<string, string>
     : beat.type === "talking"
       ? `${speaker ?? "no speaker named"} says "${short(beat.spokenLine, 100)}"`
       : `${speaker ?? "no speaker named"} voice-over "${short(beat.spokenLine, 100)}"`;
-  const clip = shot?.clip.state === "approved" && voice?.clip.problem ? "clip approved but flagged (not made from the beat's approved, matching read; the export refuses it)" : shot ? `clip ${slotText(shot.clip)}` : "";
+  const clip = shot?.clip.state === "approved" && voice?.clip.problem ? "clip approved but flagged (its sound is not the beat's approved, matching read; the export refuses it)" : shot ? `clip ${slotText(shot.clip)}` : "";
   const slots = shot
     ? [`still ${slotText(shot.still)}`, ...(beat.type === "talking" && beat.spokenLine.trim() ? [readText(shot.voice, voice)] : []), clip, ...(beat.type !== "talking" && beat.spokenLine.trim() ? [voiceOverText(shot.voice, voiceOver, cast)] : [])]
     : [];
@@ -413,48 +426,68 @@ function placesText(places: readonly { episode: number | string; beat: number }[
   return [...byEpisode].map(([episode, beats]) => `episode ${episode} ${beatList(beats)}`).join("; ");
 }
 
+/** How a voice made in is grouped: a hosted voice by provider and id, a clone by its sample (and what it stands in for). */
+type VoiceGroupKey = { key: string; kind: "hosted" | "clone" | "standIn"; label: string };
+
+function groupOf(voice: AssistantReadVoice | null, hostedLabel?: string): VoiceGroupKey {
+  if (voice?.kind === "hosted") return { key: `hosted:${voice.provider}:${voice.id}`, kind: "hosted", label: voice.label };
+  if (voice?.kind === "sample" && voice.standsInFor) return { key: `standIn:${voice.standsInFor.provider}:${voice.standsInFor.id}`, kind: "standIn", label: voice.standsInFor.label };
+  if (voice?.kind === "sample") return { key: "clone", kind: "clone", label: "" };
+  return hostedLabel ? { key: `hosted:${hostedLabel}`, kind: "hosted", label: hostedLabel } : { key: "unknown", kind: "hosted", label: "a voice the view does not record" };
+}
+
 /**
- * What changing a character's voice would make out of date (A53, A55), from the view: across every
- * episode, the approved reads (`beatVoices[].read`, state approved, spoken by the character) and the
- * approved off-screen voice-overs (`voiceOvers[]`, state approved, read by the character), grouped by
- * the voice they were made in (`voiceMadeIn`: a hosted voice by label, or a clone of the voice
- * sample), and the approved clips made from those reads (`clip.fromRead` with `clip.readAssetId` the
- * read). Empty when there are none.
+ * What changing a character's voice would make out of date (A53, A55, A58), from the view: across
+ * every episode, the approved reads (`beatVoices[].read`) and approved off-screen voice-overs
+ * (`voiceOvers[]`) of the character, grouped by the voice they were made in (`voiceMadeIn`), and
+ * the approved clips made from those reads. The rule (packages/core/src/domain/read.ts, `voiceChange`):
+ * one character's sound is in one voice, the hosted voice when one is set, else the voice sample. A
+ * hosted read goes out of date when the hosted voice changes or is cleared. A clone of the sample
+ * made with no hosted voice goes out of date once any hosted voice is set, or the sample changes. A
+ * clone made in place of a hosted voice (`standsInFor`) stays while that hosted voice is set again
+ * or cleared, and goes out of date for another hosted voice or a new sample. Empty when there are none.
  */
 function voiceScope(member: AssistantCastMember, view: AssistantView): string {
   const numbers = new Map((view.contents ?? []).map(({ content }) => [content.id, content.episode?.number ?? "?"]));
-  type Group = { reads: number; voiceOvers: number; places: { episode: number | string; beat: number }[] };
+  type Group = VoiceGroupKey & { reads: number; voiceOvers: number; places: { episode: number | string; beat: number }[] };
   const groups = new Map<string, Group>();
-  const add = (key: string, what: "reads" | "voiceOvers", episode: number | string, beat: number) => {
-    const group = groups.get(key) ?? { reads: 0, voiceOvers: 0, places: [] };
-    group[what] += 1;
-    group.places.push({ episode, beat });
-    groups.set(key, group);
+  const add = (group: VoiceGroupKey, what: "reads" | "voiceOvers", episode: number | string, beat: number) => {
+    const entry = groups.get(group.key) ?? { ...group, reads: 0, voiceOvers: 0, places: [] };
+    entry[what] += 1;
+    entry.places.push({ episode, beat });
+    groups.set(group.key, entry);
   };
-  const keyOf = (voice: AssistantReadVoice | null, hostedLabel?: string) => (voice?.kind === "hosted" ? `in ${voice.label}` : voice?.kind === "sample" ? "cloned from the voice sample" : hostedLabel ? `in ${hostedLabel}` : "in a voice the view does not record");
   let clips = 0;
   for (const [contentId, beats] of Object.entries(view.beatVoices ?? {})) {
     for (const entry of beats) {
       const speaker = entry.read.speaker?.characterId ?? entry.speaker?.characterId;
       if (speaker !== member.characterId || entry.read.state !== "approved") continue;
-      add(keyOf(entry.read.voiceMadeIn, entry.read.voice?.label), "reads", numbers.get(contentId) ?? "?", entry.beatIndex);
+      add(groupOf(entry.read.voiceMadeIn, entry.read.voice?.label), "reads", numbers.get(contentId) ?? "?", entry.beatIndex);
       if (entry.clip.state === "approved" && entry.clip.fromRead && entry.clip.readAssetId === entry.read.assetId) clips += 1;
     }
   }
   for (const [contentId, beats] of Object.entries(view.voiceOvers ?? {})) {
     for (const entry of beats) {
       if (entry.reader?.characterId !== member.characterId || entry.state !== "approved") continue;
-      add(keyOf(entry.voiceMadeIn), "voiceOvers", numbers.get(contentId) ?? "?", entry.beatIndex);
+      add(groupOf(entry.voiceMadeIn), "voiceOvers", numbers.get(contentId) ?? "?", entry.beatIndex);
     }
   }
   if (!groups.size) return "";
   const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
-  const parts = [...groups].map(([key, group]) => {
+  const where = (group: Group) => {
     const what = [group.reads ? count(group.reads, "approved read") : "", group.voiceOvers ? count(group.voiceOvers, group.reads ? "voice-over" : "approved voice-over") : ""].filter(Boolean).join(" and ");
-    return `${what} ${key} (${placesText(group.places.sort((a, b) => String(a.episode).localeCompare(String(b.episode)) || a.beat - b.beat))})`;
-  });
-  const reads = [...groups.values()].some((group) => group.reads > 0);
-  return `    ${member.name}'s voice in use: ${parts.join("; ")}${reads ? `, with ${count(clips, "approved clip")} made from those reads` : ""}. A new or cleared hosted voice makes the hosted ones out of date, a new voice sample the cloned ones${reads ? ", and the clips made from those reads with them" : ""}: each is made again, at a new cost. Say so and ask once before changing the voice.`;
+    const how = group.kind === "hosted" ? `in ${group.label}` : group.kind === "standIn" ? `cloned from the voice sample in place of ${group.label}` : "cloned from the voice sample";
+    return `${what} ${how} (${placesText(group.places.sort((a, b) => String(a.episode).localeCompare(String(b.episode)) || a.beat - b.beat))})`;
+  };
+  const list = [...groups.values()];
+  const reads = list.some((group) => group.reads > 0);
+  const effect = (group: Group) => {
+    const those = group.kind === "hosted" ? `those in ${group.label}` : group.kind === "standIn" ? `those cloned in place of ${group.label}` : "those cloned from the voice sample";
+    if (group.kind === "hosted") return `${those} go out of date if the hosted voice changes or is cleared`;
+    if (group.kind === "standIn") return `${those} go out of date if another hosted voice is set or the sample changes, and stay if ${group.label} is set again or the hosted voice is cleared`;
+    return `${those} go out of date once a hosted voice is set, or the sample changes`;
+  };
+  return `    ${member.name}'s voice in use: ${list.map(where).join("; ")}${reads ? `, with ${count(clips, "approved clip")} made from those reads` : ""}. One voice per character: ${list.map(effect).join("; ")}${reads ? "; the clips made from reads that go out of date go with them" : ""}. Each is made again, at a new cost. Say so and ask once before changing the voice.`;
 }
 
 /**
@@ -598,6 +631,7 @@ export function microdramaStage(view: AssistantView): AssistantStage & { stepId:
       state: [...state, ...episodeState(lastPlanned, names, first, view)],
       guidance: [
         lengthNote(last.number, view.episodeLengths?.[lastPlanned.content.id]),
+        mixedVoices(lastPlanned, view, project.id),
         `Every outlined episode has its clips and voice-overs approved. If the Exports line does not show episode ${last.number} exported, offer its export first: assemble_ad with contentId ${lastPlanned.content.id} (strategy component, captions on).`,
         `Then the next episode: ${MICRODRAMA_TOOLS.addEpisode} with projectId ${project.id}, a title, a hook that picks up episode ${last.number}'s cliffhanger ("${short(last.cliffhanger, 160)}"), and a new cliffhanger; then its script.`,
       ]
@@ -610,7 +644,7 @@ export function microdramaStage(view: AssistantView): AssistantStage & { stepId:
   const exportNote = (() => {
     if (!previous) return "";
     const done = episodes.find((episode) => episode.number === previous.number);
-    return done ? `Episode ${previous.number}'s clips and voice-overs are approved; if the Exports line does not show it exported, offer that first (assemble_ad with contentId ${done.content.id}).` : "";
+    return done ? [mixedVoices(done, view, project.id), `Episode ${previous.number}'s clips and voice-overs are approved; if the Exports line does not show it exported, offer that first (assemble_ad with contentId ${done.content.id}).`].filter(Boolean).join("\n") : "";
   })();
   if (!planned) {
     const plan = (scriptId: string) => `plan_shots with projectId ${project.id} and scriptId ${scriptId}, episodeNumber and title left out (the outline numbers and titles it)`;
@@ -669,6 +703,47 @@ function finished({ content, script }: Episode, view: AssistantView): boolean {
     const voiceOver = !!beat && beat.type !== "talking" && beat.spokenLine.trim().length > 0;
     return shot.clip.state === "approved" && (!voiceOver || shot.voice.state === "approved");
   });
+}
+
+/**
+ * A character's approved sound in one episode in more than one voice, every part matching (A58
+ * leaves this open on purpose: a stand-in clone on one beat, the hosted voice on another). From
+ * `voiceMadeIn` on approved reads and voice-overs, grouped by the sound (a hosted voice by provider
+ * and id, a clone by its sample). The voice kept is the one a new read would be made in now (the
+ * Cast's `wouldRead`), so making the others again brings them into it; else the most-used one. One
+ * sentence per character, for before the export is offered; it does not block it. Empty when none.
+ */
+function mixedVoices(episode: Episode, view: AssistantView, projectId: string): string {
+  const { content } = episode;
+  type Part = { key: string; label: string; beats: { beat: number; talking: boolean }[] };
+  const byCharacter = new Map<string, { name: string; parts: Map<string, Part> }>();
+  const add = (who: { characterId: string; name: string } | null | undefined, voice: AssistantReadVoice | null, beat: number, talking: boolean) => {
+    if (!who || !voice) return;
+    const key = voice.kind === "hosted" ? `hosted:${voice.provider}:${voice.id}` : `sample:${voice.assetId}`;
+    const label = voice.kind === "hosted" ? voice.label : `a clone of ${who.name}'s voice sample${voice.standsInFor ? ` (standing in for ${voice.standsInFor.label})` : ""}`;
+    const character = byCharacter.get(who.characterId) ?? { name: who.name, parts: new Map<string, Part>() };
+    const part = character.parts.get(key) ?? { key, label, beats: [] };
+    part.beats.push({ beat, talking });
+    character.parts.set(key, part);
+    byCharacter.set(who.characterId, character);
+  };
+  for (const entry of view.beatVoices?.[content.id] ?? []) if (entry.read.state === "approved") add(entry.read.speaker ?? entry.speaker, entry.read.voiceMadeIn, entry.beatIndex, true);
+  for (const entry of view.voiceOvers?.[content.id] ?? []) if (entry.state === "approved") add(entry.reader, entry.voiceMadeIn, entry.beatIndex, false);
+  const sentences: string[] = [];
+  for (const [characterId, { name, parts }] of byCharacter) {
+    if (parts.size < 2) continue;
+    const would = view.cast?.find((member) => member.characterId === characterId)?.voice.wouldRead;
+    const wouldKey = would?.source === "hosted" && would.hosted ? `hosted:${would.hosted.provider}:${would.hosted.id}` : would?.source === "sample" && would.sampleAssetId ? `sample:${would.sampleAssetId}` : undefined;
+    const all = [...parts.values()].map((part) => ({ ...part, beats: part.beats.sort((a, b) => a.beat - b.beat) }));
+    const keep = all.find((part) => part.key === wouldKey) ?? [...all].sort((a, b) => b.beats.length - a.beats.length || a.beats[0].beat - b.beats[0].beat)[0];
+    const again = all.filter((part) => part !== keep).flatMap((part) => part.beats).sort((a, b) => a.beat - b.beat);
+    const voices = all.map((part) => `${part.label} (${beatList(part.beats.map((entry) => entry.beat))})`).join(" and ");
+    const how = again.map((entry) => `generate_voice_over with projectId ${projectId}, contentId ${content.id}, and beatIndex ${entry.beat}${entry.talking ? ", then its clip" : ""}`).join("; ");
+    sentences.push(
+      `${name}'s approved sound in episode ${episode.number} is in more than one voice, each still matching: ${voices}. Before offering the export, say so in one sentence (who, which voices, which beats) and offer to make ${beatList(again.map((entry) => entry.beat))} again in ${keep.label} (${how}), at a new cost; the export stays available as it is on the user's word.`,
+    );
+  }
+  return sentences.join("\n");
 }
 
 /** "beat 2", "beats 2 and 5", "beats 2, 3, and 5". */
@@ -777,9 +852,9 @@ function beatStage(episode: Episode, projectId: string, names: Map<string, strin
       // A flagged clip: what is wrong in one plain sentence, the one next step, and the export held back.
       const flag = problem
         ? [
-            voice.read.state === "stale"
+            voice.read.state === "stale" && voice.clip.readAssetId === voice.read.assetId
               ? `Beat ${n}'s approved clip was made from that read, so it is flagged too: the read is made again first, then the clip (generate_clip with contentId ${content.id} and beatIndex ${n}).`
-              : `${problem}\nTell the user in one plain sentence what is wrong, by name (whose voice, which read: the older one, or the one in the earlier voice), never ids; then offer only the next step below. The clip keeps its approval until a new one is approved, but it cannot be approved again.`,
+              : `${problem}\nTell the user in one plain sentence what is wrong, by name (what the clip's sound is: an older read, a read in an earlier voice, another beat's read, or audio that is no read of this line), never ids; then offer only the next step below. The clip keeps its approval until a new one is approved, but it cannot be approved again.`,
             exportHold(episode, view),
           ]
         : [];
@@ -828,9 +903,10 @@ function beatStage(episode: Episode, projectId: string, names: Map<string, strin
       guidance: `Beat ${voiceOver.beatIndex}'s line is a voice-over by ${speaker}, read off screen and mixed over its clip at export. Propose it: generate_voice_over with projectId ${projectId}, contentId ${content.id}, and beatIndex ${voiceOver.beatIndex}. If the user would rather skip it, the export works without it (assemble_ad with contentId ${content.id}; the beat keeps its ambient sound), and then the next episode.`,
     };
   }
+  const mixed = mixedVoices(episode, view, projectId);
   return withLength({
     stepId: "assemble",
-    guidance: `Every beat of episode ${episode.number} has its clip${content.shots.some((shot) => shot.voice.state === "approved") ? " and its voices" : ""}. Offer the export: assemble_ad with contentId ${content.id} (strategy component, captions on). An episode has no recording with cutaways.`,
+    guidance: `${mixed ? `${mixed}\n` : ""}Every beat of episode ${episode.number} has its clip${content.shots.some((shot) => shot.voice.state === "approved") ? " and its voices" : ""}. Offer the export: assemble_ad with contentId ${content.id} (strategy component, captions on). An episode has no recording with cutaways.`,
   });
 }
 
