@@ -25,12 +25,23 @@ import { exportSize } from "@creator-lab/core/domain/format";
 import { chapterLines, pieceTotals } from "@/lib/client/video";
 import { episodeLabel } from "@/lib/client/microdrama";
 import { clipProblem, outOfDateClips } from "@/lib/client/beat-voice";
+import { approvedVoiceOverProblem, outOfDateVoiceOvers, voiceOversOf } from "@/lib/client/voice-over";
 import { plain } from "@/lib/client/plain";
 import { cn } from "@creator-lab/ui/utils";
 
 /** A recording with cutaways is one recording of up to 60 s with up to 8 b-roll windows. */
 const CUTAWAYS_MAX_SECONDS = 60;
 const CUTAWAYS_MAX_BEATS = 8;
+
+/**
+ * "beat 1's approved clip is", "beat 3's voice-over is", "beat 1's approved clip and beat 3's
+ * voice-over are": what blocks an episode's export, for the sentence before the button.
+ */
+export function blockerList(blockers: readonly { beatIndex: number; what: string }[]): string {
+  const names = blockers.map((blocker) => `beat ${blocker.beatIndex}'s ${blocker.what}`);
+  const joined = names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+  return `${joined} ${names.length === 1 ? "is" : "are"}`;
+}
 
 export function ExportTab() {
   const { projectId, view, refresh, selectedContentId, selectContent } = useProject();
@@ -63,7 +74,13 @@ export function ExportTab() {
   // An episode: the beats whose approved clip the server says is out of date (A53) block the export.
   // Said before the click, from the state; the export is not held back, and the server's refusal
   // lands by the button.
-  const blockers = oneBuild ? outOfDateClips(view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices) : [];
+  // With an episode's approved voice-overs out of date (A55), named the same way.
+  const blockers = oneBuild
+    ? [
+        ...outOfDateClips(view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices).map((beat) => ({ beatIndex: beat.beatIndex, what: "approved clip", problem: clipProblem(beat) ?? "" })),
+        ...outOfDateVoiceOvers(voiceOversOf(view, content.id)).map((entry) => ({ beatIndex: entry.beatIndex, what: "voice-over", problem: approvedVoiceOverProblem(entry) ?? "" })),
+      ].sort((a, b) => a.beatIndex - b.beatIndex)
+    : [];
   const captionsValue = captions ?? content.cut.captions;
 
   async function move(position: number, by: number) {
@@ -141,7 +158,13 @@ export function ExportTab() {
                 <span className="font-medium">Beat {shot?.beatIndex}</span>
                 <span className="truncate text-muted-foreground">{beat?.onScreenText || beat?.visual}</span>
                 <span className="ml-auto">{shot?.clip.state === "approved" ? (
-                    blockers.some((beat) => beat.beatIndex === shot.beatIndex) ? <Badge variant="outline">Clip out of date</Badge> : <Badge variant="secondary">Clip approved</Badge>
+                    blockers.some((blocker) => blocker.beatIndex === shot.beatIndex && blocker.what === "approved clip") ? (
+                      <Badge variant="outline">Clip out of date</Badge>
+                    ) : blockers.some((blocker) => blocker.beatIndex === shot.beatIndex) ? (
+                      <Badge variant="outline">Voice-over out of date</Badge>
+                    ) : (
+                      <Badge variant="secondary">Clip approved</Badge>
+                    )
                   ) : <Badge variant="outline">No clip</Badge>}</span>
                 <Button size="icon-xs" variant="ghost" disabled={busy || position === 0} onClick={() => void move(position, -1)} aria-label={`Move beat ${shot?.beatIndex} earlier`}><ArrowUp /></Button>
                 <Button size="icon-xs" variant="ghost" disabled={busy || position === content.cut.order.length - 1} onClick={() => void move(position, 1)} aria-label={`Move beat ${shot?.beatIndex} later`}><ArrowDown /></Button>
@@ -154,11 +177,11 @@ export function ExportTab() {
         <div id="export-blockers" data-testid="episode-export-blockers">
           <Notice tone="warn">
             <p>
-              The episode cannot be exported yet: {blockers.length === 1 ? `beat ${blockers[0].beatIndex}'s approved clip is` : `the approved clips of beats ${blockers.map((beat) => beat.beatIndex).join(", ")} are`} out of date. {blockers.length === 1 ? "Make it again" : "Make them again"} on the Shots tab.
+              The episode cannot be exported yet: {blockerList(blockers)} out of date. {blockers.length === 1 ? "Make it again" : "Make them again"} on the Shots tab.
             </p>
             <ul className="mt-1 list-disc pl-5">
-              {blockers.map((beat) => (
-                <li key={beat.beatIndex}>{clipProblem(beat)}</li>
+              {blockers.map((blocker) => (
+                <li key={`${blocker.beatIndex}-${blocker.what}`}>{blocker.problem}</li>
               ))}
             </ul>
           </Notice>

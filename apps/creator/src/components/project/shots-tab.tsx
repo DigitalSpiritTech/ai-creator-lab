@@ -12,7 +12,8 @@
  */
 "use client";
 
-import { ChevronDown, ChevronRight, Clapperboard, ImagePlus, Mic } from "lucide-react";
+import { ChevronDown, ChevronRight, Clapperboard, ImagePlus, Mic, UserRound } from "lucide-react";
+import { plain } from "@/lib/client/plain";
 import { useEffect, useRef, useState } from "react";
 import { CandidateGrid } from "@/components/cards/candidate-grid";
 import { AssetMedia } from "@/components/media/asset-media";
@@ -29,7 +30,19 @@ import type { ContentFormat } from "@creator-lab/core/domain/format";
 import { GROUP_SHOTS_ABOVE, PATH_HINTS, aspectClass, formatSeconds, groupBySection, pieceTotals } from "@/lib/client/video";
 import { MICRODRAMA_COPY, episodeLabel, episodeLength, episodeLengthWarning } from "@/lib/client/microdrama";
 import { beatVoiceOf, episodeBeatStatus, outOfDateClips, readsNeededText } from "@/lib/client/beat-voice";
-import { BeatVoiceSteps } from "@/components/microdrama/beat-voice-steps";
+import { BeatVoiceSteps, OutOfDate } from "@/components/microdrama/beat-voice-steps";
+import {
+  VOICE_OVER_COPY,
+  approvedVoiceOverProblem,
+  voiceOverAction,
+  voiceOverCandidateOutOfDate,
+  voiceOverLine,
+  voiceOverOf,
+  voiceOverStatus,
+  voiceOversOf,
+  voiceOversOutOfDateText,
+} from "@/lib/client/voice-over";
+import { MICRODRAMA_PANELS } from "@creator-lab/content-microdrama";
 import type { PanelHost, PanelProps } from "@creator-lab/core/registry";
 import type { ProjectView } from "@/lib/client/types";
 
@@ -94,7 +107,8 @@ export function ShotsTab({ host }: Partial<PanelProps>) {
   const focus = focusedBeat?.contentId === content.id ? focusedBeat : null;
   // An episode: how many talking beats still need a read.
   const beatVoices = content.type === "episode" ? view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices : undefined;
-  const reads = content.type === "episode" ? readsNeededText(beatVoices) : null;
+  // With the episode's voice-overs out of date (A55): not done either.
+  const reads = content.type === "episode" ? [readsNeededText(beatVoices), voiceOversOutOfDateText(voiceOversOf(view, content.id))].filter(Boolean).join(" · ") || null : null;
   // An episode's approved clips the server says are out of date (A53): not counted as done.
   const staleClips = new Set(outOfDateClips(beatVoices).map((beat) => beat.beatIndex));
   // An episode: its length as made beside the planned one, and a warning past or near the limit (A51).
@@ -270,6 +284,10 @@ function ShotRow({
   // An episode's talking beat: the read, then the clip from it, as their own steps (A48).
   const beatVoice = content.type === "episode" && beat?.type === "talking" ? beatVoiceOf(view, contentId, shot.beatIndex) : null;
   const readFirst = !!beatVoice;
+  // An episode's b-roll or text-card beat with a line: its off-screen voice-over (A55), on the beat's own controls.
+  const voiceOverView = content.type === "episode" && voiceOver ? voiceOverOf(view, contentId, shot.beatIndex) : null;
+  const voiceOverProblem = voiceOverView ? approvedVoiceOverProblem(voiceOverView) ?? (voiceOverView.state === "stale" ? voiceOverView.problem : null) : null;
+  const noReader = !!voiceOverView && !voiceOverView.reader;
 
   async function ask(tool: "compose_still" | "generate_clip" | "generate_voice_over") {
     setBusy(true);
@@ -308,7 +326,9 @@ function ShotRow({
             {beat ? <Badge variant="secondary">{beat.purpose}</Badge> : null}
             {path ? <Badge variant="outline">{PATH_HINTS[path].label}</Badge> : null}
             {cast && cast.inFrame.length >= 2 ? <Badge variant="outline" data-testid="two-in-frame">{MICRODRAMA_COPY.twoInFrame}</Badge> : null}
-            <span className="text-xs font-normal text-muted-foreground">{beatVoice ? episodeBeatStatus(beatVoice, !!approvedStill, shotStatus(shot, beat)) : shotStatus(shot, beat)}</span>
+            <span className="text-xs font-normal text-muted-foreground">
+              {beatVoice ? episodeBeatStatus(beatVoice, !!approvedStill, shotStatus(shot, beat)) : voiceOverView ? voiceOverStatus(voiceOverView, shotStatus(shot, beat)) : shotStatus(shot, beat)}
+            </span>
           </div>
           {beat ? (
             <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
@@ -321,6 +341,24 @@ function ShotRow({
             </p>
           ) : null}
           {cast?.problem ? <p className="mt-1 text-xs text-destructive">{cast.problem}</p> : null}
+          {voiceOverView ? (
+            <div className="mt-1 space-y-1" data-testid="voice-over-status" data-state={voiceOverView.state}>
+              <p id={`voice-over-${contentId}-${shot.beatIndex}`} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                {voiceOverProblem ? <Badge variant="outline">Out of date</Badge> : null}
+                {voiceOverLine(voiceOverView)}
+              </p>
+              {voiceOverProblem ? (
+                <div id={`voice-over-problem-${contentId}-${shot.beatIndex}`}>
+                  <Notice tone="warn">{plain(voiceOverProblem)}</Notice>
+                </div>
+              ) : null}
+              {noReader && host ? (
+                <Button size="sm" variant="outline" onClick={() => host.openPanel(MICRODRAMA_PANELS.assets)} aria-describedby={`voice-over-${contentId}-${shot.beatIndex}`}>
+                  <UserRound /> {VOICE_OVER_COPY.openAssets}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           {shot.reframe ? (
             <p className="mt-1 text-xs text-muted-foreground">
               Plays the Video&apos;s horizontal clip, reframed to vertical at export around {Math.round(shot.reframe.focusX * 100)}% across. Move the crop on the Shorts tab.
@@ -346,16 +384,19 @@ function ShotRow({
           {!readFirst && (voiceOver || talkingTake) ? (
             <Button
               size="sm"
-              variant={voiceOver && approvedClip && !approvedVoice && !voices.length && !voicePending.length ? "default" : "outline"}
-              disabled={busy}
+              variant={(voiceOver && approvedClip && !approvedVoice && !voices.length && !voicePending.length) || voiceOverProblem ? "default" : "outline"}
+              disabled={busy || noReader}
               onClick={() => void ask("generate_voice_over")}
+              aria-describedby={voiceOverView ? [voiceOverProblem ? `voice-over-problem-${contentId}-${shot.beatIndex}` : "", `voice-over-${contentId}-${shot.beatIndex}`].filter(Boolean).join(" ") : undefined}
               title={
-                voiceOver
-                  ? "Read the line in the creator's voice, cloned from the first approved talking clip or the character's voice recording"
-                  : "Read this line in the cloned voice; the clip is then lip-synced to it, so every talking beat shares one voice"
+                voiceOverView
+                  ? undefined
+                  : voiceOver
+                    ? "Read the line in the creator's voice, cloned from the first approved talking clip or the character's voice recording"
+                    : "Read this line in the cloned voice; the clip is then lip-synced to it, so every talking beat shares one voice"
               }
             >
-              <Mic /> {voices.length || voicePending.length ? "Another recording" : voiceOver ? "Voice-over" : "Voice recording"}
+              <Mic /> {voiceOverView ? voiceOverAction(voiceOverView) : voices.length || voicePending.length ? "Another recording" : voiceOver ? "Voice-over" : "Voice recording"}
             </Button>
           ) : null}
         </div>
@@ -391,7 +432,17 @@ function ShotRow({
           {!readFirst && (voices.length || voicePending.length) ? (
             <div>
               <div className="mb-1 text-xs text-muted-foreground">{slotStatus(shot.voice, voiceOver ? "voice-over" : "voice recording")}</div>
-              <CandidateGrid assets={voices} pending={voicePending} approvedId={approvedVoice} onApprove={(asset) => approve("voice", asset)} compact className="lg:grid-cols-2" />
+              <CandidateGrid
+                assets={voices}
+                pending={voicePending}
+                approvedId={approvedVoice}
+                onApprove={(asset) => approve("voice", asset)}
+                // An episode's voice-over the server says is out of date is refused at approval (A55): marked, no Approve.
+                canApprove={voiceOverView ? (asset) => voiceOverCandidateOutOfDate(voiceOverView, asset.id) === null : undefined}
+                extra={voiceOverView ? (asset) => <OutOfDate problem={voiceOverCandidateOutOfDate(voiceOverView, asset.id)} /> : undefined}
+                compact
+                className="lg:grid-cols-2"
+              />
             </div>
           ) : null}
           {!stills.length && !stillPending.length && (readFirst || (!clips.length && !voices.length && !clipPending.length && !voicePending.length)) ? <p className="text-xs text-muted-foreground">No candidates yet.</p> : null}
