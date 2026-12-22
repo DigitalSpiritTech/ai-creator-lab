@@ -30,7 +30,7 @@ import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/
 export const generateTake = defineTool({
   name: "generate_take",
   description:
-    "Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). With an approved read (generate_voice_over with read true, approve kind read) it is a speech to video recording that follows the read: as long as the read, cut at its pauses into runs the recipe makes (each from the last frame of the one before, joined with hard cuts), the read itself as its sound (LTX 2.5 audio to video by default after a recipe you name and the project's preference); a read whose lines changed is refused. Without one, longer than the recipe makes in one run, it is proposed as a chained recording (segments from each other's last frames, stitched with short crossfades, the line shared out), priced as a whole; without a recipeId a recipe that cannot reach the length at all is passed over for one that can (never in a mode with its own default, such as the Quick Ad with a Comfy key: that is refused with the reason). B-roll is cut over some lines later from the edit decision list; the recording's sound is kept untouched. It lands in the Ad's take slot; approve one with approve kind take. Nothing runs until the proposal is accepted.",
+    "Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). With an approved read (generate_voice_over with read true, approve kind read) it is a speech to video recording that follows the read: as long as the read, cut at its pauses into runs the recipe makes (each from the last frame of the one before, joined with hard cuts), the read itself as its sound (LTX 2.5 audio to video by default after a recipe you name and the project's preference); a read whose lines changed is refused. A recipeId naming an image to video model makes it without the read instead, in that model's own voice, and the read stays approved (a preference or Settings default never does this). Without one, longer than the recipe makes in one run, it is proposed as a chained recording (segments from each other's last frames, stitched with short crossfades, the line shared out), priced as a whole; without a recipeId a recipe that cannot reach the length at all is passed over for one that can (never in a mode with its own default, such as the Quick Ad with a Comfy key: that is refused with the reason). B-roll is cut over some lines later from the edit decision list; the recording's sound is kept untouched. It lands in the Ad's take slot; approve one with approve kind take. Nothing runs until the proposal is accepted.",
   input: z
     .object({
       contentId: IdSchema,
@@ -48,8 +48,13 @@ export const generateTake = defineTool({
     const opening = script.beats.find((beat) => beat.type === "talking") ?? fail("invalid", "A talking recording needs a talking beat: the creator says the script on camera, and b-roll is cut in over it.");
     const shot = content.shots[opening.index - 1];
     if (!shot || shot.still.state !== "approved") fail("invalid", `Approve a still for beat ${opening.index}, the first talking beat; the talking recording starts from it.`);
+    // With an approved read the recording follows it (A41), unless this run names an image to video
+    // model: then it is made the way it was before reads, in the model's own voice, and the read stays
+    // approved (A42). Only the per-run choice does that; a preference or Settings default never does.
+    const approved = approvedRead(store, content);
+    const ownVoice = !!approved && !!input.recipeId && (await generation.recipes()).find((recipe) => recipe.id === input.recipeId)?.capability === "image_to_video";
+    const read = ownVoice ? undefined : approved;
     // A read made from lines that changed since is never used for the new ones (A40).
-    const read = approvedRead(store, content);
     if (read) assertReadMatches(store, read.asset, script);
     const lines = script.beats.filter((beat) => beat.spokenLine.trim()).map((beat) => ({ beatIndex: beat.index, text: beat.spokenLine.trim() }));
     const durationSeconds = Math.min(MAX_TAKE_SECONDS, script.beats.reduce((sum, beat) => sum + beat.durationSeconds, 0));
@@ -88,7 +93,7 @@ export const generateTake = defineTool({
       target: { kind: "take", contentId: content.id, slot: "clip" },
       aspectRatio: content.format,
       durationSeconds: length,
-      ...(read ? {} : withoutReadNote(store, content)),
+      ...(read ? {} : ownVoice ? { lead: OWN_VOICE_LEAD } : withoutReadNote(store, content)),
     });
     if (read) return buildProposal(context, spec(input.recipeId));
     try {
@@ -107,6 +112,10 @@ export const generateTake = defineTool({
     }
   },
 });
+
+/** What a recording proposal says when an image to video model was chosen for the run while a read is approved (A42). */
+export const OWN_VOICE_LEAD =
+  "This recording will carry the video model's own voice and will not use the approved read. The read stays approved: to make the recording from it, propose the recording again without choosing a model.";
 
 /**
  * What a recording proposal without an approved read says when the character has a hosted voice:
