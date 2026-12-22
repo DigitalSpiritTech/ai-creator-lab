@@ -75,7 +75,8 @@ Known limits:
 - A read longer than one run is cut in its pauses, and where none falls within a run the cut is made at the model's limit; this is checked offline and on an Ad's recording, not on an episode.
 - No cost has been measured for an episode. The per-run figures for Fish Audio S3 Pro and LTX 2.5 audio to video are the December 22 ones (docs/VERIFICATION.md).
 - A chain of segments paused for a reason that is not the budget still says to submit again, which cannot work (TASKS A54, open; it predates Microdrama and affects an episode's clip made in several segments the same way).
-- When this was written, the UI's words for an out-of-date off-screen voice-over (TASKS D28) and the assistant's handling of one (C25) were still being built. The server flags it, refuses to approve it, and refuses the export, naming the beat and what to do, so what you see may be the server's sentence and not a button.
+- The whole app has a minimum width of 1,024 pixels (`min-w-[1024px]` in the app layout), so on a narrower window every tab, the Microdrama ones included, scrolls sideways. This is not new; it predates Microdrama.
+- An off-screen voice-over that is out of date is shown on the Shots tab and blocks the export like a flagged clip (see the Microdrama walk in docs/TESTING.md); like the rest of Microdrama, none has been made on a real account.
 
 ## Gallery
 
