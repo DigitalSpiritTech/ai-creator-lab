@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { RunResult } from "@comfyorg/sdk";
 import sharp from "sharp";
-import { type WorkflowRecipe, VOICE_ID_SLOT, coveringLength, snapLength } from "@creator-lab/core/catalog";
+import { type WorkflowRecipe, VOICE_ID_SLOT, WorkflowGraphSchema, coveringLength, snapLength } from "@creator-lab/core/catalog";
 import type { GenerationProposal, Job } from "@creator-lab/core/domain/job";
 import type { ProviderVoice } from "@creator-lab/core/domain/library";
 import type { BeatInput } from "@creator-lab/core/domain/script";
@@ -31,8 +31,9 @@ import { RouterExecutor } from "@creator-lab/executors";
 import { decodedAudioSeconds, ffmpegPath, probeVideo } from "@creator-lab/executors/media";
 import type { RouterModelsPort } from "@creator-lab/executors/router";
 import type { GenerationRequest } from "@creator-lab/executors/types";
-import { type CloudJobHandle, type WorkflowClient, WorkflowExecutor, type WorkflowHandle, scaleByLength } from "@creator-lab/executors/workflow";
+import { type CloudJobHandle, type WorkflowClient, WorkflowExecutor, type WorkflowHandle, planWorkflow, scaleByLength } from "@creator-lab/executors/workflow";
 import { CONTINUES_FROM, SETS_UP } from "@creator-lab/recipes/chain";
+import { defaultRecipes } from "@creator-lab/recipes/defaults";
 import { FISH_S3_PRO_ID } from "@creator-lab/recipes/voices";
 import { resolveMediaPath } from "@/server/media/paths";
 import { audioCodecOf } from "@/server/media/read";
@@ -446,11 +447,30 @@ describe("A50: the first real run of one voice, up to the network", () => {
     const readId = await readOnRouter(s);
     const { frames } = await recordingOnWorkflow(s, readId, "wan-2.2-s2v");
     t.diagnostic(`Wan frames asked and kept per segment: ${JSON.stringify(frames)}`);
-    // Wan's sidecar snaps the length to 4n+1 without the cover rule, so a segment can come back up to
-    // two frames short of its slice; the join then holds its last frame (reported in A50).
-    for (const { asked, kept } of frames) assert.ok(kept - asked <= 2, `${asked} frames made for ${kept} kept`);
-    // For instance a 74-frame slice asks for 73 frames: one short, held at the join.
-    assert.equal(snapLength(74, "4n+1", 77), 73);
+    // B43: Wan's frames cover each slice too (4n+1, rounded up): the join trims, never holds a frame.
+    assert.equal(s.video.sidecar.limits.length?.cover, true);
+    for (const { asked, kept } of frames) assert.ok(asked >= kept, `${asked} frames made for ${kept} kept`);
+  });
+
+  test("B43: every slice of a read Wan 2.2 S2V can be given is covered, so a 74-frame slice asks for at least 74", async () => {
+    const recipes = await defaultRecipes(workflowsDir, { mocks: false });
+    const wan = recipes.find((recipe) => recipe.id === "wan-2.2-s2v") as WorkflowRecipe;
+    const graph = WorkflowGraphSchema.parse(JSON.parse(await readFile(join(workflowsDir, wan.file), "utf8")));
+    const fps = wan.sidecar.limits.fps!;
+    const max = wan.sidecar.limits.length!.max!;
+    // A segment's length as the read's cuts give it (whole frames, in seconds to the millisecond) and as the join keeps it.
+    const asked = (slice: number) => planWorkflow(wan, { prompt: "Talk.", images: ["still.png"], audio: "slice.wav", aspectRatio: "9:16", durationSeconds: Math.round((slice / fps) * 1000) / 1000 }, graph, 1).length!;
+    assert.ok(asked(74) >= 74, `a 74-frame slice asks for ${asked(74)}`);
+    assert.equal(asked(74), 77);
+    assert.equal(snapLength(74, "4n+1", 77), 73, "the nearest 4n+1 is one short: what the join held before B43");
+    for (let slice = 1; slice <= max; slice++) {
+      const frames = asked(slice);
+      const kept = Math.max(1, Math.round((Math.round((slice / fps) * 1000) / 1000) * fps));
+      assert.equal(kept, slice);
+      assert.ok(frames >= kept && frames <= max && (frames - 1) % 4 === 0 && frames - kept < 4, `${slice} frames: asks for ${frames}`);
+    }
+    // Past one run it is refused, never cut: a longer recording is chained.
+    assert.throws(() => planWorkflow(wan, { prompt: "Talk.", images: ["still.png"], audio: "slice.wav", aspectRatio: "9:16", durationSeconds: 78 / fps }, graph, 1), /needs 81 frames; Wan 2\.2 S2V speech to video on Comfy Cloud makes at most 77/);
   });
 
   test("an audio-driven chain from before reads (a long talking beat in speech mode) is estimated on a workflow too", async () => {
@@ -476,5 +496,15 @@ describe("A50: the first real run of one voice, up to the network", () => {
     const estimates = s.log.slice(before).filter((entry) => entry.step === "estimate" && chain.segments.some((segment) => segment.requestId === entry.requestId));
     assert.equal(estimates.length >= chain.segments.length, true, "every segment priced");
     for (const segment of chain.segments) assert.ok(segment.audio && segment.jobId, `segment ${segment.index} ran on its slice`);
+    // B43 on this older path: each segment's frames cover its slice of the voice (rounded up to 4n+1),
+    // where before they snapped to the nearest. The crossfade stitch places each segment by the length
+    // it came back at, so the later segments now start up to 0.25 s after their slice of the voice.
+    const sent = s.comfy.sent.slice(-chain.segments.length);
+    const fps = s.video.sidecar.limits.fps!;
+    for (const [position, segment] of chain.segments.entries()) {
+      const asked = Number(s.comfy.slot(sent[position], "length"));
+      assert.equal(asked, coveringLength(segment.durationSeconds, fps, "4n+1"), `segment ${segment.index}`);
+      assert.ok(asked / fps >= segment.durationSeconds && asked / fps - segment.durationSeconds < 4 / fps, `segment ${segment.index}: ${asked} frames for ${segment.durationSeconds} s`);
+    }
   });
 });

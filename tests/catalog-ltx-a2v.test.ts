@@ -216,10 +216,24 @@ describe("the audio-driven chain", () => {
     assert.equal(resolveLengthStrategy(ltx, 60).kind, "chained", "a 60 s recording fits 13 segments");
   });
 
-  test("other recipes keep their half second of slack", async () => {
+  test("Wan 2.2 S2V covers its recording too (B43); recipes without the rule keep their half second of slack", async () => {
     const recipes = await defaultRecipes(workflowsDir, { mocks: true });
-    const wan = recipes.find((entry) => entry.id === "wan-2.2-s2v")!;
-    assert.equal(coversRecording(wan), false);
-    assert.equal(resolveLengthStrategy(wan, 5).kind, "native");
+    const byId = (id: string) => recipes.find((entry) => entry.id === id)!;
+    const wan = byId("wan-2.2-s2v");
+    assert.equal(coversRecording(wan), true);
+    assert.equal(resolveLengthStrategy(wan, 4.81).kind, "native", "77 frames at 16 fps");
+    assert.equal(resolveLengthStrategy(wan, 5).kind, "chained", "past 77 frames the speech would run past the last frame");
+    // A single speech-mode clip rounds up to the next 4n+1 instead of to the nearest: 3.1 s is 53 frames (49 before).
+    assert.ok(wan.kind === "workflow");
+    const wanGraph = WorkflowGraphSchema.parse(read("wan-2.2-s2v.api.json"));
+    const wanFrames = (seconds: number) => planWorkflow(wan, speechInput(seconds), wanGraph, 1).length;
+    assert.equal(wanFrames(3.1), 53);
+    assert.equal(snapLength(3.1 * 16, "4n+1", 77), 49);
+    assert.equal(wanFrames(4.81), 77);
+    assert.throws(() => planWorkflow(wan, speechInput(4.9), wanGraph, 1), /4\.9 s needs 81 frames; Wan 2\.2 S2V speech to video on Comfy Cloud makes at most 77 \(4\.81 s\)/);
+    for (const id of ["ltx-2.5-i2v", "wan-2.2-i2v", "minimax-h3-i2v"]) {
+      assert.equal(coversRecording(byId(id)), false, id);
+      assert.equal(resolveLengthStrategy(byId(id), nativeMaxSeconds(byId(id))! + 0.4).kind, "native", id);
+    }
   });
 });
