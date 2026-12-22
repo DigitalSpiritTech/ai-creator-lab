@@ -76,7 +76,7 @@ const TITLES: Record<string, (input: Dict, output: Dict) => string> = {
   refine_still: () => "Proposed a refined still",
   generate_clip: (input) => join([input.mode === "speech" ? "Proposed a lip-synced clip" : input.mode === "first_last" ? "Proposed a first-and-last clip" : "Proposed a clip", beat(input)]).replace(" · ", " for "),
   extract_voice_sample: () => "Took the voice sample from the clip",
-  generate_voice_over: (input) => join(["Proposed a voice recording", beat(input)]).replace(" · ", " for "),
+  generate_voice_over: (input) => (input.read === true ? "Proposed the read: every line in one voice" : join(["Proposed a voice recording", beat(input)]).replace(" · ", " for ")),
   approve: (input) => join([`Approved the ${str(input.kind) ?? "candidate"}`, beat(input)]).replace(" · ", " for "),
   archive_asset: () => "Archived an asset",
   delete_asset_everywhere: () => "Deleted an asset everywhere",

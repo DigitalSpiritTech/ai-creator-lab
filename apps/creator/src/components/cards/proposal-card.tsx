@@ -77,16 +77,22 @@ export function imageReferences(proposal: Pick<GenerationProposal, "references" 
   return proposal.references.filter((reference) => reference.role !== "voice" && !isClip(reference, proposal.capability)).length;
 }
 
-/** What the card's recipe menu asks: the step, and for a voice-over the sample each recipe is checked against. */
+/**
+ * What the card's recipe menu asks: the step, and for a voice-over the sample or the hosted voice
+ * (`slots.voiceId`) each recipe is checked against, so a cloning recipe is not listed as fitting a
+ * read in a hosted voice and then refused on selection.
+ */
 export function recipeOptionsQuery(proposal: Pick<GenerationProposal, "capability" | "references" | "aspectRatio" | "slots">): RecipeOptionsQuery {
   // A voice-over's one reference is its sample, whatever role it was pinned with.
   const sample = proposal.capability === "text_to_speech" ? (proposal.references.find((reference) => reference.role === "voice") ?? proposal.references[0]) : undefined;
+  const voiceId = proposal.capability === "text_to_speech" ? String(proposal.slots?.voiceId ?? "").trim() : "";
   return {
     capability: proposal.capability,
     references: imageReferences(proposal),
     ...(proposal.aspectRatio ? { aspectRatio: proposal.aspectRatio } : {}),
     ...(sample ? { voiceAssetId: sample.assetId } : {}),
     ...(sample && String(proposal.slots?.refText ?? "").trim() ? { refTextGiven: true } : {}),
+    ...(voiceId ? { voiceId } : {}),
   };
 }
 

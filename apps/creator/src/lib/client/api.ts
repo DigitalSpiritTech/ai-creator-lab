@@ -107,13 +107,17 @@ export function rerenderProposal(proposal: GenerationProposal, recipeId: string,
   return sendJson(`/api/projects/${proposal.projectId}/proposals/rerender`, { proposal, recipeId, ...(count ? { count } : {}) });
 }
 
-/** A recipe selector query: a capability, reference count, and (optionally) the aspect ratio or voice sample, or a candidate's own job. */
-export type RecipeOptionsQuery = { capability: string; references: number; aspectRatio?: string; voiceAssetId?: string; refTextGiven?: boolean } | { assetId: string };
+/**
+ * A recipe selector query: a capability, reference count, and (optionally) the aspect ratio, the voice
+ * sample, or the hosted voice a voice-over is read in (`voiceId`, so cloning recipes are not offered
+ * for it), or a candidate's own job.
+ */
+export type RecipeOptionsQuery = { capability: string; references: number; aspectRatio?: string; voiceAssetId?: string; refTextGiven?: boolean; voiceId?: string } | { assetId: string };
 
 /** The query string for `getRecipeOptions`. */
 export function recipeOptionsParams(query: RecipeOptionsQuery): string {
   if ("assetId" in query) return new URLSearchParams({ assetId: query.assetId }).toString();
-  return new URLSearchParams({ capability: query.capability, references: String(query.references), ...(query.aspectRatio ? { aspectRatio: query.aspectRatio } : {}), ...(query.voiceAssetId ? { voiceAssetId: query.voiceAssetId } : {}), ...(query.refTextGiven ? { refTextGiven: "1" } : {}) }).toString();
+  return new URLSearchParams({ capability: query.capability, references: String(query.references), ...(query.aspectRatio ? { aspectRatio: query.aspectRatio } : {}), ...(query.voiceAssetId ? { voiceAssetId: query.voiceAssetId } : {}), ...(query.voiceId ? { voiceId: query.voiceId } : {}), ...(query.refTextGiven ? { refTextGiven: "1" } : {}) }).toString();
 }
 
 /** What the recipe selector lists: for a capability, reference count, and ratio, or for a candidate's own job. */
