@@ -16,8 +16,8 @@ import { FilePlus2, FileText, Link2, Plus, Save, Trash2 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import type { PanelProps } from "@creator-lab/core/registry";
 import { MICRODRAMA_PANELS, MICRODRAMA_TOOLS } from "@creator-lab/content-microdrama";
-import { outOfDateClips, readsNeededText } from "@/lib/client/beat-voice";
-import { voiceOversOf, voiceOversOutOfDateText } from "@/lib/client/voice-over";
+import { clipsOutOfDateCount, readsNeededText } from "@/lib/client/beat-voice";
+import { voiceOversOutOfDateCount } from "@/lib/client/voice-over";
 import { plain } from "@/lib/client/plain";
 import { busyProps, focusedControl, keepFocus } from "@/lib/client/focus";
 import type { Series } from "@creator-lab/content-microdrama/series";
@@ -269,10 +269,13 @@ function LengthWarning({ episode }: { episode: Parameters<typeof episodeLengthWa
 
 function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesNavigation }) {
   const { view, projectId, refresh } = useProject();
-  // A planned episode: how many of its talking beats still need a read (A48), and its out-of-date clips (A53).
+  // A planned episode: how many of its talking beats still need a read (A48), and what is out of date:
+  // its approved clips and voice-overs, as the server counts them for the episode list (A58).
   const voices = row.state === "planned" ? view.summaries.find((entry) => entry.contentId === row.episode.contentId)?.beatVoices : undefined;
-  // …and its off-screen voice-overs out of date (A55), which are not done either.
-  const reads = row.state === "planned" ? [readsNeededText(voices), voiceOversOutOfDateText(voiceOversOf(view, row.episode.contentId))].filter(Boolean).join(" · ") || null : null;
+  const reads =
+    row.state === "planned"
+      ? [readsNeededText(voices, { clipsOutOfDate: row.episode.clipsOutOfDate }) ?? (row.episode.clipsOutOfDate ? clipsOutOfDateCount(row.episode.clipsOutOfDate) : null), voiceOversOutOfDateCount(row.episode.voiceOversOutOfDate)].filter(Boolean).join(" · ") || null
+      : null;
   const [untieError, setUntieError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const errorId = useId();
@@ -306,7 +309,7 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
             <Badge variant="outline">{row.state === "script" ? COPY.scriptNotPlanned : COPY.noScript}</Badge>
           )}
         </div>
-        {row.state === "planned" ? <p className="text-muted-foreground">{episodeProgress(row.episode, outOfDateClips(voices).length)}</p> : null}
+        {row.state === "planned" ? <p className="text-muted-foreground">{episodeProgress(row.episode)}</p> : null}
         {row.state === "planned" ? <LengthWarning episode={row.episode} /> : null}
         {reads ? (
           <p className="text-muted-foreground" data-testid="episode-reads">

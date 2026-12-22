@@ -316,9 +316,10 @@ export function scriptChoiceLabel(entry: ScriptEpisode, outline: readonly Outlin
 }
 
 /** "4 beats · 8 s · stills 4 of 4 approved · clips 2 of 4 approved". */
-export function episodeProgress(episode: EpisodeView, clipsOutOfDate = 0): string {
+export function episodeProgress(episode: EpisodeView, clipsOutOfDate = episode.clipsOutOfDate): string {
   const beats = `${episode.beatCount} beat${episode.beatCount === 1 ? "" : "s"}`;
-  // An approved clip the server says is out of date (A53) is not done: it is counted apart.
+  // An approved clip the server says is out of date (A53) is not done: it is counted apart, from the
+  // server's own count on the episode list (A58).
   const done = Math.max(0, episode.clipsApproved - clipsOutOfDate);
   const stale = clipsOutOfDate ? ` (${clipsOutOfDate} more out of date)` : "";
   return `${beats} · ${episodeLength(episode)} · stills ${episode.stillsApproved} of ${episode.beatCount} approved · clips ${done} of ${episode.beatCount} approved${stale}`;

@@ -57,7 +57,10 @@ export const VOICE_OVER_COPY = {
 export function voiceOverLine(entry: VoiceOver): string {
   if (!entry.reader) return VOICE_OVER_COPY.noReader(entry.beatIndex);
   const who = entry.readerNamed ? `${entry.reader.name} (the beat's speaker)` : `${entry.reader.name}, the project's first character (the beat names no speaker)`;
-  const shown = entry.voiceLabel ? ` The ${entry.state === "approved" || (entry.state === "stale" && entry.assetId) ? "approved" : "newest"} voice-over is in ${entry.voiceLabel}.` : "";
+  // A clone made in place of a hosted voice says which (A58's `standsInFor`).
+  const made = entry.voiceMadeIn;
+  const label = made?.kind === "sample" && made.standsInFor ? `a clone of ${entry.reader.name}'s voice sample in place of ${made.standsInFor.label}` : entry.voiceLabel;
+  const shown = label ? ` The ${entry.state === "approved" || (entry.state === "stale" && entry.assetId) ? "approved" : "newest"} voice-over is in ${label}.` : "";
   return `Read off screen by ${who}.${shown}`;
 }
 
@@ -74,6 +77,10 @@ export function voiceOverStatus(entry: VoiceOver, fallback: string): string {
 
 /** "1 approved voice-over is out of date", or null. */
 export function voiceOversOutOfDateText(entries: readonly VoiceOver[] | undefined): string | null {
-  const count = outOfDateVoiceOvers(entries).length;
+  return voiceOversOutOfDateCount(outOfDateVoiceOvers(entries).length);
+}
+
+/** The same words from a count (the server's `episodes[].voiceOversOutOfDate`, A58). */
+export function voiceOversOutOfDateCount(count: number): string | null {
   return count ? `${count} approved voice-over${count === 1 ? " is" : "s are"} out of date` : null;
 }
