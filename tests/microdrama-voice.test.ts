@@ -244,7 +244,7 @@ describe("the clip from the read (A48)", () => {
     );
   });
 
-  test("the purpose default is LTX 2.5 audio to video, labelled unverified, after a recipe named and the project's preference", async () => {
+  test("the purpose default is LTX 2.5 audio to video (verified December 22, so no unverified label), after a recipe named and the project's preference", async () => {
     const s = await spareKey();
     await s.approveRead(1, await s.read(1));
     const keyed = s.keyed();
@@ -252,7 +252,7 @@ describe("the clip from the read (A48)", () => {
     assert.ok(result.ok, result.ok ? "" : result.failure.message);
     const ltx = result.output as GenerationProposal;
     assert.equal(ltx.recipeId, "ltx-2.5-a2v");
-    assert.match(ltx.estimate.note, /Not verified on a real account yet\./);
+    assert.doesNotMatch(ltx.estimate.note, /Not verified/, "both recipes of the path are verified since the December 22 run");
     assert.match(ltx.estimate.note, /Clip from beat 1's approved read: One run/);
     const named = await callTool(keyed, "generate_clip", { contentId: s.content.id, beatIndex: 1, recipeId: "mock-speech-to-video" });
     assert.equal(named.ok && (named.output as GenerationProposal).recipeId, "mock-speech-to-video", "a recipe named for the run comes first");
