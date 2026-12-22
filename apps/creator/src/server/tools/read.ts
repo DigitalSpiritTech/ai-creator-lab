@@ -12,7 +12,7 @@ import type { ContentPiece } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import { type CharacterItem, type ProviderVoice, ProviderVoiceSchema } from "@creator-lab/core/domain/library";
-import { readMismatch, scriptReadLines, staleCardMessage, staleReadMessage } from "@creator-lab/core/domain/read";
+import { readMismatch, scriptReadLines, staleCardMessage, staleReadMessage, staleRecordingMessage } from "@creator-lab/core/domain/read";
 import type { Script } from "@creator-lab/core/domain/script";
 import type { SpokenLine } from "@creator-lab/core/domain/shot-spec";
 import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
@@ -72,6 +72,30 @@ export function assertCardMatchesScript(store: Store, proposal: Pick<GenerationP
     if (read && read.kind === "audio" && readLinesOf(store, read)) assertReadMatches(store, read, script);
   }
   const stale = staleCardMessage(spec.kind, spec.lines, scriptReadLines(script));
+  if (stale) fail("conflict", stale);
+}
+
+/**
+ * The lines a talking recording was made for: its chain's spec (a chained recording, with or without
+ * a read) or its job's; undefined for an upload or a recording made before its lines were recorded.
+ */
+export function recordingLinesOf(store: Store, asset: Asset): SpokenLine[] | undefined {
+  if (asset.provenance.source !== "generated") return undefined;
+  const job = store.jobs.get(asset.provenance.jobId);
+  if (!job) return undefined;
+  const spec = store.chains.forJob(job)?.chain.spec ?? job.request.spec;
+  return spec?.kind === "take" ? spec.lines : undefined;
+}
+
+/**
+ * Refuses approving a talking recording made for lines that changed since (A45), in the read's
+ * words, whether or not it was made from a read. A recording whose lines are not known is approved
+ * as before.
+ */
+export function assertRecordingMatches(store: Store, asset: Asset, script: Script): void {
+  const lines = recordingLinesOf(store, asset);
+  if (!lines) return;
+  const stale = staleRecordingMessage(lines, scriptReadLines(script));
   if (stale) fail("conflict", stale);
 }
 

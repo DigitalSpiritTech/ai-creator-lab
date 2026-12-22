@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
-import { addTakeCandidates } from "@creator-lab/core/domain/content";
+import { addTakeCandidates, approveTake } from "@creator-lab/core/domain/content";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import type { CharacterItem } from "@creator-lab/core/domain/library";
 import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
@@ -523,7 +523,7 @@ describe("the recording path picks up where the project is", () => {
     assert.match(older.prompt, /edit list v1 for script v1 \(out of date: it was drafted for another recording\)/);
   });
 
-  test("a changed line withdraws the recording, and an old recording approved again leaves the edit list on the older script", async () => {
+  test("a changed line withdraws the recording, and an old recording approved before A45 leaves the edit list on the older script", async () => {
     const harness = cutawayHarness();
     const { project } = harness;
     const contentId = await adWithApprovedStills(harness);
@@ -541,7 +541,10 @@ describe("the recording path picks up where the project is", () => {
     assert.match(withdrawn.stage.guidance, /The script's lines changed after the recording was approved \(the Ad is at script version 2\), so its approval was withdrawn/);
     assert.match(withdrawn.stage.guidance, new RegExp(`generate_take with contentId ${contentId}`));
 
-    await seed(harness, "approve", { kind: "take", contentId, assetId: takeId, archiveSiblings: false });
+    // Since A45 approving it again is refused; an approval saved before then is what is left to read.
+    const refused = await callTool(harness.tools, "approve", { kind: "take", contentId, assetId: takeId, archiveSiblings: false });
+    assert.match(refused.ok ? "" : refused.failure.message, /^The recording says the lines as they were before beat 3 changed/);
+    harness.store.content.update(approveTake(harness.store.content.getRequired(contentId), takeId, harness.tools.now()).content);
     const stale = stage(harness);
     assert.equal(stale.stage.title, "Recording with cutaways: the edit list", "its transcript is still there, so the list is drafted again");
     assert.match(stale.stage.guidance, /out of date: it was drafted for script version 1 and the Ad is at version 2/);
