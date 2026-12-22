@@ -154,6 +154,8 @@ export async function generateAssets(
     kind?: AssetKind;
     count?: number;
     inputs?: JobInput[];
+    /** For a video: whether it has a sound track (default true; false is a silent clip). */
+    hasAudio?: boolean;
   },
 ): Promise<{ job: Job; assetIds: string[] }> {
   const kind = options.kind ?? "image";
@@ -192,7 +194,7 @@ export async function generateAssets(
             durationSeconds: 5,
             frameRate: 24,
             frameCount: 121,
-            hasAudio: true,
+            hasAudio: options.hasAudio ?? true,
             posterPng: new TextEncoder().encode(`poster-${index}`),
           }
         : undefined,

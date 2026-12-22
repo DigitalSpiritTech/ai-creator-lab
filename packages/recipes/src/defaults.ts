@@ -20,6 +20,7 @@ import {
 } from "@creator-lab/core/catalog";
 import { loadWorkflowRecipes, type WorkflowMeta } from "./workflows";
 import { GEMINI_RATIOS, OPENAI_CUSTOM_SIZES, OPENAI_MAX_IMAGES, geminiImageFieldMap, openaiImageFieldMap } from "./router-fieldmaps";
+import { FISH_TRANSCRIBE_ID } from "./transcription";
 
 export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "z-image-turbo-t2i": {
@@ -231,6 +232,22 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     // "ref_text is required when x_vector_only_mode=False (ICL mode)". x_vector_only has no logged run.
     voiceSampleNeedsTranscript: true,
     notes: "1.7B model; needs the words spoken in the sample (a talking clip's line), passed as refText from the sample itself. An uploaded recording has no transcript, so it cannot use this recipe.",
+  },
+  // Transcription (B32). VERIFICATION: the December 20 13:35 run through transcribe_take, 16.99 s of
+  // mono FLAC for 0.08 credits by the balance (3177.70 to 3177.62), about 0.28 credits a minute, in
+  // line with Fish's listed rate of about 0.30 a minute until January 1, 2027. The listed rate after
+  // that is 0.8 credits a minute, so the ceiling is 1.5 times 0.8 = 1.2 credits (0.00571 USD), rounded
+  // up to 0.006 USD (1.26 credits) per started minute, scaled by the recording's started minutes at
+  // estimate time; it stays above the cost on either side of the price change. No chained recording,
+  // recording past one minute, speech under music, or language but English has been run.
+  [FISH_TRANSCRIBE_ID]: {
+    title: "Fish Audio transcribe-2-pro (partner node) on Comfy Cloud",
+    verified: "2026-12-20",
+    costHint: "0.08 credits for 17 s on Dec 20 (0.28 a minute). Reserves 1.26 credits (0.006 USD) a started minute: 1.5 x the 0.8 a minute Fish lists from Jan 1, 2027, rounded up.",
+    ceilingUsd: 0.006,
+    tags: ["offered"],
+    notes:
+      "Word timestamps for a recording with cutaways. A partner node, so it needs a Comfy Cloud plan with API access and runs on Comfy Cloud only, never on a self-hosted ComfyUI or a deployment; the Comfy key goes with the submission. Fish lists 0.8 credits a minute (about 0.30 until January 1, 2027). Words come back without punctuation; the plain text keeps it.",
   },
   "ltx-2.5-i2v": {
     title: "LTX 2.5 image to video on Comfy Cloud",
@@ -609,8 +626,8 @@ export const DEFAULT_RECIPE_IDS: Partial<Record<Capability, { primary: string; s
   text_to_video: { primary: "wan-2.2-t2v", hosted: "router-ltx-2.5-fast", mock: "mock-text-to-video" },
   speech_to_video: { primary: "wan-2.2-s2v", mock: "mock-speech-to-video" },
   text_to_speech: { primary: "chatterbox-turbo-tts", siblings: ["qwen3-tts-voice-clone"], mock: "mock-text-to-speech" },
-  // Both Whisper recipes are planned (`./transcription`), not in the catalog yet; picking falls through to the mock.
-  speech_to_text: { primary: "whisper-transcribe-cloud", hosted: "router-whisper-transcribe", mock: "mock-speech-to-text" },
+  // Fish Audio on Comfy Cloud (the December 17 choice); open-weights Whisper is planned (`./transcription`).
+  speech_to_text: { primary: FISH_TRANSCRIBE_ID, mock: "mock-speech-to-text" },
 };
 
 /**

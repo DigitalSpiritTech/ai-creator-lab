@@ -67,8 +67,23 @@ function workflowTargets(config: ExecutorConfig, apiKey: string | undefined): ((
       client = build(backend.kind === "cloud" ? null : backend.baseUrl, key, backend);
       clients.set(cacheKey, client);
     }
-    return { client, label: backend.label, freeFor: (recipeId) => runsFreeOn(recipeId, backend) };
+    // Partner nodes are authenticated with the key on Comfy Cloud only; never on a deployment or a self-hosted ComfyUI.
+    const partnerKey = backend.kind === "cloud" && key ? () => key : undefined;
+    return { client, label: backend.label, freeFor: (recipeId) => runsFreeOn(recipeId, backend), ...(partnerKey ? { partnerKey } : {}) };
   };
+}
+
+/**
+ * The partner-node key for the COMFY_BASE_URL client: the Comfy key when that client is Comfy Cloud
+ * (the variable blank or naming Cloud itself), else nothing, so a graph with partner nodes is refused
+ * on a deployment or a self-hosted proxy.
+ */
+export function legacyPartnerKey(apiKey: string | undefined, env: Record<string, string | undefined> = process.env): (() => string | undefined) | undefined {
+  if (!apiKey) return undefined;
+  const raw = env.COMFY_BASE_URL?.trim();
+  if (!raw) return () => apiKey;
+  const parsed = normalizeBackendUrl(raw);
+  return parsed.ok && parsed.url === COMFY_CLOUD_URL ? () => apiKey : undefined;
 }
 
 /**
@@ -111,6 +126,7 @@ export function createExecutors(config: ExecutorConfig): ExecutorSet {
           jobs: config.jobs,
           mediaRoot: config.mediaRoot,
           client: defaultClient,
+          partnerKey: defaultClient ? legacyPartnerKey(apiKey) : undefined,
           targets,
           workflowsDir: config.workflowsDir,
         })

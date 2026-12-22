@@ -66,6 +66,7 @@ const EXPECTED: Record<string, string[]> = {
   "ltx-2.5-flf2v": ["9:16", "16:9", "1:1"],
   "chatterbox-turbo-tts": [],
   "qwen3-tts-voice-clone": [],
+  "fish-audio-transcribe-2-pro": [],
   "router-nano-banana-2.1-edit": GEMINI,
   "router-nano-banana-pro-edit": GEMINI,
   "router-nano-banana-pro-t2i": GEMINI,

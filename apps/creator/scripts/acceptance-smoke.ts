@@ -501,7 +501,28 @@ async function runChainedTake(client: Client) {
   check(assembled.export.status === "completed" && assembled.asset, `the chained recording exported (${assembled.export.status === "failed" ? assembled.export.error : assembled.export.status})`);
   check(Math.abs(assembled.asset.video!.durationSeconds - take.video.durationSeconds) < 0.15, "the export runs as long as the stitched clip");
   step(client, `chained recording: 10 s on a 5 s mock model as 2 segments (${take.video.durationSeconds.toFixed(2)} s), approved and exported`);
+  await draftOnChainedRecording(client, projectId, content.id);
   return { projectId, takeId, sha256: take.sha256 };
+}
+
+/**
+ * A35: the same one-beat Ad as a recording with cutaways. Its chained recording is a whole number of
+ * frames but not of milliseconds, and its one talking beat has on-screen text, so the drafted
+ * caption runs to the recording's end: it must save, ending at the recording's last millisecond.
+ */
+async function draftOnChainedRecording(client: Client, projectId: string, contentId: string): Promise<void> {
+  const proposal = await client.tool<GenerationProposal>("generate_take", { contentId, recipeId: "mock-image-to-video" }, projectId);
+  const recordingId = await client.submitTake(projectId, contentId, proposal, "take");
+  await client.tool("approve", { kind: "take", contentId, assetId: recordingId }, projectId);
+  const state = await client.tool<{ assets: Asset[] }>("get_project_state", { projectId }, projectId);
+  const length = state.assets.find((asset) => asset.id === recordingId)?.video?.durationSeconds ?? 0;
+  check(length > 0 && Math.round(length * 1000) !== length * 1000, `the chained recording is not a whole number of milliseconds (${length} s)`);
+  const transcribe = await client.tool<GenerationProposal>("transcribe_take", { contentId, recipeId: "mock-speech-to-text" }, projectId);
+  await client.submit(projectId, transcribe);
+  const drafted = await client.tool<{ edl: Edl; version: number }>("save_edl", { contentId }, projectId);
+  const last = drafted.edl.captions.at(-1);
+  check(drafted.version === 1 && last?.text === TAKE_BEAT.onScreenText && last?.end === Math.floor(length * 1000) / 1000, `the list drafts on it, its caption ending at the recording's last millisecond (${last?.end} of ${length} s)`);
+  step(client, `recording with cutaways on a ${length} s chained recording: the list drafted, its caption ending at ${last?.end} s`);
 }
 
 async function confirmTakeAfterRestart(client: Client, take: Awaited<ReturnType<typeof runChainedTake>>, how: string): Promise<void> {

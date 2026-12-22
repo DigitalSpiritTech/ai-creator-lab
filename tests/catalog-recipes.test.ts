@@ -48,6 +48,7 @@ const NAMES = [
   "chatterbox-turbo-tts",
   "qwen3-tts-voice-clone",
   "wan-2.2-s2v",
+  "fish-audio-transcribe-2-pro",
 ];
 
 test("every starter sidecar parses and matches its workflow graph", () => {
@@ -122,6 +123,7 @@ test("starter recipes match the spike: verified defaults per MVP capability, unv
   assert.deepEqual(summary, {
     "chatterbox-turbo-tts": ["workflow", "text_to_speech", "2026-10-28"],
     "qwen3-tts-voice-clone": ["workflow", "text_to_speech", "2026-10-28"],
+    "fish-audio-transcribe-2-pro": ["workflow", "speech_to_text", "2026-12-20"],
     "flux-2-dev-edit-1ref": ["workflow", "image_edit", "2026-10-27"],
     "flux-2-dev-edit-2ref": ["workflow", "image_edit", null],
     "flux-2-dev-edit-3ref": ["workflow", "image_edit", "2026-10-27"],
