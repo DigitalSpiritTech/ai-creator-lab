@@ -141,6 +141,7 @@ export function ProjectView({ projectId, initialPanel = null }: { projectId: str
         selectContent,
         focusedBeat,
         focusedDocument,
+        focusDocument: setFocusedDocument,
         toolFinished,
         proposalSettled: settle,
       },

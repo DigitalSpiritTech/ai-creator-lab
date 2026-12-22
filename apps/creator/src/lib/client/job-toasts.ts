@@ -342,6 +342,8 @@ export interface FocusedBeat {
 export interface FocusedDocument {
   document?: DocumentFocus;
   scriptId?: string;
+  /** A Microdrama series' outlined episode whose script is to be written: the Script tab opens a new script for it. */
+  newEpisode?: { number: number; title: string };
   nonce: number;
 }
 
