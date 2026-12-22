@@ -59,24 +59,28 @@ function approvedTalkingClip(store: Store, projectId: string): { clip: Asset; li
   return undefined;
 }
 
+/** What to do when a character has no voice sample: approve a talking clip, or upload a recording. */
+function sampleWaysOut(): string {
+  return "approve a talking clip (its audio becomes the sample), or upload a recording of the creator's voice on the Assets tab";
+}
+
 /**
  * The character's voice sample, taking it from the first approved talking clip when none is set.
- * Returns the sample and whether the character was updated.
+ * Returns the sample and whether the character was updated. `missing` replaces the refusal when
+ * there is none (a hosted voice that cannot run says so, A43).
  */
 export async function ensureVoiceSample(
   context: ToolContext,
   projectId: string,
   character: CharacterItem,
+  missing?: string,
 ): Promise<{ sample: Asset; character: CharacterItem; taken: boolean }> {
   const { store } = context;
   const current = character.bible.references.voiceAssetId ? store.assets.get(character.bible.references.voiceAssetId) : undefined;
   if (current && current.state.state === "active" && current.kind === "audio") return { sample: current, character, taken: false };
   const found = approvedTalkingClip(store, projectId);
   if (!found) {
-    fail(
-      "invalid",
-      `${character.bible.name} has no voice sample yet. Approve a talking clip (its audio becomes the sample), or upload a recording of the creator's voice on the Assets tab.`,
-    );
+    fail("invalid", missing ?? `${character.bible.name} has no voice sample yet. Approve a talking clip (its audio becomes the sample), or upload a recording of the creator's voice on the Assets tab.`);
   }
   const sample = await extractVoiceSample(store, found.clip, found.line, { now: context.now(), newId: context.newId });
   const updated = store.library.update(setCharacterReference(character, "voice", sample, context.now())) as CharacterItem;
@@ -127,8 +131,12 @@ function clipLine(store: Store, projectId: string, clipAssetId: string): string 
   return undefined;
 }
 
-/** How a voice-over or read is voiced: the character's hosted voice by its id, or a clone of the voice sample. */
-type VoiceChoice = { kind: "hosted"; recipe: Recipe; voice: ProviderVoice } | { kind: "sample"; recipeId?: string; note: string };
+/**
+ * How a voice-over or read is voiced: the character's hosted voice by its id, or a clone of the voice
+ * sample. `unsampled` is the refusal when the sample is a fallback for a hosted voice that cannot
+ * run and there is no sample either (A43).
+ */
+type VoiceChoice = { kind: "hosted"; recipe: Recipe; voice: ProviderVoice } | { kind: "sample"; recipeId?: string; note: string; unsampled?: string };
 
 /** Whether a recipe can run here: placed on a backend when backends decide it, else an executor for it. */
 function canRun(context: ToolContext, recipe: Recipe): boolean {
@@ -174,7 +182,25 @@ async function chooseVoice(context: ToolContext, projectId: string, character: C
   const runnable = reading.find((recipe) => canRun(context, recipe));
   if (runnable) return { kind: "hosted", recipe: runnable, voice: hosted };
   const why = reading[0] ? `${reading[0].title} cannot run here (it needs a Comfy API key)` : "no recipe that reads hosted voices is installed";
-  return { kind: "sample", note: `${name}'s voice is ${hosted.label}, a hosted voice, but ${why}, so this clones ${name}'s voice sample instead.` };
+  return { kind: "sample", note: `${name}'s voice is ${hosted.label}, a hosted voice, but ${why}, so this clones ${name}'s voice sample instead.`, unsampled: hostedCannotRun(context, character, hosted, reading[0]) };
+}
+
+/**
+ * Why nothing can read for a character whose hosted voice cannot run here and who has no voice
+ * sample to clone instead, with both ways out (A43): the missing Comfy key by name when that is the
+ * cause, else what keeps the voice from running.
+ */
+function hostedCannotRun(context: ToolContext, character: CharacterItem, hosted: ProviderVoice, reader: Recipe | undefined): string {
+  const name = character.bible.name;
+  const generation = requireGeneration(context);
+  const routing = generation.routing?.();
+  const hasKey = routing ? routing.hasComfyKey : !!generation.executors.router;
+  const sample = `give ${name} a voice sample to clone: ${sampleWaysOut()}`;
+  if (reader && !hasKey) {
+    return `${hosted.label}, ${name}'s hosted voice, needs a Comfy API key to run (${reader.title} reads it), and ${name} has no voice sample to clone instead. Either set a Comfy API key in Settings to read in ${hosted.label}, or ${sample}.`;
+  }
+  const why = reader ? `${reader.title} cannot run here` : "no recipe that reads hosted voices is installed";
+  return `${hosted.label}, ${name}'s hosted voice, cannot be read here (${why}), and ${name} has no voice sample to clone instead. To read now, ${sample}.`;
 }
 
 /** The read's target and lines: every line of the piece in beat order (A40). */
@@ -239,7 +265,7 @@ export const generateVoiceOver = defineTool({
         lead: `Read in ${choice.voice.label}, ${character.bible.name}'s hosted voice; no voice sample is used.${untried}`,
       });
     }
-    const { sample } = await ensureVoiceSample(context, input.projectId, character);
+    const { sample } = await ensureVoiceSample(context, input.projectId, character, choice.unsampled);
     return buildProposal(context, { ...base, recipeId: choice.recipeId, references: [{ role: "voice", assetId: sample.id }], ...(choice.note ? { lead: choice.note } : {}) });
   },
 });

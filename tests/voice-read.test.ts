@@ -342,6 +342,36 @@ describe("generate_voice_over in a hosted voice", () => {
     assert.equal(proposal.recipeId, MOCK_TTS);
     assert.match(proposal.estimate.note, /Avery Lane's voice is Sarah, a hosted voice, but Fish Audio S3 Pro voice on Comfy Router cannot run here \(it needs a Comfy API key\), so this clones Avery Lane's voice sample instead\./);
   });
+
+  /** A43: what a person reads when the hosted voice cannot run here and there is no sample to clone. */
+  const NO_KEY_NO_SAMPLE =
+    "Sarah, Avery Lane's hosted voice, needs a Comfy API key to run (Fish Audio S3 Pro voice on Comfy Router reads it), and Avery Lane has no voice sample to clone instead. Either set a Comfy API key in Settings to read in Sarah, or give Avery Lane a voice sample to clone: approve a talking clip (its audio becomes the sample), or upload a recording of the creator's voice on the Assets tab.";
+
+  for (const [what, input] of [
+    ["a single line", { beatIndex: 2 }],
+    ["the read", { read: true }],
+  ] as const) {
+    test(`a hosted voice with no Comfy key and no voice sample: ${what} is refused naming the voice, the missing key, and both ways out (A43)`, async () => {
+      const s = await studio({ key: false, mocks: true });
+      await s.setVoice(SARAH);
+      const refusal = await s.refused("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, ...input });
+      assert.equal(refusal.code, "invalid");
+      assert.equal(refusal.message, NO_KEY_NO_SAMPLE);
+      assert.doesNotMatch(refusal.message, /has no voice sample yet/);
+      // With a sample the fallback is as before: the card says the hosted voice cannot run, and the sample is cloned.
+      const sampleId = await s.uploadSample();
+      const proposal = await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, ...input });
+      assert.deepEqual(proposal.references, [{ role: "voice", assetId: sampleId }]);
+      assert.match(proposal.estimate.note, /Avery Lane's voice is Sarah, a hosted voice, but Fish Audio S3 Pro voice on Comfy Router cannot run here \(it needs a Comfy API key\), so this clones Avery Lane's voice sample instead\./);
+    });
+  }
+
+  test("without a hosted voice, no Comfy key and no voice sample keep today's message, for a line and the read (A43)", async () => {
+    const s = await studio({ key: false, mocks: true });
+    const today = "Avery Lane has no voice sample yet. Approve a talking clip (its audio becomes the sample), or upload a recording of the creator's voice on the Assets tab.";
+    assert.equal((await s.refused("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, beatIndex: 2 })).message, today);
+    assert.equal((await s.refused("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true })).message, today);
+  });
 });
 
 describe("the recording's read", () => {
