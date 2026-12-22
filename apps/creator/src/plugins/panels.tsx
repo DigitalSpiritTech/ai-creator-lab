@@ -89,8 +89,8 @@ const TILE_COMPONENTS: Partial<Record<TargetKind, PanelComponent>> = {
  * Where each roster tool the assistant calls shows what it saved, by the component that draws it:
  * the brief, bible, product card, and a restored version in Documents; the script in Script; the
  * shots in Shots; a Short in Shorts; the clip order and the edit decision list in Export (the
- * cutaways section holds the list's editor); the Quick Ad in its panel; sets and linked Library
- * items in Assets. A content type whose panels lack the component gets no toast for that tool.
+ * cutaways section holds the list's editor); the Quick Ad in its panel; sets, linked Library
+ * items, and a character's hosted voice in Assets. A content type whose panels lack the component gets no toast for that tool.
  */
 const TOOL_COMPONENTS: Record<string, PanelComponent> = {
   save_brief: CoreDocuments,
@@ -106,6 +106,7 @@ const TOOL_COMPONENTS: Record<string, PanelComponent> = {
   start_quick_ad: QuickAdTab,
   create_set: AssetsTab,
   link_library_item: AssetsTab,
+  set_character_voice: AssetsTab,
 };
 
 /** For each key (a target kind or a tool), the panel holding the component that draws it. */

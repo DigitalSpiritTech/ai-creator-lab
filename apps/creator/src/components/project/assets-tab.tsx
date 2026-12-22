@@ -13,6 +13,7 @@ import { CandidateGrid } from "@/components/cards/candidate-grid";
 import { ProductForm } from "@/components/library/product-form";
 import { SetForm, SetList } from "@/components/library/set-form";
 import { PhotoUpload } from "@/components/references/photo-upload";
+import { ProviderVoiceControl } from "@/components/references/provider-voice";
 import { ReferenceSlot } from "@/components/references/reference-slot";
 import { approveOwnSheet } from "@/lib/client/references";
 import { AssetMedia, AssetThumb } from "@/components/media/asset-media";
@@ -167,6 +168,7 @@ function CharacterSection({ item, link }: { item: CharacterItem; link: Character
         </div>
       ) : null}
       <VoiceSlot character={item} />
+      <ProviderVoiceControl character={item} projectId={projectId} onSaved={refresh} />
       {bodies.length || bodyPending.length ? (
         <div>
           <h3 className="mb-2 text-xs font-medium">Body candidates</h3>
@@ -272,7 +274,7 @@ function VoiceSlot({ character }: { character: CharacterItem }) {
   return (
     <div className="space-y-2 rounded-lg border border-dashed p-3" data-testid="voice-slot">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-xs font-medium">Voice</h3>
+        <h3 className="text-xs font-medium">Voice sample</h3>
         <span className="text-[11px] text-muted-foreground">Voice-overs on b-roll beats are read in this voice.</span>
       </div>
       {voice ? <AssetMedia asset={voice} className="max-w-md" /> : <p className="text-xs text-muted-foreground">No voice sample yet. The first voice-over lifts it from the first approved talking clip, or upload a recording of the creator.</p>}

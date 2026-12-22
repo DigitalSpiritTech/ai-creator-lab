@@ -115,6 +115,14 @@ const RESULTS: Record<string, (input: Dict, output: Dict) => ToolResult> = {
   },
   create_set: (input) => ({ title: `Set created${str(input.name) ? `: ${str(input.name)}` : ""}` }),
   link_library_item: () => ({ title: "Library item linked to the project" }),
+  set_character_voice: (input, output) => {
+    const name = str(dict(dict(output.character).bible).name);
+    const whose = name ? `${name}'s voice` : "Voice";
+    const references = dict(dict(dict(output.character).bible).references);
+    const voice = "providerVoice" in references ? references.providerVoice : input.voice;
+    const label = str(dict(voice).label);
+    return { title: voice === null || voice === undefined ? `${whose} cleared` : `${whose} set${label ? ` to ${label} (Fish Audio)` : ""}` };
+  },
 };
 
 function placeOf(contentTypeId: string, tool: string): { panel: string; title?: string } | undefined {
