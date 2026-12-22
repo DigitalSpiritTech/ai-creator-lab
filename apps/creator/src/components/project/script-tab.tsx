@@ -5,7 +5,11 @@
  * In a Microdrama series (D25) it is the episode's script: a choice of which episode's script is
  * open (or a new one), the episode's purposes, and on each beat who is in frame (up to two) and who
  * speaks, by name, with the rules explained on the beat before the save and the server's sentence
- * shown on the beat it names when a save is refused. Planning shots numbers the episode. An Ad's,
+ * shown on the beat it names when a save is refused. A script is tied to its outlined episode by the
+ * server's link (A49): a new episode's script is tied at its first save (`microdrama_link_script`),
+ * a loose script can be tied from here or the Series tab, and planning a tied script plans that
+ * episode with the outline's number and title (none is sent). An outlined episode's title is the
+ * outline's, so its script shows it and offers no second title. An Ad's,
  * a Video's, and a Short's editor show no cast controls unless a beat already names a cast.
  * @packageDocumentation
  */
@@ -20,6 +24,7 @@ import { Input } from "@creator-lab/ui/input";
 import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
 import { Textarea } from "@creator-lab/ui/textarea";
 import { callTool, errorMessage, getJson } from "@/lib/client/api";
+import { planEpisodeInput, tieAfterFirstSave, tieScript as tieScriptTo } from "@/lib/client/episode-link";
 import type { GenerationProposal } from "@/lib/client/types";
 import type { BeatInput, Script } from "@creator-lab/core/domain/script";
 import { type ContentPieceType, PIECE_LABELS, PURPOSES } from "@creator-lab/core/domain/content";
@@ -30,12 +35,14 @@ import {
   castChoices,
   castName,
   checkBeatCast,
-  episodeLabel,
+  episodeOfScript,
+  linkChoices,
   namesCast,
   nextNumber,
   nextSpeaker,
   planChoices,
   refusedBeat,
+  scriptChoiceLabel,
   seriesOf,
   toggleInFrame,
 } from "@/lib/client/microdrama";
@@ -160,14 +167,18 @@ export function ScriptTab() {
   // Export tab, else the newest Ad's or Video's (a Short's own script is a cut of its Video's),
   // else the newest script. In a series, the Series tab can ask for a new episode's script.
   // A new episode's script asked for earlier and saved since opens as that script, not as a new one.
+  const outlineView = useMemo(() => view.outline ?? [], [view.outline]);
+  const scriptEpisodes = useMemo(() => view.scriptEpisodes ?? [], [view.scriptEpisodes]);
+  /** The script the server has tied to an outlined episode, if any. */
+  const scriptOfEpisode = (number: number) => outlineView.find((entry) => entry.number === number)?.scriptId ?? null;
   const asked = series ? focusedDocument?.newEpisode : undefined;
-  const written = asked ? scripts.find((entry) => entry.title.trim().toLowerCase() === asked.title.trim().toLowerCase()) : undefined;
-  const linked = focusedDocument?.scriptId && scripts.some((entry) => entry.id === focusedDocument.scriptId) ? focusedDocument.scriptId : (written?.id ?? null);
+  const written = asked ? scriptOfEpisode(asked.number) : null;
+  const linked = focusedDocument?.scriptId && scripts.some((entry) => entry.id === focusedDocument.scriptId) ? focusedDocument.scriptId : written;
   const [scriptId, setScriptId] = useState<string | null>(
     linked ?? (view.contents.find((entry) => entry.id === selectedContentId) ?? view.contents.find((entry) => entry.type !== "short"))?.scriptId ?? scripts[0]?.id ?? null,
   );
   /** A new episode script being written (in a series), with the outline episode it is for. */
-  const [composing, setComposing] = useState<{ number: number | null } | null>(() => (asked && !written ? { number: asked.number } : null));
+  const [composing, setComposing] = useState<{ number: number | null; title: string | null } | null>(() => (asked && !written ? { number: asked.number, title: asked.title } : null));
   const script = composing ? null : (scripts.find((entry) => entry.id === scriptId) ?? scripts[0] ?? null);
   const starter = useMemo(() => (series ? episodeStarter(cast) : STARTER), [series, cast]);
   const [title, setTitle] = useState(
@@ -182,9 +193,9 @@ export function ScriptTab() {
   const [refusal, setRefusal] = useState<{ beat: number; text: string } | null>(null);
   const [planNumber, setPlanNumber] = useState<number | null>(null);
 
-  /** Starts a new episode script, for an outlined episode or the next number. */
+  /** Starts a new episode script, for an outlined episode (tied to it at the first save) or loose. */
   function compose(target: { number: number; title: string } | null) {
-    setComposing({ number: target?.number ?? null });
+    setComposing({ number: target?.number ?? null, title: target?.title ?? null });
     setTitle(target?.title ?? `Episode ${nextNumber(seriesOf(view)?.series ?? null, view.episodes ?? [])}`);
     setBeats(episodeStarter(cast));
     setBaseVersion(undefined);
@@ -201,11 +212,11 @@ export function ScriptTab() {
       setComposing(null);
       setScriptId(focusedDocument.scriptId);
     } else if (series && focusedDocument.newEpisode) {
-      const title = focusedDocument.newEpisode.title.trim().toLowerCase();
-      const existing = scripts.find((entry) => entry.title.trim().toLowerCase() === title);
+      // The episode's script by the server's link, else a new one tied to it at its first save.
+      const existing = scriptOfEpisode(focusedDocument.newEpisode.number);
       if (existing) {
         setComposing(null);
-        setScriptId(existing.id);
+        setScriptId(existing);
       } else compose(focusedDocument.newEpisode);
     }
   }
@@ -236,9 +247,12 @@ export function ScriptTab() {
   const castBlocked = castChecks.findIndex((check) => check.problem !== null);
   const dirty = !script || JSON.stringify(toDraft(script)) !== JSON.stringify(beats) || title !== script.title;
   const outline = seriesOf(view)?.series ?? null;
-  const plan = series && script && !content ? planChoices(outline, view.episodes ?? [], script.title) : null;
   const nextPlanned = nextNumber(outline, view.episodes ?? []);
-  const planAs = planNumber ?? composing?.number ?? plan?.preferred ?? nextPlanned;
+  const plan = series && script && !content ? planChoices(script.id, outlineView, scriptEpisodes, nextPlanned) : null;
+  const planAs = plan?.linked ?? (planNumber !== null && plan?.choices.some((choice) => choice.number === planNumber) ? planNumber : (plan?.preferred ?? nextPlanned));
+  /** The outlined episode this script is (or will be at its first save) tied to, whose title is the outline's. */
+  const tiedTo = series ? (composing ? (composing.number !== null && composing.title !== null ? { number: composing.number, title: composing.title } : null) : script ? episodeOfScript(script.id, outlineView, scriptEpisodes) : null) : null;
+  const outlinedTitle = tiedTo?.title ?? null;
 
   function update(index: number, patch: Partial<DraftBeat>) {
     setBeats((current) => current.map((beat, position) => (position === index ? { ...beat, ...patch } : beat)));
@@ -264,14 +278,14 @@ export function ScriptTab() {
         { projectId, scriptId: script?.id, baseVersion: script ? baseVersion : undefined, title: title.trim(), beats },
         projectId,
       );
-      if (composing?.number) setPlanNumber(composing.number);
+      const tieTo = !script && composing?.number && composing.title !== null ? composing.number : null;
       setComposing(null);
       setScriptId(result.script.id);
       const lost = result.change ? [...new Set([...result.change.stillInvalidated, ...result.change.clipInvalidated, ...result.change.voiceInvalidated])].sort((a, b) => a - b) : [];
-      setMessage({
-        tone: lost.length ? "warn" : "ok",
-        text: `Saved version ${result.script.version}.${lost.length ? ` ${beatList(lost)} need${lost.length === 1 ? "s" : ""} new approvals.` : ""}`,
-      });
+      const saved = `Saved version ${result.script.version}.${lost.length ? ` ${beatList(lost)} need${lost.length === 1 ? "s" : ""} new approvals.` : ""}`;
+      // A new episode's script is tied to its outlined episode at its first save, by the server's link.
+      const tie = tieTo !== null ? await tieAfterFirstSave(projectId, tieTo, result.script) : null;
+      setMessage({ tone: lost.length || (tie && !tie.ok) ? "warn" : "ok", text: tie ? `${saved} ${tie.text}` : saved });
       await refresh();
     } catch (cause) {
       const text = errorMessage(cause);
@@ -291,8 +305,9 @@ export function ScriptTab() {
     if (!script) return;
     setBusy(true);
     try {
-      // A new episode takes its number in the series (and its outline title, when it has one).
-      const episode = series && !content ? { episodeNumber: planAs, ...(plan?.choices.find((choice) => choice.number === planAs) ? { title: plan.choices.find((choice) => choice.number === planAs)!.title } : {}) } : {};
+      // A tied script plans as its episode (the server reads the link); a loose one names its number.
+      // The title is never sent: an outlined episode takes the outline's.
+      const episode = series && !content ? planEpisodeInput(plan, planAs) : {};
       await callTool("plan_shots", { projectId, scriptId: script.id, contentId: content?.id, ...episode }, projectId);
       await refresh();
       setPlanNumber(null);
@@ -300,6 +315,22 @@ export function ScriptTab() {
     } catch (cause) {
       if (series) setMessage({ tone: "error", text: errorMessage(cause) });
       else notify("error", errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Ties a loose script to the outlined episode chosen in the plan control (`microdrama_link_script`). */
+  async function tieScript() {
+    if (!script) return;
+    setBusy(true);
+    try {
+      await tieScriptTo(projectId, planAs, script.id);
+      await refresh();
+      setMessage({ tone: "ok", text: MICRODRAMA_COPY.linked(planAs) });
+    } catch (cause) {
+      // The server's sentence, beside the choice.
+      setMessage({ tone: "error", text: errorMessage(cause) });
     } finally {
       setBusy(false);
     }
@@ -367,17 +398,17 @@ export function ScriptTab() {
         ) : (
           <EmptyState title="No script yet">Ask the assistant to write one from the brief, or start from a single beat and edit it here.</EmptyState>
         )}
-        <Button variant="outline" onClick={() => (series ? compose(planChoices(outline, view.episodes ?? [], "").choices[0] ?? null) : setBeats([...STARTER]))}>
+        <Button variant="outline" onClick={() => (series ? compose(linkChoices(outlineView)[0] ?? null) : setBeats([...STARTER]))}>
           <Plus /> Write a script by hand
         </Button>
       </div>
     );
   }
 
-  /** "Episode 1: The key" for a planned episode's script, "The note (shots not planned)" otherwise. */
+  /** "Episode 1: The key", "… (shots not planned)", or "Draft (no episode)", from the server's link. */
   const scriptLabel = (entry: Script) => {
-    const piece = view.contents.find((candidate) => candidate.scriptId === entry.id && candidate.type === "episode");
-    return piece ? episodeLabel(piece) : `${entry.title} (shots not planned)`;
+    const tied = scriptEpisodes.find((candidate) => candidate.scriptId === entry.id);
+    return tied ? scriptChoiceLabel(tied, outlineView, view.contents) : entry.title;
   };
 
   return (
@@ -414,7 +445,14 @@ export function ScriptTab() {
             ))}
           </NativeSelect>
         ) : null}
-        <Input value={title} onChange={(event) => setTitle(event.target.value)} className="max-w-sm" aria-label="Script title" maxLength={120} />
+        {outlinedTitle !== null && tiedTo ? (
+          // An outlined episode has one title, the outline's: shown here, renamed on the Series tab.
+          <span className="text-sm font-medium" data-testid="episode-title">
+            {MICRODRAMA_COPY.scriptFor(tiedTo.number, outlinedTitle)}
+          </span>
+        ) : (
+          <Input value={title} onChange={(event) => setTitle(event.target.value)} className="max-w-sm" aria-label="Script title" maxLength={120} />
+        )}
         {script ? <span className="text-xs text-muted-foreground">Version {script.version}</span> : <span className="text-xs text-muted-foreground">Not saved</span>}
         <div className={series ? "ml-auto flex flex-wrap items-center gap-2" : "ml-auto flex gap-2"}>
           {script ? (
@@ -430,13 +468,21 @@ export function ScriptTab() {
           >
             <Save /> Save {script ? "new version" : "script"}
           </Button>
-          {script && plan ? (
-            <NativeSelect size="sm" value={String(planAs)} onChange={(event) => setPlanNumber(Number(event.target.value))} aria-label="Plan as episode">
-              {plan.choices.map((choice) => (
-                <NativeSelectOption key={choice.number} value={String(choice.number)}>Episode {choice.number}: {choice.title}</NativeSelectOption>
-              ))}
-              {plan.choices.some((choice) => choice.number === nextPlanned) ? null : <NativeSelectOption value={String(nextPlanned)}>Episode {nextPlanned} (not in the outline)</NativeSelectOption>}
-            </NativeSelect>
+          {script && plan && plan.linked === null ? (
+            <>
+              <NativeSelect size="sm" value={String(planAs)} onChange={(event) => setPlanNumber(Number(event.target.value))} aria-label="Plan as episode">
+                {plan.choices.map((choice) => (
+                  <NativeSelectOption key={choice.number} value={String(choice.number)}>
+                    {choice.title !== null ? `Episode ${choice.number}: ${choice.title}` : `Episode ${choice.number} (not in the outline)`}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              {plan.choices.find((choice) => choice.number === planAs)?.title != null ? (
+                <Button size="sm" variant="outline" onClick={() => void tieScript()} disabled={busy}>
+                  {MICRODRAMA_COPY.linkButton(planAs)}
+                </Button>
+              ) : null}
+            </>
           ) : null}
           {script ? (
             <Button size="sm" variant="outline" onClick={() => void planShots()} disabled={busy || dirty || (content?.scriptVersion === script.version)}>
@@ -445,6 +491,11 @@ export function ScriptTab() {
           ) : null}
         </div>
       </div>
+      {tiedTo && outlinedTitle !== null ? (
+        <p className="text-xs text-muted-foreground" data-testid="episode-link-note">
+          {composing ? MICRODRAMA_COPY.composingFor(tiedTo.number, outlinedTitle) : MICRODRAMA_COPY.renameInOutline}
+        </p>
+      ) : null}
       {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
       {castBlocked >= 0 && !refusal ? <Notice tone="warn">Before saving, beat {castBlocked + 1} needs a change: {castChecks[castBlocked].problem}</Notice> : null}
       {versions ? (

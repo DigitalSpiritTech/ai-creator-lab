@@ -3,13 +3,16 @@
  * premise, each linked character's role, and each outlined episode's title, hook, and cliffhanger)
  * saved through `microdrama_save_series`, with its version history and restore (document kind
  * `piece`); below it the episodes in order, each with where it stands and a way to open it; and
- * "Add an episode" (`microdrama_add_episode`). A server refusal shows in the server's words next to
- * the control that caused it, tied to it with `aria-describedby`.
+ * "Add an episode" (`microdrama_add_episode`), and the scripts tied to no episode with a way to tie
+ * each (`microdrama_link_script`). A refused save is placed field by field from the server's field
+ * list (A49), each sentence next to its control and tied to it with `aria-describedby`; a sentence
+ * that names no field of the form stays beside the button. The episodes, their scripts, and their
+ * titles come from the server's outline view (`outline`, `scriptEpisodes`), never from a title match.
  * @packageDocumentation
  */
 "use client";
 
-import { FilePlus2, FileText, Plus, Save, Trash2 } from "lucide-react";
+import { FilePlus2, FileText, Link2, Plus, Save, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 import type { PanelProps } from "@creator-lab/core/registry";
 import { MICRODRAMA_PANELS, MICRODRAMA_TOOLS } from "@creator-lab/content-microdrama";
@@ -22,24 +25,31 @@ import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
 import { Input } from "@creator-lab/ui/input";
 import { Textarea } from "@creator-lab/ui/textarea";
-import { callTool, errorMessage } from "@/lib/client/api";
+import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
+import { callTool, errorMessage, fieldsOf } from "@/lib/client/api";
+import { tieScript } from "@/lib/client/episode-link";
 import {
+  type AddEpisodeField,
   type CastChoice,
   type EpisodeDraft,
   type EpisodeRow,
   MICRODRAMA_COPY as COPY,
+  type PlacedErrors,
+  type ScriptEpisode,
   type SeriesDraft,
   type SeriesField,
   castChoices,
   episodeProgress,
   episodeRows,
+  linkChoices,
+  looseScripts,
   nextNumber,
+  placeEpisodeErrors,
+  placeSeriesErrors,
   seriesDirty,
   seriesDraft,
-  seriesErrorField,
   seriesFromDraft,
   seriesOf,
-  seriesProblem,
 } from "@/lib/client/microdrama";
 
 /** Where the Series panel's links go: another panel, with an episode chosen or a script to open. */
@@ -69,47 +79,60 @@ export function SeriesPanel({ host }: Partial<PanelProps>) {
       <SeriesForm key={`${key}:${cast.map((member) => member.id).join()}`} saved={saved} cast={cast} />
       {saved ? <VersionHistory key={`series-history:${saved.revision}`} kind="piece" subjectId={saved.id} /> : null}
       <EpisodeList series={saved?.series ?? null} navigation={navigation} />
+      <LooseScripts navigation={navigation} />
       <AddEpisode series={saved?.series ?? null} revision={saved?.revision ?? null} />
     </div>
   );
 }
 
-/** A labelled field with its error (the server's sentence) tied to the control by `aria-describedby`. */
-function Field({ label, error, children }: { label: string; error?: string | null; children: (props: { id: string; "aria-describedby"?: string; "aria-invalid"?: true }) => React.ReactNode }) {
+/** A labelled field with its error (the server's sentence) and an optional hint, tied to the control by `aria-describedby`. */
+function Field({ label, error, hint, children }: { label: string; error?: string | null; hint?: string; children: (props: { id: string; "aria-describedby"?: string; "aria-invalid"?: true }) => React.ReactNode }) {
   const id = useId();
   const errorId = `${id}-error`;
+  const hintId = `${id}-hint`;
+  const described = [error ? errorId : "", hint ? hintId : ""].filter(Boolean).join(" ");
   return (
     <div className="space-y-1">
       <label htmlFor={id} className="block text-xs font-medium">{label}</label>
-      {children({ id, ...(error ? { "aria-describedby": errorId, "aria-invalid": true as const } : {}) })}
+      {children({ id, ...(described ? { "aria-describedby": described } : {}), ...(error ? { "aria-invalid": true as const } : {}) })}
+      {hint ? <p id={hintId} className="text-xs text-muted-foreground">{hint}</p> : null}
       {error ? <p id={errorId} className="text-xs text-destructive">{error}</p> : null}
     </div>
   );
 }
 
+/** The sentences that name no field, beside the form's button. */
+function GeneralErrors({ id, errors, fallback }: { id: string; errors: string[]; fallback: string }) {
+  return (
+    <span id={id} className={errors.length ? "text-xs text-destructive" : "text-xs text-muted-foreground"} role={errors.length ? "alert" : "status"}>
+      {errors.length ? errors.join(" ") : fallback}
+    </span>
+  );
+}
+
 function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; series: Series } | null; cast: CastChoice[] }) {
-  const { projectId, refresh } = useProject();
+  const { projectId, view, refresh } = useProject();
   const [draft, setDraft] = useState<SeriesDraft>(() => seriesDraft(saved?.series ?? null, cast));
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ field: SeriesField | null; text: string } | null>(null);
-  const problem = seriesProblem(draft);
+  const [errors, setErrors] = useState<PlacedErrors<SeriesField> | null>(null);
   const dirty = seriesDirty(draft, saved?.series ?? null, cast);
   const saveStatusId = useId();
   const set = (patch: Partial<SeriesDraft>) => setDraft((current) => ({ ...current, ...patch }));
   const setEpisode = (number: number, patch: Partial<EpisodeDraft>) => set({ episodes: draft.episodes.map((episode) => (episode.number === number ? { ...episode, ...patch } : episode)) });
-  const fieldError = (field: SeriesField) => (error?.field === field ? error.text : null);
+  const fieldError = (field: SeriesField) => errors?.fields[field] ?? null;
+  // Which planned episodes an outline title names, so its field says the planned episode follows.
+  const plannedNumbers = new Set((view.episodes ?? []).map((episode) => episode.number));
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    if (problem) return;
     setBusy(true);
-    setError(null);
+    setErrors(null);
     try {
       await callTool(MICRODRAMA_TOOLS.saveSeries, { projectId, series: seriesFromDraft(draft, cast), ...(saved ? { revision: saved.revision } : {}) }, projectId);
       await refresh();
     } catch (cause) {
-      const text = errorMessage(cause);
-      setError({ field: seriesErrorField(text, draft), text });
+      // Each sentence on the field its path names; the text itself is never searched for a field.
+      setErrors(placeSeriesErrors(fieldsOf(cause), errorMessage(cause), draft, cast));
     } finally {
       setBusy(false);
     }
@@ -132,7 +155,7 @@ function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; se
         <legend className="text-xs font-semibold">{COPY.castHeading}</legend>
         {cast.length === 0 && draft.orphanIds.length === 0 ? <p className="text-xs text-muted-foreground">{COPY.castNone}</p> : null}
         {cast.map((member) => (
-          <Field key={member.id} label={`${member.name}'s role`}>
+          <Field key={member.id} label={`${member.name}'s role`} error={fieldError(`role:${member.id}`)}>
             {(props) => (
               <Input
                 {...props}
@@ -161,7 +184,7 @@ function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; se
         {draft.episodes.map((episode) => (
           <div key={episode.number} className="space-y-2 rounded-lg border p-3" role="group" aria-label={`Episode ${episode.number} in the outline`}>
             <div className="text-xs font-medium">Episode {episode.number}</div>
-            <Field label={COPY.title} error={fieldError(`episode:${episode.number}:title`)}>
+            <Field label={COPY.title} error={fieldError(`episode:${episode.number}:title`)} hint={plannedNumbers.has(episode.number) ? COPY.titleNote : undefined}>
               {(props) => <Input {...props} maxLength={120} value={episode.title} onChange={(event) => setEpisode(episode.number, { title: event.target.value })} />}
             </Field>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -177,15 +200,17 @@ function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; se
             </Field>
           </div>
         ))}
-        {fieldError("episodes") ? <p className="text-xs text-destructive">{fieldError("episodes")}</p> : null}
+        {fieldError("episodes") ? <p className="text-xs text-destructive" role="alert">{fieldError("episodes")}</p> : null}
       </fieldset>
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" size="sm" disabled={busy || !dirty || problem !== null} aria-describedby={saveStatusId}>
+        <Button type="submit" size="sm" disabled={busy || !dirty} aria-describedby={saveStatusId}>
           <Save /> {COPY.saveSeries}
         </Button>
-        <span id={saveStatusId} className={error && !error.field ? "text-xs text-destructive" : "text-xs text-muted-foreground"} role={error && !error.field ? "alert" : "status"}>
-          {error && !error.field ? error.text : (problem ?? (saved && !dirty ? COPY.allSaved : ""))}
-        </span>
+        <GeneralErrors
+          id={saveStatusId}
+          errors={errors?.general ?? []}
+          fallback={errors && Object.keys(errors.fields).length ? COPY.notSaved : saved && !dirty ? COPY.allSaved : ""}
+        />
       </div>
     </form>
   );
@@ -194,7 +219,7 @@ function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; se
 /** The episodes in order, with where each stands and a way to open it. */
 export function EpisodeList({ series, navigation }: { series: Series | null; navigation: SeriesNavigation }) {
   const { view } = useProject();
-  const rows = episodeRows(series, view.episodes ?? [], view.scripts);
+  const rows = episodeRows(series, view.outline ?? [], view.episodes ?? []);
   return (
     <section className="space-y-3" aria-labelledby="episodes-heading" data-testid="episode-list">
       <h2 id="episodes-heading" className="text-sm font-semibold">{COPY.episodesHeading}</h2>
@@ -254,33 +279,117 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
   );
 }
 
-/** "Add an episode": its title, hook, cliffhanger, and synopsis, added to the outline as the next number. */
-export function AddEpisode({ series, revision }: { series: Series | null; revision: number | null }) {
+/** The scripts tied to no episode, each with a way to tie it to an outlined episode that has none. */
+export function LooseScripts({ navigation }: { navigation: SeriesNavigation }) {
+  const { view } = useProject();
+  const loose = looseScripts(view.scriptEpisodes ?? []);
+  if (!loose.length) return null;
+  return (
+    <section className="space-y-3" aria-labelledby="loose-scripts-heading" data-testid="loose-scripts">
+      <div>
+        <h2 id="loose-scripts-heading" className="text-sm font-semibold">{COPY.looseHeading}</h2>
+        <p className="text-xs text-muted-foreground">{COPY.looseIntro}</p>
+      </div>
+      <ul className="space-y-2">
+        {loose.map((entry) => <LooseScript key={entry.scriptId} entry={entry} navigation={navigation} />)}
+      </ul>
+    </section>
+  );
+}
+
+function LooseScript({ entry, navigation }: { entry: ScriptEpisode; navigation: SeriesNavigation }) {
   const { projectId, view, refresh } = useProject();
-  const [draft, setDraft] = useState({ title: "", hook: "", cliffhanger: "", synopsis: "" });
+  const choices = linkChoices(view.outline ?? []);
+  const [number, setNumber] = useState<number | null>(choices[0]?.number ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const id = useId();
+  const chosen = choices.some((choice) => choice.number === number) ? number : (choices[0]?.number ?? null);
+
+  async function link() {
+    if (chosen === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await tieScript(projectId, chosen, entry.scriptId);
+      await refresh();
+    } catch (cause) {
+      // The server's sentence, where the choice was made.
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <li className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-xs" data-testid="loose-script">
+      <span className="min-w-0 flex-1 text-sm font-medium">{entry.title}</span>
+      <Button size="sm" variant="ghost" onClick={() => navigation.openScript({ scriptId: entry.scriptId })}>
+        <FileText /> Script<span className="sr-only">: {entry.title}</span>
+      </Button>
+      {chosen !== null ? (
+        <>
+          <NativeSelect size="sm" value={String(chosen)} onChange={(event) => setNumber(Number(event.target.value))} aria-label={`${COPY.linkTo}: ${entry.title}`} aria-describedby={error ? `${id}-error` : undefined}>
+            {choices.map((choice) => (
+              <NativeSelectOption key={choice.number} value={String(choice.number)}>Episode {choice.number}: {choice.title}</NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void link()} aria-describedby={error ? `${id}-error` : undefined}>
+            <Link2 /> {COPY.linkButton(chosen)}<span className="sr-only">: {entry.title}</span>
+          </Button>
+        </>
+      ) : (
+        <span className="text-muted-foreground">{COPY.linkNone}</span>
+      )}
+      {error ? (
+        <p id={`${id}-error`} className="basis-full text-destructive" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
+/**
+ * "Add an episode": its title, hook, cliffhanger, synopsis, and optionally a script already written
+ * for it (tied at once, `scriptId`), added to the outline as the next number. A refusal is placed on
+ * the field it names.
+ */
+export function AddEpisode({ series, revision }: { series: Series | null; revision: number | null }) {
+  const { projectId, view, refresh } = useProject();
+  const [draft, setDraft] = useState({ title: "", hook: "", cliffhanger: "", synopsis: "", scriptId: "" });
+  const [busy, setBusy] = useState(false);
+  const [errors, setErrors] = useState<PlacedErrors<AddEpisodeField> | null>(null);
   const statusId = useId();
   const number = nextNumber(series, view.episodes ?? []);
-  const missing = !draft.title.trim() || !draft.hook.trim() || !draft.cliffhanger.trim();
-  const blocked = revision === null ? COPY.addNeedsSeries : missing ? COPY.addNeedsFields : null;
+  const loose = looseScripts(view.scriptEpisodes ?? []);
+  const blocked = revision === null ? COPY.addNeedsSeries : null;
   const set = (patch: Partial<typeof draft>) => setDraft((current) => ({ ...current, ...patch }));
+  const fieldError = (field: AddEpisodeField) => errors?.fields[field] ?? null;
 
   async function add(event: React.FormEvent) {
     event.preventDefault();
     if (blocked) return;
     setBusy(true);
-    setError(null);
+    setErrors(null);
     try {
       await callTool(
         MICRODRAMA_TOOLS.addEpisode,
-        { projectId, title: draft.title.trim(), hook: draft.hook.trim(), cliffhanger: draft.cliffhanger.trim(), ...(draft.synopsis.trim() ? { synopsis: draft.synopsis.trim() } : {}), ...(revision !== null ? { revision } : {}) },
+        {
+          projectId,
+          title: draft.title.trim(),
+          hook: draft.hook.trim(),
+          cliffhanger: draft.cliffhanger.trim(),
+          ...(draft.synopsis.trim() ? { synopsis: draft.synopsis.trim() } : {}),
+          ...(draft.scriptId ? { scriptId: draft.scriptId } : {}),
+          ...(revision !== null ? { revision } : {}),
+        },
         projectId,
       );
-      setDraft({ title: "", hook: "", cliffhanger: "", synopsis: "" });
+      setDraft({ title: "", hook: "", cliffhanger: "", synopsis: "", scriptId: "" });
       await refresh();
     } catch (cause) {
-      setError(errorMessage(cause));
+      setErrors(placeEpisodeErrors(fieldsOf(cause), errorMessage(cause)));
     } finally {
       setBusy(false);
     }
@@ -289,19 +398,29 @@ export function AddEpisode({ series, revision }: { series: Series | null; revisi
   return (
     <form onSubmit={add} className="space-y-3 rounded-xl border p-4 text-sm" aria-labelledby={`${statusId}-heading`} data-testid="add-episode">
       <h2 id={`${statusId}-heading`} className="text-sm font-semibold">{COPY.addHeading}</h2>
-      <Field label={COPY.title}>{(props) => <Input {...props} maxLength={120} value={draft.title} onChange={(event) => set({ title: event.target.value })} />}</Field>
+      <Field label={COPY.title} error={fieldError("title")}>{(props) => <Input {...props} maxLength={120} value={draft.title} onChange={(event) => set({ title: event.target.value })} />}</Field>
       <div className="grid gap-2 sm:grid-cols-2">
-        <Field label={COPY.hook}>{(props) => <Textarea {...props} rows={2} maxLength={300} value={draft.hook} onChange={(event) => set({ hook: event.target.value })} />}</Field>
-        <Field label={COPY.cliffhanger}>{(props) => <Textarea {...props} rows={2} maxLength={300} value={draft.cliffhanger} onChange={(event) => set({ cliffhanger: event.target.value })} />}</Field>
+        <Field label={COPY.hook} error={fieldError("hook")}>{(props) => <Textarea {...props} rows={2} maxLength={300} value={draft.hook} onChange={(event) => set({ hook: event.target.value })} />}</Field>
+        <Field label={COPY.cliffhanger} error={fieldError("cliffhanger")}>{(props) => <Textarea {...props} rows={2} maxLength={300} value={draft.cliffhanger} onChange={(event) => set({ cliffhanger: event.target.value })} />}</Field>
       </div>
-      <Field label={COPY.synopsis}>{(props) => <Textarea {...props} rows={2} maxLength={1000} value={draft.synopsis} onChange={(event) => set({ synopsis: event.target.value })} />}</Field>
+      <Field label={COPY.synopsis} error={fieldError("synopsis")}>{(props) => <Textarea {...props} rows={2} maxLength={1000} value={draft.synopsis} onChange={(event) => set({ synopsis: event.target.value })} />}</Field>
+      {loose.length ? (
+        <Field label={COPY.addScript} error={fieldError("scriptId")}>
+          {(props) => (
+            <NativeSelect {...props} size="sm" value={draft.scriptId} onChange={(event) => set({ scriptId: event.target.value })}>
+              <NativeSelectOption value="">{COPY.addScriptNone}</NativeSelectOption>
+              {loose.map((entry) => (
+                <NativeSelectOption key={entry.scriptId} value={entry.scriptId}>{entry.title}</NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
+        </Field>
+      ) : null}
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" size="sm" variant="outline" disabled={busy || blocked !== null} aria-describedby={statusId}>
           <Plus /> {COPY.addButton(number)}
         </Button>
-        <span id={statusId} className={error ? "text-xs text-destructive" : "text-xs text-muted-foreground"} role={error ? "alert" : "status"}>
-          {error ?? blocked ?? ""}
-        </span>
+        <GeneralErrors id={statusId} errors={errors?.general ?? []} fallback={blocked ?? (errors && Object.keys(errors.fields).length ? COPY.notAdded : "")} />
       </div>
     </form>
   );

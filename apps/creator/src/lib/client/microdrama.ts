@@ -2,7 +2,11 @@
  * Pure helpers for the Microdrama panels (D25) in the browser: the series document as a form draft
  * and back, the episode list (the outline merged with the planned episodes), the cast a beat can
  * name, the rules a beat's cast must meet before a save (said in plain words where they bite), and
- * where a server refusal belongs (a beat, or a field of the series form).
+ * where a server refusal belongs (a beat, or a field of a form, from the server's field list).
+ *
+ * A script is tied to its outlined episode by the server's link (A49: `outline[]` and
+ * `scriptEpisodes[]` in the project view, `microdrama_link_script`), never by its title, and an
+ * episode's title is the outline's.
  *
  * Nothing here calls the server; the panels do, through the plugin tools and the roster.
  * @packageDocumentation
@@ -10,6 +14,7 @@
 import { type Series, SeriesSchema } from "@creator-lab/content-microdrama/series";
 import { MAX_IN_FRAME } from "@creator-lab/core/domain/script";
 import type { BeatType } from "@creator-lab/core/domain/script";
+import type { FieldProblem } from "@creator-lab/core/domain/failure";
 import type { ProjectView } from "@/lib/client/types";
 import { formatSeconds } from "@/lib/client/video";
 import { describeVoice } from "@/lib/client/voices";
@@ -37,13 +42,16 @@ export const MICRODRAMA_COPY = {
   synopsis: "Synopsis (optional)",
   saveSeries: "Save series",
   allSaved: "All changes saved.",
-  needsLogline: "Write the logline and the premise to save.",
+  notSaved: "Not saved: the fields above say what to change.",
+  notAdded: "Not added: the fields above say what to change.",
+  titleNote: "The episode's title everywhere. Renaming it here renames its planned episode when you save.",
   episodesHeading: "Episodes",
   episodesNone: "No episodes yet. Add one to the outline, then write its script.",
   addHeading: "Add an episode",
   addButton: (number: number) => `Add episode ${number}`,
   addNeedsSeries: "Save the series first; then add episodes.",
-  addNeedsFields: "Give the episode a title, a hook, and a cliffhanger.",
+  addScript: "Its script (optional)",
+  addScriptNone: "None yet",
   noScript: "No script yet",
   scriptNotPlanned: "Script written, shots not planned",
   exported: "Exported",
@@ -51,6 +59,17 @@ export const MICRODRAMA_COPY = {
   openEpisode: (number: number) => `Open episode ${number}`,
   openScript: (number: number) => `Open episode ${number}'s script`,
   writeScript: (number: number) => `Write episode ${number}'s script`,
+  // Scripts and their episodes (the server's link).
+  looseHeading: "Scripts not tied to an episode",
+  looseIntro: "Tie each to the episode it was written for; planning its shots then numbers and titles that episode from the outline.",
+  linkTo: "Tie to episode",
+  linkButton: (number: number) => `Tie to episode ${number}`,
+  linkNone: "Every outlined episode has a script. Add an episode to the outline to tie this one to it.",
+  linked: (number: number) => `Tied to episode ${number}.`,
+  noEpisode: "no episode",
+  composingFor: (number: number, title: string) => `Episode ${number}: ${title}. Saving the script ties it to episode ${number}.`,
+  scriptFor: (number: number, title: string) => `Episode ${number}: ${title}`,
+  renameInOutline: "The episode's title is the outline's; rename it on the Series tab.",
   // Cast on a beat.
   castColumn: "Cast",
   inFrame: "In frame",
@@ -152,43 +171,72 @@ export function seriesDirty(draft: SeriesDraft, saved: Series | null, cast: read
   return JSON.stringify(seriesFromDraft(draft, cast)) !== JSON.stringify(seriesFromDraft(seriesDraft(saved, cast), cast));
 }
 
-/** What keeps the form from saving, said before the save, or null when it can go to the server. */
-export function seriesProblem(draft: SeriesDraft): string | null {
-  if (!draft.logline.trim() || !draft.premise.trim()) return MICRODRAMA_COPY.needsLogline;
-  const empty = draft.episodes.find((episode) => !episode.title.trim() || !episode.hook.trim() || !episode.cliffhanger.trim());
-  if (empty) return `Episode ${empty.number} needs a title, a hook, and a cliffhanger.`;
-  return null;
+/** A field of the series form a server refusal can be placed on. */
+export type SeriesField = "logline" | "premise" | "cast" | "episodes" | `role:${string}` | `episode:${number}:${"title" | "hook" | "cliffhanger" | "synopsis"}`;
+
+/** Server sentences placed on fields (several on one field are joined), and those that name no field of the form. */
+export interface PlacedErrors<F extends string> {
+  fields: Partial<Record<F, string>>;
+  general: string[];
 }
 
-/** A field of the series form a server refusal can point at. */
-export type SeriesField = "logline" | "premise" | "cast" | "episodes" | `episode:${number}:${"title" | "hook" | "cliffhanger" | "synopsis"}`;
+function place<F extends string>(problems: readonly FieldProblem[], message: string, fieldOf: (path: FieldProblem["path"]) => F | null): PlacedErrors<F> {
+  // A refusal with no field list (a conflict, a link the project cannot keep) stays by the button.
+  if (!problems.length) return { fields: {}, general: [message] };
+  const placed: PlacedErrors<F> = { fields: {}, general: [] };
+  for (const problem of problems) {
+    const field = fieldOf(problem.path);
+    if (field === null) placed.general.push(problem.message);
+    else placed.fields[field] = placed.fields[field] ? `${placed.fields[field]} ${problem.message}` : problem.message;
+  }
+  return placed;
+}
+
+const EPISODE_FIELDS = ["title", "hook", "cliffhanger", "synopsis"] as const;
+type EpisodeField = (typeof EPISODE_FIELDS)[number];
+const isEpisodeField = (value: unknown): value is EpisodeField => EPISODE_FIELDS.includes(value as EpisodeField);
 
 /**
- * Where a refusal from `microdrama_save_series` belongs: the field its path names (the schema's
- * "→ at series.logline", "series.episodes.0.title"), the cast when it names a character's role, or
- * null for the Save button.
+ * Where each sentence of a refused `microdrama_save_series` belongs, from its path in the input the
+ * form sent (`failure.fields`, A49): the logline, the premise, a linked character's role (by the
+ * cast entry's position in what was sent), an outlined episode's field (by its position), the cast
+ * or the outline as a whole, or beside the Save button. The message's text is never read for a field.
  */
-export function seriesErrorField(message: string, draft: SeriesDraft): SeriesField | null {
-  const path = /→ at series\.([\w.[\]]+)/.exec(message)?.[1];
-  if (path) {
-    // "episodes[0].title" or "episodes.0.title": the same path either way.
-    const [head, index, field] = path.replace(/\[(\d+)\]/g, ".$1").split(".");
-    if (head === "logline" || head === "premise") return head;
-    if (head === "cast") return "cast";
-    if (head === "episodes") {
-      const episode = index !== undefined ? draft.episodes[Number(index)] : undefined;
-      if (episode && (field === "title" || field === "hook" || field === "cliffhanger" || field === "synopsis")) return `episode:${episode.number}:${field}`;
-      return "episodes";
+export function placeSeriesErrors(problems: readonly FieldProblem[], message: string, draft: SeriesDraft, cast: readonly CastChoice[]): PlacedErrors<SeriesField> {
+  const sent = seriesFromDraft(draft, cast);
+  const linked = new Set(cast.map((member) => member.id));
+  return place<SeriesField>(problems, message, (path) => {
+    if (path[0] !== "series") return null;
+    const [, head, index, field] = path;
+    if ((head === "logline" || head === "premise") && path.length === 2) return head;
+    if (head === "cast") {
+      const id = typeof index === "number" ? sent.cast[index]?.characterId : undefined;
+      return id && linked.has(id) ? `role:${id}` : "cast";
     }
-  }
-  if (/\bseries cast\b|\bcast\b.*\brole\b|\brole\b.*\bcast\b/i.test(message)) return "cast";
-  return null;
+    if (head === "episodes") {
+      const episode = typeof index === "number" ? draft.episodes[index] : undefined;
+      return episode && isEpisodeField(field) && path.length === 4 ? `episode:${episode.number}:${field}` : "episodes";
+    }
+    return null;
+  });
+}
+
+/** A field of the Add an episode form. */
+export type AddEpisodeField = EpisodeField | "scriptId";
+
+/** Where each sentence of a refused `microdrama_add_episode` belongs (paths are the input's own fields). */
+export function placeEpisodeErrors(problems: readonly FieldProblem[], message: string): PlacedErrors<AddEpisodeField> {
+  return place<AddEpisodeField>(problems, message, (path) => (path.length === 1 && (isEpisodeField(path[0]) || path[0] === "scriptId") ? (path[0] as AddEpisodeField) : null));
 }
 
 // ---------------------------------------------------------------------------------------------
 // The episode list.
 
 type EpisodeView = NonNullable<ProjectView["episodes"]>[number];
+/** One outlined episode with its linked script and planned piece, as the server reports it. */
+export type OutlineEpisode = NonNullable<ProjectView["outline"]>[number];
+/** One script of the series with the episode it is tied to, as the server reports it. */
+export type ScriptEpisode = NonNullable<ProjectView["scriptEpisodes"]>[number];
 
 /** One row of the episode list, in episode order. */
 export type EpisodeRow =
@@ -196,29 +244,52 @@ export type EpisodeRow =
   | { state: "script"; number: number; title: string; hook: string | null; scriptId: string }
   | { state: "outlined"; number: number; title: string; hook: string | null };
 
-/** Titles compared without case or surrounding space. */
-const sameTitle = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-
 /**
- * Every episode of the series in number order: an outlined or planned episode once. A planned one
- * carries its counts; an outlined one with no planned piece is matched to an unplanned script of the
- * same title (the script written for it), or shown as having no script yet. A script is tied to its
- * episode only when its shots are planned (`plan_shots` with `episodeNumber`), so the title is the
- * only link before then.
+ * Every episode of the series in number order, from the server's outline view (A49): planned (its
+ * counts), tied to a script whose shots are not planned, or outlined with no script yet; and an
+ * episode planned under a number the outline does not have. The link is the server's; no title is
+ * compared.
  */
-export function episodeRows(series: Series | null, planned: readonly EpisodeView[], scripts: readonly { id: string; title: string }[]): EpisodeRow[] {
+export function episodeRows(series: Series | null, outline: readonly OutlineEpisode[], planned: readonly EpisodeView[]): EpisodeRow[] {
   const rows = new Map<number, EpisodeRow>();
-  const plannedScripts = new Set(planned.map((episode) => episode.scriptId));
-  const unplanned = scripts.filter((script) => !plannedScripts.has(script.id));
-  for (const outline of series?.episodes ?? []) {
-    const script = unplanned.find((entry) => sameTitle(entry.title, outline.title));
-    rows.set(outline.number, script ? { state: "script", number: outline.number, title: outline.title, hook: outline.hook, scriptId: script.id } : { state: "outlined", number: outline.number, title: outline.title, hook: outline.hook });
+  const hookOf = (number: number) => series?.episodes.find((entry) => entry.number === number)?.hook ?? null;
+  for (const entry of outline) {
+    const episode = entry.contentId ? planned.find((candidate) => candidate.contentId === entry.contentId) : undefined;
+    const base = { number: entry.number, title: entry.title, hook: hookOf(entry.number) };
+    rows.set(entry.number, episode ? { ...base, state: "planned", episode } : entry.scriptId ? { ...base, state: "script", scriptId: entry.scriptId } : { ...base, state: "outlined" });
   }
   for (const episode of planned) {
-    const outline = series?.episodes.find((entry) => entry.number === episode.number);
-    rows.set(episode.number, { state: "planned", number: episode.number, title: episode.title, hook: outline?.hook ?? null, episode });
+    if (!rows.has(episode.number)) rows.set(episode.number, { state: "planned", number: episode.number, title: episode.title, hook: hookOf(episode.number), episode });
   }
   return [...rows.values()].sort((a, b) => a.number - b.number);
+}
+
+/** The scripts tied to no episode (neither linked in the outline nor planned). */
+export function looseScripts(scripts: readonly ScriptEpisode[]): ScriptEpisode[] {
+  return scripts.filter((entry) => entry.episodeNumber === null);
+}
+
+/** Outlined episodes a script can be tied to: those with no script and no planned piece yet. */
+export function linkChoices(outline: readonly OutlineEpisode[]): { number: number; title: string }[] {
+  return outline.filter((entry) => !entry.scriptId && !entry.contentId).map(({ number, title }) => ({ number, title }));
+}
+
+/** The outlined episode a script is written for, by the server's link (or its planned piece), else null. */
+export function episodeOfScript(scriptId: string, outline: readonly OutlineEpisode[], scripts: readonly ScriptEpisode[]): { number: number; title: string | null; planned: boolean } | null {
+  const entry = scripts.find((candidate) => candidate.scriptId === scriptId);
+  if (!entry || entry.episodeNumber === null) return null;
+  const outlined = outline.find((candidate) => candidate.number === entry.episodeNumber);
+  return { number: entry.episodeNumber, title: outlined?.title ?? null, planned: entry.contentId !== null };
+}
+
+/**
+ * The script chooser's label: "Episode 1: The key" (its outline title, or its planned episode's),
+ * "… (shots not planned)" before planning, and "Draft (no episode)" for a script tied to none.
+ */
+export function scriptChoiceLabel(entry: ScriptEpisode, outline: readonly OutlineEpisode[], contents: readonly { id: string; title: string }[]): string {
+  if (entry.episodeNumber === null) return `${entry.title} (${MICRODRAMA_COPY.noEpisode})`;
+  const title = outline.find((candidate) => candidate.number === entry.episodeNumber)?.title ?? contents.find((content) => content.id === entry.contentId)?.title ?? entry.title;
+  return `Episode ${entry.episodeNumber}: ${title}${entry.contentId ? "" : " (shots not planned)"}`;
 }
 
 /** "4 beats · 8 s · stills 4 of 4 approved · clips 2 of 4 approved". */
@@ -242,14 +313,17 @@ export function nextEpisodeAfter(number: number, rows: readonly EpisodeRow[]): E
 }
 
 /**
- * Outline episodes a script can be planned as: those with no planned piece. The default is the one
- * whose title matches the script's, else the lowest.
+ * What a script's plan control offers when its shots are not planned. A script tied to an episode
+ * plans as that episode (the server takes the number and the title from the link, so none is sent).
+ * One tied to none chooses: an outlined episode with no script yet (the first by default), or the
+ * next number, which the outline does not have.
  */
-export function planChoices(series: Series | null, planned: readonly { number: number }[], scriptTitle: string): { choices: { number: number; title: string }[]; preferred: number | null } {
-  const taken = new Set(planned.map((episode) => episode.number));
-  const choices = (series?.episodes ?? []).filter((episode) => !taken.has(episode.number)).map(({ number, title }) => ({ number, title }));
-  const match = choices.find((choice) => sameTitle(choice.title, scriptTitle));
-  return { choices, preferred: match?.number ?? choices[0]?.number ?? null };
+export function planChoices(scriptId: string, outline: readonly OutlineEpisode[], scripts: readonly ScriptEpisode[], next: number): { linked: number | null; choices: { number: number; title: string | null }[]; preferred: number } {
+  const tied = episodeOfScript(scriptId, outline, scripts);
+  if (tied) return { linked: tied.number, choices: [], preferred: tied.number };
+  const open = linkChoices(outline);
+  const choices: { number: number; title: string | null }[] = [...open, ...(open.some((choice) => choice.number === next) ? [] : [{ number: next, title: null }])];
+  return { linked: null, choices, preferred: choices[0]?.number ?? next };
 }
 
 /** "Episode 2: The note" for a piece of an episode, else the title alone. */

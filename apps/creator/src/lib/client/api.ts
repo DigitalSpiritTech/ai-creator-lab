@@ -3,25 +3,35 @@
  * gate, and asset URLs.
  * @packageDocumentation
  */
+import type { FieldProblem } from "@creator-lab/core/domain/failure";
 import type { Asset, GenerationProposal, RecipeOptionsView, SettingsView, SubmitResponse } from "@/lib/client/types";
 
 export class ApiError extends Error {
   readonly status: number;
+  /** The fields a refused input names, one sentence each (the Microdrama tools, A49); absent elsewhere. */
+  readonly fields?: FieldProblem[];
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, fields?: FieldProblem[]) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    if (fields?.length) this.fields = fields;
   }
 }
 
+/** The fields a refusal names (`{ error, fields }` over HTTP), or none. */
+export function fieldsOf(cause: unknown): FieldProblem[] {
+  const fields = typeof cause === "object" && cause !== null && "fields" in cause ? (cause as { fields: unknown }).fields : undefined;
+  return Array.isArray(fields) ? fields.filter((field): field is FieldProblem => typeof field?.message === "string" && Array.isArray(field?.path)) : [];
+}
+
 async function parse<T>(response: Response): Promise<T> {
-  const body = (await response.json().catch(() => null)) as { error?: string; signIn?: string } | null;
+  const body = (await response.json().catch(() => null)) as { error?: string; signIn?: string; fields?: FieldProblem[] } | null;
   // The session ended (signed out elsewhere, expired): go to the sign-in page and come back here.
   if (response.status === 401 && body?.signIn === "/login" && typeof window !== "undefined") {
     window.location.replace(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
   }
-  if (!response.ok) throw new ApiError(response.status, body?.error ?? "The studio could not complete this request.");
+  if (!response.ok) throw new ApiError(response.status, body?.error ?? "The studio could not complete this request.", Array.isArray(body?.fields) ? body.fields : undefined);
   return body as T;
 }
 
