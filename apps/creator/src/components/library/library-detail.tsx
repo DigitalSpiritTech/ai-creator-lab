@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useCallback, useState } from "react";
 import { ProductForm } from "@/components/library/product-form";
 import { AssetThumb } from "@/components/media/asset-media";
+import { ProviderVoiceControl } from "@/components/references/provider-voice";
 import { ReferenceSlot } from "@/components/references/reference-slot";
 import { Notice, PageHeader } from "@/components/shell/page-header";
 import { Badge } from "@creator-lab/ui/badge";
@@ -108,6 +109,10 @@ export function LibraryDetail({ itemId }: { itemId: string }) {
             <div className="flex flex-wrap gap-2">
               {item.bible.wardrobeDefaults.map((entry) => <Badge key={entry} variant="outline">{entry}</Badge>)}
             </div>
+          </section>
+          <section className="space-y-2">
+            <h2 className="text-sm font-semibold">Voice</h2>
+            <ProviderVoiceControl character={item} onSaved={load} />
           </section>
           <section>
             <h2 className="mb-2 text-sm font-semibold">Projects</h2>
