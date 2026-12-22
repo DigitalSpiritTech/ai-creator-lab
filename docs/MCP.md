@@ -39,7 +39,7 @@ An MCP client has no proposal card to click, so the two actions that cannot be u
 | `MCP_ALLOW_SPEND` | `approve_and_generate` is not offered and not callable. Generation tools (`compose_still`, `generate_clip`, `propose_candidates`, `generate_take`, `transcribe_take`, `start_quick_ad`'s next steps) still return proposals with the recipe, prompt, and estimated cost; you run them from the app, where each waits for your click. | `approve_and_generate` is offered. It is the spending gate: the client should call it only after you have read a proposal and said yes. It is held to the same monthly budget as the app, capped by `GENERATION_ALLOWANCE_USD` (zero blocks every paid run). It cannot add to a month; only a click in the app does that. Submitting the same proposal twice never runs it twice. |
 | `MCP_ALLOW_DELETE` | `delete_asset_everywhere` is not offered. `archive_asset` (restorable from the Archive page) is. | `delete_asset_everywhere` is offered: it removes a file for good and breaks every reference to it. Keep it off unless you are cleaning up on purpose. |
 
-The other tools are always offered: every roster tool (40 core tools, including `start_quick_ad`, the recording-with-cutaways tools `generate_take`, `transcribe_take`, and `save_edl`, the Shorts tools `derive_short` and `set_reframe`, and `set_character_voice`, which sets or clears a Library character's hosted voice and spends nothing) and the installed plugins' tools, under their own names. Two resources let the client look at the work: `project://{id}/state` (the whole project as JSON) and `asset://{id}` (a candidate's file).
+The other tools are always offered: every roster tool (40 core tools, including `start_quick_ad`, the recording-with-cutaways tools `generate_take`, `transcribe_take`, and `save_edl`, the Shorts tools `derive_short` and `set_reframe`, and `set_character_voice`, which sets or clears a Library character's hosted voice and spends nothing; with a hosted voice, `generate_voice_over` with `read: true` and `approve` with `kind: "read"` make and approve the Ad's read, and `generate_take` then follows it) and the installed plugins' tools, under their own names. Two resources let the client look at the work: `project://{id}/state` (the whole project as JSON) and `asset://{id}` (a candidate's file).
 
 ## Sample session: a Quick Ad
 
@@ -93,6 +93,18 @@ The offline test `tests/mcp-server.test.ts` runs this exact sequence against the
 6. `assemble_ad` with the Short's `contentId` exports it at 1080 x 1920, with each reframed beat cropped at its focus.
 
 The offline test `tests/tools-shorts.test.ts` runs `derive_short` against the mock executor, and the acceptance smoke makes a Video and a Short end to end.
+
+## Sample session: one voice for a recording
+
+This is the order the studio's assistant follows. It needs a Library character linked to an Ad whose stills are approved, and a Comfy key. Nothing here has been run through the app on a real account yet (docs/VERIFICATION.md has only the December 21, 2026 test outside it), and the two recipes it uses, Fish Audio S3 Pro and LTX 2.5 audio to video, are marked unverified. Choosing the voice spends nothing; the read and the recording are proposals, and run only after your yes and `approve_and_generate` (so with `MCP_ALLOW_SPEND=1`; without it you run them in the app). The ids are shortened here.
+
+1. `set_character_voice` with `characterId` and `voice: { "provider": "fishaudio", "id": "...", "label": "Sarah" }`. Use a voice id you were given (the app's character page offers Sarah and Adrian); `voice: null` clears it. It does not change the voice sample.
+2. `generate_voice_over` with `projectId`, `contentId`, and `read: true` (no `beatIndex`). It returns a proposal for the read: every line of the Ad, in beat order, as one recording in that voice, each line its own paragraph, with no voice sample and no model style (the card says "Sent as written"). Read it to the person, then `approve_and_generate` after their yes.
+3. `approve` with `kind: "read"`, `contentId`, and the read's `assetId`, after they have listened. A changed line withdraws the approval, and `generate_take` refuses a read whose lines no longer match the script, naming the beats.
+4. `generate_take` with `contentId`. With a read approved it returns a proposal for a recording that follows it: LTX 2.5 audio to video, cut in the read's pauses into runs of at most 5.04 s, joined with hard cuts, priced as a whole. Naming an image to video model with `recipeId` makes it in that model's own voice instead, and the read stays approved. After `approve_and_generate`, `approve` with `kind: "take"`.
+5. `transcribe_take`, `save_edl`, and `assemble_ad` with `strategy: "take_cutaways"` go on as for any recording with cutaways. The recording's sound is the read, encoded once to AAC.
+
+The offline tests `tests/voice-read.test.ts` and `tests/read-recording.test.ts` cover the read and the recording against fixtures and the mock executor.
 
 ## Rules the server keeps
 
