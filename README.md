@@ -4,7 +4,7 @@ AI Creator Lab is an open-source studio for creators who make short vertical con
 
 **New here? [docs/QUICKSTART.md](docs/QUICKSTART.md) goes from a fresh computer to a finished Quick Ad in a few steps.** Demo: see [docs/DEMO.md](docs/DEMO.md) (the video link goes there once it is recorded). Gallery: the Gallery page in the app, from [`examples/`](examples/README.md).
 
-It is early software. One user, one machine, three content types (Ad, Social post, and Video with its Shorts). The first full ad was produced on real credits on October 26, 2026; see `docs/VERIFICATION.md` for exactly what has and has not been tested on a real account, and `docs/TESTING.md` for the start-to-finish manual test (open weights and premium models, from a brief and from your own photos).
+It is early software. One user, one machine, four content types (Ad, Social post, Video with its Shorts, and Microdrama episodes). The first full ad was produced on real credits on October 26, 2026; see `docs/VERIFICATION.md` for exactly what has and has not been tested on a real account, and `docs/TESTING.md` for the start-to-finish manual test (open weights and premium models, from a brief and from your own photos).
 
 ## What you need
 
@@ -215,6 +215,40 @@ Honest status: each kind of generation below has passed one real run (December 1
 
 More: [docs/PRODUCT.md](docs/PRODUCT.md) for the flow, [docs/MCP.md](docs/MCP.md) for deriving a Short from Claude Code, and [docs/TESTING.md](docs/TESTING.md) for the checks.
 
+## Microdrama
+
+A Microdrama is a vertical series: short episodes with a small cast, the dialogue cut as shot and reverse shot. Create a project from Microdrama instead of UGC Creator. The project is the series, and each episode is its own piece in it: 9:16, exported at 1080 x 1920, at most 32 beats and 180 seconds, and at most 99 episodes in a series. The example here is "The Spare Key" (invented): Avery Lane finds a key that is not hers in her mailbox, and her neighbor Jonah Pike says it is not his either.
+
+**Not yet made for real.** Microdrama is built and checked offline only (unit tests, scripted assistant runs, pre-flight tests through the real executors with fake transports, the acceptance smoke on mock recipes, and keyboard walks in a headless browser). No two-person still, no episode clip made from a read, and no assembled episode has been made on a real account (docs/TASKS.md B42, which waits for the maintainer's approval). The two models the read-then-clip path uses, Fish Audio S3 Pro and LTX 2.5 audio to video, were verified on December 22, 2026, but on an Ad's recording (docs/VERIFICATION.md), not on an episode.
+
+The flow, tab by tab:
+
+1. Series. The series document: a logline, a premise, each character's role, and an outline of episodes (number, title, hook, cliffhanger). Add an episode to the outline, tie a script to its episode, or untie it. Each save is a version you can restore. A series needs no brief.
+2. Assets. Link the characters (Avery Lane and Jonah Pike are Library characters like any other). The cast overview shows each one's face, body, wardrobe, reference sheet, and voice. Each character needs a locked face and body and a reference sheet in this project's wardrobe before their stills, and a voice before their lines are read.
+3. Script. An episode's script, titled from the outline. Each beat says who is in frame (one or two linked characters, left to right) and who speaks. A talking beat names its speaker, and the speaker is in frame. Two people in one frame are placed from their own reference sheets. Stills and clips use a drama framing: people talk to each other, not to the camera.
+4. Shots. A still for each beat. For each talking beat, "Make the read", approve it, then "Make the clip from the read" and approve that. B-roll and text-card beats get a clip, and a line on one is read off screen as a voice-over in a character's voice.
+5. Export. The component export, 1080 x 1920, one clip per beat in cut order. Then "Next episode" offers the next one in the outline. An episode does not take a recording with cutaways.
+
+### One voice per character, across the series
+
+Each talking beat's line is read once, in its speaker's voice, and approved on its own before the beat's clip is paid for. The voice is a hosted Fish Audio voice set on the character (Sarah and Adrian are the two stock voices offered) or, without one, a clone of the character's voice sample. The clip is then made from the approved read: speech to video (LTX 2.5 audio to video by default), the read is its sound, and the clip is as long as the read. So Avery sounds the same in every beat of every episode. In "The Spare Key" Avery reads in Sarah and Jonah in Adrian.
+
+A read records the voice it was made in. Change a beat's line, its speaker, or the character's voice, and the read is out of date, and so is the clip made from it. An approved clip that was not made from the beat's approved read is flagged as out of date, cannot be approved again, and the export refuses the episode in a sentence that names the beat and the way out (make the clip again from the approved read). A line read off screen on a b-roll or text-card beat follows the same rule: the server flags it, refuses it at approval, and refuses the export; make it again. A clip made in the video model's own voice on purpose (you name an image to video model for that run) is not flagged. A character with no voice at all gets its clips in the video model's own voice, which can differ from beat to beat, and the card says so.
+
+An episode can run longer than planned, because each read sets its beat's length. Within 15 seconds of the 180-second limit as made, or past it, the app and the assistant say so. The export is not refused for length.
+
+### What it needs
+
+- A Comfy API key for the hosted voice (Fish Audio S3 Pro runs on Comfy Router) and, by default, for LTX 2.5 audio to video (on Comfy Cloud, so a plan with API access). The assistant needs an Anthropic key, or Settings can run it through Comfy Router.
+- With no Comfy key you can still write the series, the outline, and the scripts, link characters, choose voices, and plan shots; none of that spends anything. Making stills, reads, and clips needs a backend that can run the recipes. With `MOCK_RECIPES=1` the mock recipes stand in with placeholder pictures and sound, which is how the tests and the acceptance smoke run it. A hosted voice with no Comfy key and no voice sample is refused, and the message names the two ways out. Whether a self-hosted ComfyUI can run an episode's clips has not been tried.
+- It spends credits like any generation: every read, still, and clip is a proposal card you approve. Nothing in Microdrama has a measured cost yet; the per-run figures for Fish Audio S3 Pro and LTX 2.5 audio to video are in `docs/VERIFICATION.md` (December 22, 2026).
+
+### With the assistant, and from Claude Code
+
+In the series project's chat, the assistant works as a drama director: the series first, then one episode at a time. It never approves for you and never invents a character or a voice. Three tools are the plugin's: `microdrama_save_series`, `microdrama_add_episode`, and `microdrama_link_script`; the rest is the Ad's roster, following each beat's cast (docs/MCP.md has the details and what is refused).
+
+More: [docs/PRODUCT.md](docs/PRODUCT.md) for the flow, [docs/TESTING.md](docs/TESTING.md) for how to check it offline and what the first real run should look at.
+
 ## Example outputs and the Gallery
 
 `docs/examples/` holds one complete run with the open-weights starter recipes: the face and body references, the reference sheet, the product photo, two start frames, and the finished 18 second ad with voice-overs and captions. The creator and the product are invented.
@@ -295,6 +329,7 @@ The repository is an npm workspace. Run every script from the repository root (i
 - `packages/ui/` the shared shadcn/ui primitives.
 - `packages/content-ugc-ad/` the UGC Ad content type (its steps and workspace panels) as a plugin.
 - `packages/content-video/` the Video content type (the Video Studio App) as a plugin: its steps, including Shorts, and its workspace panels. A Video and its Shorts are core content pieces of type `video` and `short`.
+- `packages/content-microdrama/` the Microdrama content type as a plugin: its steps, its three tools (`microdrama_save_series`, `microdrama_add_episode`, `microdrama_link_script`), its assistant (the drama director), and the ids of its five workspace panels (Series, Script, Shots, Assets, Export). The app supplies them: the Series tab, the cast overview, and the episode export are in `apps/creator/src/components/microdrama/`, and the Script and Shots tabs are the Ad's with cast controls. An episode is a core content piece of type `episode`.
 - `packages/content-social-post/` the Social Post content type as a plugin: its steps, its tools (`social_post_save_copy`, `social_post_propose_still`, `social_post_export`), its assistant, and its three workspace panels.
 - `assets/fonts/` the caption font.
 - `examples/` the gallery examples, each an `example.json` checked by the schema in `packages/core/src/domain/gallery.ts`.
