@@ -11,7 +11,7 @@
 import type { ContentFormat, Recompose } from "@creator-lab/core/domain/format";
 import type { CharacterBible } from "@creator-lab/core/domain/library";
 import type { Beat } from "@creator-lab/core/domain/script";
-import { SIDES, castShapesPrompt, onCameraSpeaker, otherOf } from "./cast-roles";
+import { SIDES, castShapesPrompt, onCameraSpeaker, otherOf, singleToCamera } from "./cast-roles";
 
 /** The longest prompt any template may produce. */
 export const PROMPT_LIMIT = 2000;
@@ -265,9 +265,9 @@ export interface StillPromptParts {
   recompose?: Recompose;
   /**
    * The beat's named cast (Microdrama), in frame order: each person's name, identity, wardrobe,
-   * reference images, and whether they speak the line. With two people, or one person on a beat
-   * with no on-camera line, the prompt is {@link castStillPrompt}; otherwise the single-person prompt
-   * from `bible`, `wardrobe`, and `character`, which hold the first person in frame.
+   * reference images, and whether they speak the line. The prompt is {@link castStillPrompt} (a drama
+   * shot), except for one person talking whose visual asks for a look into the camera: then the
+   * single-person prompt from `bible`, `wardrobe`, and `character`, which hold that person.
    */
   cast?: StillCastMember[];
 }
@@ -320,7 +320,7 @@ export const RECOMPOSE = [
  */
 export function stillPrompt(parts: StillPromptParts): string {
   if (parts.recompose) return recomposePrompt(parts);
-  if (castShapesPrompt(parts.cast, parts.beat.type)) return castStillPrompt({ ...parts, cast: parts.cast! });
+  if (castShapesPrompt(parts.cast)) return castStillPrompt({ ...parts, cast: parts.cast! });
   const { beat, bible, character, product } = parts;
   const format = parts.format ?? "9:16";
   const lines: string[] = [...stillIdentity(parts), ...stillDescribedPerson(parts)];
@@ -430,7 +430,9 @@ export function castCore(member: { name: string; visualCore: string }): string {
 }
 
 /** Who speaks and how the listener reacts, or that no one in frame speaks; nobody looks into the lens. */
-function castAction(cast: readonly StillCastMember[], speaker: number): string {
+function castAction(cast: readonly StillCastMember[], speaker: number, toCamera = false): string {
+  if (toCamera) return `${cast[0].name} is speaking straight into the lens, eyes on the camera, mouth slightly open mid-sentence, as if confiding in the viewer.`;
+  if (cast.length === 1 && speaker === 0) return `${cast[0].name} is speaking to someone just off camera, eyes on them just to one side of the lens, mouth slightly open mid-sentence, never looking into the camera.`;
   if (cast.length === 1) return `${cast[0].name} is not speaking: mouth closed, a small natural reaction on the face, not looking at the camera.`;
   if (speaker < 0) return "Neither is speaking: both have their mouths closed and natural expressions, and neither looks at the camera.";
   const talker = cast[speaker].name;
@@ -440,7 +442,7 @@ function castAction(cast: readonly StillCastMember[], speaker: number): string {
 
 /**
  * The start frame of a beat whose named cast shapes it (see `./cast-roles`): two people in one
- * frame, or one person reacting in silence. Which reference image is which person comes first, in
+ * frame, one person talking to someone just off camera (a single), or one person reacting in silence. Which reference image is which person comes first, in
  * the order the references are sent; then each person in frame order, left to right, with their own
  * identity and wardrobe; who speaks and how the listener reacts; the beat; one frame, never a split
  * screen; and each identity kept apart.
@@ -457,8 +459,9 @@ export function castStillPrompt(parts: StillPromptParts & { cast: StillCastMembe
   if (references) lines.push(references);
   if (two) cast.forEach((member, index) => lines.push(`${capitalize(SIDES[index])}: ${person(member)}.`));
   else lines.push(`${person(cast[0])}, the only person in the frame.`);
-  lines.push(two ? "A medium two-shot." : "A close-up reaction shot.");
-  lines.push(castAction(cast, onCameraSpeaker(cast, beat.type)), sentence(visual));
+  const speaker = onCameraSpeaker(cast, beat.type);
+  lines.push(two ? "A medium two-shot." : speaker === 0 ? "A medium close-up." : "A close-up reaction shot.");
+  lines.push(castAction(cast, speaker, singleToCamera(cast, beat)), sentence(visual));
   lines.push(...stillSettingAndProduct(parts));
   lines.push(onlyDescribedObjects(visual));
   if (two) lines.push(ONE_FRAME);
@@ -481,8 +484,9 @@ export interface ClipPromptParts {
   /** The content piece's shape: a vertical Ad or Short (the default) or a horizontal Video. */
   format?: ContentFormat;
   /**
-   * The beat's named cast in frame order (Microdrama): with two people, or one person on a beat with
-   * no on-camera line, the prompt is {@link castClipPrompt}; otherwise the single-person prompt.
+   * The beat's named cast in frame order (Microdrama): the prompt is {@link castClipPrompt} (a drama
+   * shot), except for one person talking whose visual asks for a look into the camera: then the
+   * single-person prompt.
    */
   cast?: { name: string; speaks?: boolean }[];
 }
@@ -503,6 +507,15 @@ const TALKING_CAMERA: Record<ContentFormat, { lens: string; framing: string }> =
  */
 export const START_IMAGE = "Use the provided start image as the first frame.";
 
+/**
+ * How a drama shot (a beat whose cast shapes it) is filmed: a camera at eye level that keeps the
+ * framing of the start image, never a phone held by the person in frame.
+ */
+const DRAMA_CAMERA: Record<ContentFormat, string> = {
+  "9:16": "A handheld camera at eye level keeps the framing of the start image with a subtle natural sway",
+  "16:9": "A steady eye-level camera keeps the framing of the start image",
+};
+
 /** LTX's duration predictor adds no pauses or slow motion of its own when told the pace. */
 const REAL_TIME = "no cuts, natural real-time speed";
 
@@ -519,7 +532,7 @@ const REAL_TIME = "no cuts, natural real-time speed";
  * It never names the words (naming them is untried, TASKS C20).
  */
 export function clipPrompt(beat: Beat, parts: ClipPromptParts = {}): string {
-  if (castShapesPrompt(parts.cast, beat.type)) return castClipPrompt(beat, { ...parts, cast: parts.cast! });
+  if (castShapesPrompt(parts.cast)) return castClipPrompt(beat, { ...parts, cast: parts.cast! });
   const ambient = beat.setting ? clause(beat.setting) : "the room";
   const { product } = parts;
   const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
@@ -563,7 +576,11 @@ export function clipPrompt(beat: Beat, parts: ClipPromptParts = {}): string {
 
 /**
  * An LTX clip for a beat whose named cast shapes it (see `./cast-roles`), in the clip paragraph's
- * grammar. Two people in frame on a talking beat: the person on the speaker's side of the start
+ * grammar, filmed as a drama shot (a camera at eye level, never the person's phone). One person
+ * talking (a single): they look just off camera at the person they are talking to, never into the
+ * lens; with supplied speech it is C19's paragraph with that eyeline in place of the lens, and like
+ * it never names the words, so every segment of a clip made from a read gets the same paragraph.
+ * Two people in frame on a talking beat: the person on the speaker's side of the start
  * image (cast order is left to right) speaks to the other, who listens with a closed mouth; only
  * one person speaks. With supplied speech it is the paragraph C19 pinned, with only what a second
  * person needs: which person talks (by side, to the other instead of the lens) and the listener's
@@ -575,12 +592,31 @@ export function castClipPrompt(beat: Beat, parts: ClipPromptParts & { cast: { na
   const { product, cast } = parts;
   const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
   const hold = product && beat.productVisible ? "The product keeps the shape and proportions it has in the start image, its front toward the camera." : "";
-  const speaker = cast.length > 1 ? onCameraSpeaker(cast, beat.type) : -1;
+  const speaker = onCameraSpeaker(cast, beat.type);
+  const camera = DRAMA_CAMERA[parts.format ?? "9:16"];
+  if (speaker >= 0 && cast.length === 1) {
+    const line = /[.!?]$/.test(beat.spokenLine.trim()) ? beat.spokenLine.trim() : `${beat.spokenLine.trim()}.`;
+    const lens = singleToCamera(cast, beat);
+    return [
+      START_IMAGE,
+      lens
+        ? parts.speech
+          ? "The person in the start image looks straight into the lens and talks naturally, mouth and expression following the voice, with small natural head movement."
+          : `The person in the start image looks straight into the lens and says in a natural, conversational voice, "${line}" A short pause follows the last word.`
+        : parts.speech
+          ? "The person in the start image looks just off camera at the person they are talking to and talks naturally, mouth and expression following the voice, with small natural head movement, never looking into the lens."
+          : `The person in the start image looks just off camera at the person they are talking to and says in a natural, conversational voice, "${line}" A short pause follows the last word; they never look into the lens.`,
+      hold,
+      `${camera}, ${REAL_TIME}.`,
+      parts.speech ? "" : `Quiet ambient sound of ${ambient}, no music.`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
   if (speaker >= 0) {
     const talker = SIDES[speaker];
     const listener = SIDES[otherOf(speaker)];
     const line = /[.!?]$/.test(beat.spokenLine.trim()) ? beat.spokenLine.trim() : `${beat.spokenLine.trim()}.`;
-    const camera = TALKING_CAMERA[parts.format ?? "9:16"];
     return [
       START_IMAGE,
       parts.speech
@@ -590,7 +626,7 @@ export function castClipPrompt(beat: Beat, parts: ClipPromptParts & { cast: { na
         ? `The person ${listener} listens in silence with a closed mouth, reacting only with the eyes and a small nod.`
         : `The person ${listener} listens without speaking, mouth closed and eyes on the speaker, with a small natural reaction; only the person ${talker} speaks.`,
       hold,
-      `${camera.framing}, ${REAL_TIME}.`,
+      `${camera}, ${REAL_TIME}.`,
       parts.speech ? "" : `Quiet ambient sound of ${ambient}, no music.`,
     ]
       .filter(Boolean)
