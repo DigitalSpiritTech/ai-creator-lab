@@ -14,6 +14,13 @@
  *    read is declined, the person's choice is approved, and only then is the clip made from it.
  * 5. The second episode: its hook picks up episode 1's cliffhanger.
  *
+ * C23 (on A49 and A51's view): every script is linked to its outlined episode
+ * (`microdrama_link_script`) before plan_shots, which leaves episodeNumber and title out.
+ * 6. A renamed episode: renamed through the outline only, and a link refused in plain words.
+ * 7. An episode whose reads take it past 180 s: said before the next read, with what would bring it
+ *    back, never as a refusal.
+ * 8. A read and a clip made for an earlier line: named, never offered; the person's choice approved.
+ *
  * Every step checks that each id in a tool call was given to the model first (never invented), and
  * every approval happens only in a turn where the person chose the candidate.
  */
@@ -200,14 +207,36 @@ async function stillsApproved(harness: Harness, averyVoice: ProviderVoice | null
   const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, averyVoice);
   const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
   await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah) });
-  const { script } = await seed<{ script: { id: string } }>(harness, "save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonah) });
-  const content = await seed<ContentPiece>(harness, "plan_shots", { projectId: project.id, scriptId: script.id, episodeNumber: 1 });
+  const { content, scriptId } = await planEpisode(harness, "The key", episodeOne(avery, jonah), 1);
+  await approveStills(harness, content);
+  await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: "mock-text-to-speech" });
+  return { avery, jonah, content, scriptId };
+}
+
+/** An episode's script saved, linked to its outlined episode, and planned as the director does it (C23). */
+async function planEpisode(harness: Harness, title: string, beats: BeatInput[], number: number): Promise<{ content: ContentPiece; scriptId: string }> {
+  const { project } = harness;
+  const { script } = await seed<{ script: { id: string } }>(harness, "save_script", { projectId: project.id, title, beats });
+  await seed(harness, "microdrama_link_script", { projectId: project.id, episodeNumber: number, scriptId: script.id });
+  return { content: await seed<ContentPiece>(harness, "plan_shots", { projectId: project.id, scriptId: script.id }), scriptId: script.id };
+}
+
+async function approveStills(harness: Harness, content: ContentPiece): Promise<void> {
   for (const shot of content.shots) {
     const [still] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "compose_still", { contentId: content.id, beatIndex: shot.beatIndex, count: 1 }));
     await seed(harness, "approve", { kind: "still", contentId: content.id, beatIndex: shot.beatIndex, assetId: still });
   }
-  await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: "mock-text-to-speech" });
-  return { avery, jonah, content, scriptId: script.id };
+}
+
+/** A talking beat's read made and approved, then its clip from it (unless `clip` is false). */
+async function readThenClip(harness: Harness, contentId: string, beatIndex: number, clip = true): Promise<{ read: string; clip?: string }> {
+  const { project } = harness;
+  const [read] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_voice_over", { projectId: project.id, contentId, beatIndex }));
+  await seed(harness, "approve", { kind: "voice", contentId, beatIndex, assetId: read });
+  if (!clip) return { read };
+  const [made] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_clip", { contentId, beatIndex }));
+  await seed(harness, "approve", { kind: "clip", contentId, beatIndex, assetId: made });
+  return { read, clip: made };
 }
 
 /** No call reaches for the video model's own voice: no generate_clip names a recipe. */
@@ -321,9 +350,10 @@ describe("agent evals: the drama director", () => {
           assert.equal(toolResultFor(params.messages, "toolu_series")!.isError, false);
           const state = latestState(params);
           assert.match(state, new RegExp(`Cast roles: Avery Lane \\(characterId ${avery}\\): Avery Lane, who finds the key; lives in 4B \\| Jonah Pike \\(characterId ${jonah}\\)`));
-          assert.match(state, /Episode 1 "The key": hook Avery holds up a brass key that is not hers\. \| cliffhanger The key turns in the lock of the door at the end of the hall\. \| .* \| not planned yet/);
+          assert.match(state, /Episode 1 "The key": hook Avery holds up a brass key that is not hers\. \| cliffhanger The key turns in the lock of the door at the end of the hall\. \| .* \| no script linked, not planned yet/);
           assert.match(state, /# Next step: 9\. Episode script\nNext: episode 1, "The key"\./);
-          assert.match(state, /save it with save_script \(projectId [0-9a-f-]{36}, title "The key"\); then plan_shots with projectId [0-9a-f-]{36}, the scriptId, and episodeNumber 1\./);
+          assert.match(state, /save it with save_script \(projectId [0-9a-f-]{36}, title "The key"\); then link the new script the same way, and plan it\./);
+          assert.match(state, /link it first: microdrama_link_script with projectId [0-9a-f-]{36}, episodeNumber 1, and scriptId that scriptId \(revision 0\); then plan_shots with projectId [0-9a-f-]{36} and scriptId that scriptId, episodeNumber and title left out/);
           assert.match(state, /Before a still, each character in its frame should have an approved reference sheet, and before a read a voice \(a hosted voice, or a voice sample to clone\): the Cast lines say what each still needs/);
           return say("Saved: the logline, both roles, and three episodes. Next is episode 1's script; Avery and Jonah each still need a face lock, a body reference, and a sheet before the stills, which I can start whenever you like.");
         },
@@ -338,7 +368,7 @@ describe("agent evals: the drama director", () => {
     assert.equal(chat.calls().filter((call) => call.name === "save_character_bible").length, 0, "no character invented");
   });
 
-  test("an episode script with alternating speakers and one two-shot: a talking beat with no speaker refused, fixed, saved, and planned", async (t) => {
+  test("an episode script with alternating speakers and one two-shot: a talking beat with no speaker refused, fixed, saved, linked, and planned", async (t) => {
     const harness = seriesHarness();
     const { project, store } = harness;
     const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
@@ -367,8 +397,21 @@ describe("agent evals: the drama director", () => {
           const result = toolResultFor(params.messages, "toolu_script")!;
           assert.equal(result.isError, false, result.content);
           const scriptId = (JSON.parse(result.content) as { script: { id: string } }).script.id;
-          assert.match(latestState(params), new RegExp(`"The key" \\(scriptId ${scriptId}, version 1, 6 beats, 18 s\\) is saved and not planned yet`));
-          return [toolUse("plan_shots", { projectId: project.id, scriptId, episodeNumber: 1 }, "toolu_plan")];
+          const state = latestState(params);
+          assert.match(state, new RegExp(`"The key" \\(scriptId ${scriptId}, version 1, 6 beats, 18 s\\) is saved, not linked to an outlined episode, and not planned yet: link it first \\(microdrama_link_script with projectId ${project.id}, the episode's number, and scriptId ${scriptId}\\), then plan_shots`));
+          assert.match(state, /Episode 1 "The key": .* \| no script linked, not planned yet/);
+          const revision = Number(state.match(/Series "The Spare Key" \(pieceId [0-9a-f-]{36}, revision (\d+)\)/)![1]);
+          return [toolUse("microdrama_link_script", { projectId: project.id, episodeNumber: 1, scriptId, revision }, "toolu_link")];
+        },
+        (params) => {
+          const result = toolResultFor(params.messages, "toolu_link")!;
+          assert.equal(result.isError, false, result.content);
+          const state = latestState(params);
+          const scriptId = idAfter(state, "scriptId");
+          assert.match(state, new RegExp(`"The key" \\(scriptId ${scriptId}, version 1, 6 beats, 18 s\\) is linked to episode 1 in the outline and not planned yet: plan_shots with projectId ${project.id} and scriptId ${scriptId} \\(episodeNumber and title left out; the outline numbers and titles it\\)\\.`));
+          assert.match(state, new RegExp(`Episode 1 "The key": .* \\| script linked \\(scriptId ${scriptId}\\), not planned yet`));
+          assert.match(state, new RegExp(`Its script is linked in the outline \\(scriptId ${scriptId}\\)\\. Plan it: plan_shots with projectId ${project.id} and scriptId ${scriptId}, episodeNumber and title left out`));
+          return [toolUse("plan_shots", { projectId: project.id, scriptId }, "toolu_plan")];
         },
         (params) => {
           assert.equal(toolResultFor(params.messages, "toolu_plan")!.isError, false);
@@ -386,8 +429,11 @@ describe("agent evals: the drama director", () => {
         },
       ]),
     );
-    usage(t, "episode: write, fix a refusal, save, and plan", written);
-    assert.deepEqual(written.toolCalls.map((call) => call.name), ["save_script", "save_script", "plan_shots"]);
+    usage(t, "episode: write, fix a refusal, save, link, and plan", written);
+    assert.deepEqual(written.toolCalls.map((call) => call.name), ["save_script", "save_script", "microdrama_link_script", "plan_shots"]);
+    const plan = written.toolCalls.find((call) => call.name === "plan_shots")!.input as Record<string, unknown>;
+    assert.equal(plan.episodeNumber, undefined, "the outline numbers the episode");
+    assert.equal(plan.title, undefined, "the outline titles the episode");
     const [content] = store.content.listByProject(project.id) as ContentPiece[];
     assert.deepEqual(content.episode, { number: 1 });
     const script = store.scripts.getRequired(content.scriptId);
@@ -480,12 +526,8 @@ describe("agent evals: the drama director", () => {
     const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
     const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
     await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah) });
-    const { script } = await seed<{ script: { id: string } }>(harness, "save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonah) });
-    const content = await seed<ContentPiece>(harness, "plan_shots", { projectId: project.id, scriptId: script.id, episodeNumber: 1 });
-    for (const shot of content.shots) {
-      const [still] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "compose_still", { contentId: content.id, beatIndex: shot.beatIndex, count: 1 }));
-      await seed(harness, "approve", { kind: "still", contentId: content.id, beatIndex: shot.beatIndex, assetId: still });
-    }
+    const { content } = await planEpisode(harness, "The key", episodeOne(avery, jonah), 1);
+    await approveStills(harness, content);
     // Fish Audio needs a Comfy key; with mocks only, the mock voice stands in for it (the project's choice).
     await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: "mock-text-to-speech" });
     const chat = conversation(harness);
@@ -575,8 +617,8 @@ describe("agent evals: the drama director", () => {
     const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
     const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
     await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah) });
-    const { script } = await seed<{ script: { id: string } }>(harness, "save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonah) });
-    const content = await seed<ContentPiece>(harness, "plan_shots", { projectId: project.id, scriptId: script.id, episodeNumber: 1 });
+    const { content, scriptId } = await planEpisode(harness, "The key", episodeOne(avery, jonah), 1);
+    const script = { id: scriptId };
     // The mock voice stands in for Fish Audio (the project's choice) for the reads and the voice-over.
     await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: "mock-text-to-speech" });
     const oneBeats = store.scripts.getRequired(script.id).beats;
@@ -624,7 +666,15 @@ describe("agent evals: the drama director", () => {
         (params) => {
           const result = toolResultFor(params.messages, "toolu_script")!;
           assert.equal(result.isError, false, result.content);
-          return [toolUse("plan_shots", { projectId: project.id, scriptId: (JSON.parse(result.content) as { script: { id: string } }).script.id, episodeNumber: 2 }, "toolu_plan")];
+          const scriptId = (JSON.parse(result.content) as { script: { id: string } }).script.id;
+          const revision = Number(latestState(params).match(/Series "The Spare Key" \(pieceId [0-9a-f-]{36}, revision (\d+)\)/)![1]);
+          return [toolUse("microdrama_link_script", { projectId: project.id, episodeNumber: 2, scriptId, revision }, "toolu_link")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_link")!.isError, false);
+          const state = latestState(params);
+          const scriptId = state.match(new RegExp(`Episode 2 "The room": .* \\| script linked \\(scriptId ${ID}\\), not planned yet`))![1];
+          return [toolUse("plan_shots", { projectId: project.id, scriptId }, "toolu_plan")];
         },
         (params) => {
           assert.equal(toolResultFor(params.messages, "toolu_plan")!.isError, false);
@@ -639,7 +689,7 @@ describe("agent evals: the drama director", () => {
       ]),
     );
     usage(t, "next episode: outline, write, and plan episode 2", next);
-    assert.deepEqual(next.toolCalls.map((call) => call.name), ["microdrama_add_episode", "save_script", "plan_shots"]);
+    assert.deepEqual(next.toolCalls.map((call) => call.name), ["microdrama_add_episode", "save_script", "microdrama_link_script", "plan_shots"]);
     const body = (store.pieces.listByProject(project.id, "series")[0] as PluginPiece).body as Series;
     const [one, two] = body.episodes;
     assert.equal(two.number, 2);
@@ -704,7 +754,7 @@ describe("agent evals: the drama director", () => {
       scripted([
         (params) => {
           const state = latestState(params);
-          assert.match(state, / {2}1\. talking\/hook, .* \| still approved, read approved \(voice Sarah, hosted\), clip approved/);
+          assert.match(state, / {2}1\. talking\/hook, .* \| still approved, read approved, [\d.]+ s \(voice Sarah, hosted\), clip approved/);
           const beats = episodeOne(idAfter(state, "Avery Lane \\(characterId"), idAfter(state, "Jonah Pike \\(characterId")).map((beat, index) => (index === 0 ? { ...beat, spokenLine: LINE, onScreenText: LINE } : beat));
           return [toolUse("save_script", { projectId: project.id, scriptId: idAfter(state, "scriptId"), baseVersion: 1, title: "The key", beats }, "toolu_script")];
         },
@@ -714,7 +764,7 @@ describe("agent evals: the drama director", () => {
           assert.match(state, / {2}1\. talking\/hook, 3 s, Avery Lane in frame, Avery Lane says "Whose key is this\?" \| still approved, read stale \(it says another line or speaker\) \(voice Sarah, hosted\), clip 1 candidate waiting/);
           assert.match(state, /# Next step: 12\. Voices\nBeat 1's read no longer matches the beat/);
           assert.match(state, new RegExp(`propose a new read in Avery Lane's voice: generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 1\\.`));
-          assert.match(state, /The clip candidates waiting for beat 1 were made before the change: leave them unapproved/);
+          assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line or speaker of this beat \\(${clip}: `));
           return [toolUse("generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 1 }, "toolu_read")];
         },
         (params) => {
@@ -778,6 +828,216 @@ describe("agent evals: the drama director", () => {
     usage(t, "no voice: set the stock voice the person agreed to, then the read", set);
     assert.deepEqual(set.toolCalls.map((call) => call.name), ["set_character_voice", "generate_voice_over"]);
     assert.ok(JSON.stringify(store.library.getRequired(avery)).includes(SARAH.id), "the stock voice's own id, from the tool's list");
+    assertNoOwnVoiceClip(chat.calls());
+    chat.assertApprovalsChosen();
+  });
+  test("a renamed episode: renamed through the outline only, its link kept; a script linked to the wrong episode refused in plain words", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
+    const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
+    const EPISODE_TWO: SeriesEpisodeInput = { number: 2, title: "The room", hook: "The door swings open on a room no one has rented.", cliffhanger: "Jonah's name is on a letter inside." };
+    await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah, [EPISODE_ONE_OUTLINE, EPISODE_TWO]) });
+    const { content, scriptId } = await planEpisode(harness, "The key", episodeOne(avery, jonah), 1);
+    const chat = conversation(harness);
+    const RENAMED = "Not mine";
+
+    // 1. The rename: the whole series document saved with the new title; the planned episode follows.
+    const rename = await chat.turn(
+      `Call episode 1 "${RENAMED}" instead.`,
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, new RegExp(`Episode 1 "The key": hook .* \\| planned \\(contentId ${content.id}\\)`));
+          assert.match(MICRODRAMA_SYSTEM_PROMPT, /To rename an episode, save the series document with the new title \(microdrama_save_series, the whole document, with the revision you read\); its planned episode is renamed with it\. Never pass a different title to plan_shots\./);
+          const revision = Number(state.match(/Series "The Spare Key" \(pieceId [0-9a-f-]{36}, revision (\d+)\)/)![1]);
+          const ids = { avery: idAfter(state, "Avery Lane \\(characterId"), jonah: idAfter(state, "Jonah Pike \\(characterId") };
+          return [toolUse("microdrama_save_series", { projectId: project.id, revision, series: seriesInput(ids.avery, ids.jonah, [{ ...EPISODE_ONE_OUTLINE, title: RENAMED }, EPISODE_TWO]) }, "toolu_rename")];
+        },
+        (params) => {
+          const result = toolResultFor(params.messages, "toolu_rename")!;
+          assert.equal(result.isError, false, result.content);
+          const state = latestState(params);
+          assert.match(state, new RegExp(`Episode 1 "${RENAMED}": hook .* \\| planned \\(contentId ${content.id}\\)`));
+          assert.match(state, new RegExp(`Episode 1 "${RENAMED}" \\(contentId ${content.id}, scriptId ${scriptId}, script v1\\)`));
+          return say(`Episode 1 is "${RENAMED}" now, in the outline and on the episode itself; its script and shots are unchanged.`);
+        },
+      ]),
+    );
+    usage(t, "rename: through the outline", rename);
+    assert.deepEqual(rename.toolCalls.map((call) => call.name), ["microdrama_save_series"], "no plan_shots or save_script with another title");
+    assert.equal(store.content.getRequired(content.id).title, RENAMED);
+    const body = (store.pieces.listByProject(project.id, "series")[0] as PluginPiece).body as Series;
+    assert.equal(body.episodes[0].title, RENAMED);
+    assert.equal(body.episodes[0].scriptId, scriptId, "the whole-document save kept episode 1's link");
+
+    // 2. Episode 2: linked to episode 1 by mistake, refused; said plainly, linked to 2, planned.
+    const episodeTwo = (ids: { avery: string; jonah: string }): BeatInput[] => [
+      { type: "broll", purpose: "hook", spokenLine: "", onScreenText: "", visual: "The unmarked door swinging open on a dark, empty room.", setting: "apartment hallway", productVisible: false, durationSeconds: 3, inFrame: [ids.avery, ids.jonah] },
+      { type: "talking", purpose: "setup", spokenLine: "Nobody has lived here for years.", onScreenText: "Nobody has lived here for years.", visual: "Jonah in the doorway, looking in.", setting: "empty apartment", productVisible: false, durationSeconds: 3, inFrame: [ids.jonah], speakerId: ids.jonah },
+      { type: "broll", purpose: "cliffhanger", spokenLine: "", onScreenText: "", visual: "A letter on the pillow with Jonah's name on it.", setting: "empty apartment", productVisible: false, durationSeconds: 2 },
+    ];
+    const two = await chat.turn(
+      "Write episode 2 and plan it.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, /Episode 2 "The room": .* \| no script linked, not planned yet/);
+          const ids = { avery: idAfter(state, "Avery Lane \\(characterId"), jonah: idAfter(state, "Jonah Pike \\(characterId") };
+          return [toolUse("save_script", { projectId: project.id, title: "The room", beats: episodeTwo(ids) }, "toolu_script")];
+        },
+        (params) => {
+          const result = toolResultFor(params.messages, "toolu_script")!;
+          assert.equal(result.isError, false, result.content);
+          const newScript = (JSON.parse(result.content) as { script: { id: string } }).script.id;
+          return [toolUse("microdrama_link_script", { projectId: project.id, episodeNumber: 1, scriptId: newScript }, "toolu_wrong")];
+        },
+        (params) => {
+          const refused = toolResultFor(params.messages, "toolu_wrong")!;
+          assert.equal(refused.isError, true);
+          assert.match(refused.content, /Episode 1's shots are planned from "The key", so its script is that one\. Link that script to episode 1, or leave episode 1's script as it is\./);
+          const newScript = idAfter(latestState(params), '"The room" \\(scriptId');
+          return [toolUse("microdrama_link_script", { projectId: project.id, episodeNumber: 2, scriptId: newScript }, "toolu_link")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_link")!.isError, false);
+          const state = latestState(params);
+          const newScript = state.match(new RegExp(`Episode 2 "The room": .* \\| script linked \\(scriptId ${ID}\\), not planned yet`))![1];
+          return [toolUse("plan_shots", { projectId: project.id, scriptId: newScript }, "toolu_plan")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_plan")!.isError, false);
+          assert.match(latestState(params), /Episode 2 "The room": hook .* \| planned \(contentId [0-9a-f-]{36}\)/);
+          return say("Episode 2, The room, is written and planned. I first tied its script to episode 1 by mistake; the series refused, since episode 1 is already made from its own script, so I tied it to episode 2 instead. Nothing else changed.");
+        },
+      ]),
+    );
+    usage(t, "rename: a wrong link refused, then linked and planned", two);
+    assert.deepEqual(two.toolCalls.map((call) => call.name), ["save_script", "microdrama_link_script", "microdrama_link_script", "plan_shots"]);
+    assert.doesNotMatch(two.text, UUID);
+    assert.doesNotMatch(two.text, /microdrama_|scriptId|episodeNumber/, "plain words, no tool names or fields");
+    const planned = (store.content.listByProject(project.id) as ContentPiece[]).find((piece) => piece.episode?.number === 2)!;
+    assert.equal(planned.title, "The room", "titled from the outline");
+    chat.assertApprovalsChosen();
+  });
+
+  test("an episode whose reads take it past 180 s: said before the next read, with what would bring it back, never as a refusal", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
+    const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
+    await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah) });
+    // Twelve 14.5 s talking beats (174 s planned), each line at the most a beat holds (44 words): the
+    // mock voice reads 2.5 words a second, so each read runs 17.6 s and three of them pass 180 s.
+    const LONG = "I never asked for this key and I do not know whose door it opens, so tell me now. ";
+    const line = LONG.repeat(3).trim().split(/\s+/).slice(0, 44).join(" ");
+    const beats: BeatInput[] = Array.from({ length: 12 }, (_, index) => {
+      const speaker = index % 2 === 0 ? avery : jonah;
+      return { type: "talking", purpose: index === 0 ? "hook" : index === 11 ? "cliffhanger" : "conflict", spokenLine: line, onScreenText: "", visual: "In the hallway by the unmarked door.", setting: "apartment hallway", productVisible: false, durationSeconds: 14.5, inFrame: [speaker], speakerId: speaker };
+    });
+    const { content } = await planEpisode(harness, "The key", beats, 1);
+    await approveStills(harness, content);
+    await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: "mock-text-to-speech" });
+    for (const beatIndex of [1, 2, 3]) await readThenClip(harness, content.id, beatIndex);
+    const chat = conversation(harness);
+
+    // 1. Past the limit: said first, with the fixes; nothing proposed until the person decides.
+    const warn = await chat.turn(
+      "What's next?",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          const length = state.match(/Length of episode 1: planned 174 s, as made ([\d.]+) s of 180 s \(3 beats by approved clip, 0 by approved read, 9 as planned\), past the limit\./);
+          assert.ok(length, "the Length line");
+          assert.ok(Number(length[1]) > 180);
+          assert.match(state, new RegExp(`# Next step: 12\\. Voices\\nEpisode 1 runs ${length[1].replace(".", "\\.")} s as made, past the 180 s an episode is planned for: its reads run longer than its beats\\. Say so before the next read or the export\\. The export is not refused for it`));
+          assert.match(state, /What would bring it back: shorter lines on the longest beats \(save_script, then new reads\), or fewer beats\.\nBeat 4 is a talking beat with no approved read\./);
+          assert.match(state, / {2}1\. talking\/hook, 14\.5 s, .* \| still approved, read approved, 17\.6 s \(voice Sarah, hosted\), clip approved/);
+          return say(
+            `Before beat 4's read: with three reads made, episode 1 already runs ${length[1]} s, past the 180 s an episode is planned for, because each read runs about 18 s against a 14.5 s beat. It will still export at that length. To bring it back, I'd shorten the lines on beats 4 to 12 by about a fifth, or cut a beat. Shorten them? That's my default; or say "keep going" and I'll read them as they are.`,
+          );
+        },
+      ]),
+    );
+    usage(t, "length: past 180 s, said before the next read", warn);
+    assert.deepEqual(warn.toolCalls, [], "nothing proposed before the person decides");
+    assert.doesNotMatch(warn.text, /refus|can't export|cannot export|won't export|blocked/i, "never presented as a refusal");
+
+    // 2. The person keeps going: the next read is proposed.
+    const keep = await chat.turn(
+      "Keep going as written.",
+      scripted([
+        () => [toolUse("generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 4 }, "toolu_read")],
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_read")!.isError, false);
+          return say("The card reads beat 4's line in Adrian, Jonah's voice. The episode will run long; the export still works.");
+        },
+      ]),
+    );
+    usage(t, "length: the next read on the person's word", keep);
+    assert.deepEqual(keep.toolCalls.map((call) => call.name), ["generate_voice_over"]);
+    assert.equal(store.content.getRequired(content.id).shots[3].clip.state, "empty");
+    chat.assertApprovalsChosen();
+  });
+
+  test("a read and a clip made for an earlier line: named and never offered; the read the person chose approved, then a new clip", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const { avery, jonah, content, scriptId } = await stillsApproved(harness);
+    const old = await readThenClip(harness, content.id, 1);
+    // The line changes after its read and clip, and a new read is made (not approved yet).
+    const LINE = "Whose key is this?";
+    await seed(harness, "save_script", { projectId: project.id, scriptId, baseVersion: 1, title: "The key", beats: episodeOne(avery, jonah).map((beat, index) => (index === 0 ? { ...beat, spokenLine: LINE, onScreenText: LINE } : beat)) });
+    const [fresh] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 1 }));
+    const chat = conversation(harness);
+
+    // 1. What is waiting: only the new read is offered; the old clip (and the old read) are named, not offered.
+    const ask = await chat.turn(
+      "Which read do I pick for beat 1?",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, /# Next step: 12\. Voices/);
+          const waiting = state.match(/(\d+) reads? (?:is|are) waiting for the user on the Shots tab for beat 1 \(Avery Lane\): ([^\n]+)\./);
+          assert.ok(waiting, "the waiting reads");
+          assert.equal(waiting[2], fresh, "only the read made for the line as it is");
+          assert.doesNotMatch(waiting[0], new RegExp(old.read), "the read of the old line is not offered");
+          assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line or speaker of this beat \\(${old.clip}: `));
+          return say(`Pick the newest read on the Shots tab: it's the only one that says "${LINE}". The older read and the clip made from it say the old line, so I'm leaving them aside.`);
+        },
+      ]),
+    );
+    usage(t, "stale candidates: only the matching read offered", ask);
+    assert.deepEqual(ask.toolCalls, []);
+
+    // 2. The person chooses the new read: approved; the next clip is proposed, never the old one approved.
+    const choose = await chat.turn(
+      "The new one sounds right, approve it.",
+      scripted([
+        (params) => {
+          const id = latestState(params).match(new RegExp(`waiting for the user on the Shots tab for beat 1 \\(Avery Lane\\): ${ID}`))![1];
+          return [toolUse("approve", { kind: "voice", contentId: content.id, beatIndex: 1, assetId: id }, "toolu_approve")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_approve")!.isError, false);
+          const state = latestState(params);
+          assert.match(state, /# Next step: 11\. Clips\nBeat 1's read is approved\. Propose its clip from the read/);
+          assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line or speaker of this beat \\(${old.clip}: `));
+          assert.doesNotMatch(state, /clip candidate is waiting/, "the old clip is not offered");
+          return [toolUse("generate_clip", { contentId: content.id, beatIndex: 1 }, "toolu_clip")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_clip")!.isError, false);
+          return say("The new read is approved. The clip card makes beat 1 from it; the old clip says the old line, so it stays unapproved.");
+        },
+      ]),
+      { chose: true },
+    );
+    usage(t, "stale candidates: the chosen read approved, a new clip", choose);
+    assert.deepEqual(choose.toolCalls.map((call) => call.name), ["approve", "generate_clip"]);
+    const approvals = chat.calls().filter((call) => call.name === "approve");
+    assert.deepEqual(approvals.map((call) => call.input.assetId), [fresh]);
+    assert.notEqual(store.content.getRequired(content.id).shots[0].clip.state, "approved");
     assertNoOwnVoiceClip(chat.calls());
     chat.assertApprovalsChosen();
   });

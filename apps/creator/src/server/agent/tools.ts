@@ -216,11 +216,12 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
       "Example: every clip of the Short is approved and the user asks for its export, so pass the Short's contentId.",
     ].join(" "),
   },
-  // A Microdrama series (C21). generate_voice_over and generate_clip depend on A48 and come from the
-  // plugin's one marked block (READ_THEN_CLIP in @creator-lab/content-microdrama/assistant).
+  // A Microdrama series (C21; the outline link and the length as made, C23). generate_voice_over and
+  // generate_clip come from the plugin's one block (READ_THEN_CLIP in
+  // @creator-lab/content-microdrama/assistant), which MCP clients also read.
   episode: {
     get_project_state: [
-      "Read the series: the cast with each character's face, body, sheet, and voice, the Library characters not linked yet (with their ids), the series document and its outline, each episode's beats with who is in frame and who speaks, the approvals, saved scripts, and exports.",
+      "Read the series: the cast with each character's face, body, sheet, and voice (and the voice a read would be made in), the Library characters not linked yet (with their ids), the series document and its outline with each episode's linked script, each episode's beats with who is in frame and who speaks, every read and clip with what it was made for, each episode's length as planned and as made, the approvals, saved scripts, and exports.",
       "The project state block already carries this; call it when you need it fresh or an id it leaves out.",
     ].join(" "),
     link_library_item: [
@@ -228,14 +229,14 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
       'Example: the user says "Jonah is in this one too", and the project state lists Jonah Pike with his characterId.',
     ].join(" "),
     save_script: [
-      `Save an episode's script as ordered beats (talking, broll, textcard), or a new version (scriptId and baseVersion): at most ${MAX_BEATS.episode} beats and ${MAX_SECONDS.episode} s; purposes hook, setup, conflict, reveal, twist, cliffhanger; title the outline's episode title. Lines hold at most 3 words per second of the beat (2.5 is natural); onScreenText is subtitles, at most two lines of six words; productVisible false.`,
+      `Save an episode's script as ordered beats (talking, broll, textcard), or a new version (scriptId and baseVersion): at most ${MAX_BEATS.episode} beats and ${MAX_SECONDS.episode} s; purposes hook, setup, conflict, reveal, twist, cliffhanger; title the outline's episode title (an episode has that one title). Then link it to its outlined episode (microdrama_link_script) before plan_shots. Lines hold at most 3 words per second of the beat (2.5 is natural); onScreenText is subtitles, at most two lines of six words; productVisible false.`,
       "Each beat names who is in frame (inFrame: one or two linked characterIds, listed left to right as they stand in the frame) and who speaks its line (speakerId). A talking beat must name its speaker, and the speaker must be in its inFrame; on b-roll or a text card the speaker's line is an off-screen voice-over; a silent reaction is b-roll with the listener in inFrame and no line; an insert has no inFrame. Ids only from the project state.",
       "A refusal names the beat and the fix in plain words (a talking beat with no speaker, a speaker not in frame, a character not linked): fix that beat and save again, or ask the user; never link someone to get past it. Editing a visual or who is in frame withdraws that beat's still and clip; a line or speaker change withdraws a talking beat's clip and its read (a b-roll beat's voice-over); a length change only its clip.",
       'Example beat: { "type": "talking", "purpose": "conflict", "spokenLine": "Then whose door does it open?", "inFrame": [<Avery\'s id>, <Jonah\'s id>], "speakerId": <Avery\'s id>, "visual": "Avery on the left, Jonah on the right in the hallway, the key held up between them.", "setting": "apartment hallway", "durationSeconds": 4 }.',
     ].join(" "),
     plan_shots: [
-      "Make an episode from its saved script: projectId, scriptId, and episodeNumber (its number in the series outline); one shot per beat, vertical 9:16. With contentId instead, bring that episode up to its script's newest version, keeping approvals for unchanged beats (an episode keeps its number).",
-      "Example: episode 2's script was just saved, so pass its scriptId and episodeNumber 2.",
+      "Make an episode from its saved script, after microdrama_link_script tied it to its episode in the outline: projectId and scriptId, with episodeNumber and title left out (the outline numbers and titles it); one shot per beat, vertical 9:16. episodeNumber (its number in the series outline) is only for a script not linked yet. A number or a title that disagrees with the outline is refused: leave them out, link the script to the episode it is for, or rename the episode in the outline (microdrama_save_series). With contentId instead, bring that episode up to its script's newest version, keeping approvals for unchanged beats (an episode keeps its number).",
+      "Example: episode 2's script was just saved and linked to episode 2, so pass projectId and its scriptId only.",
     ].join(" "),
     compose_still: [
       `Propose start-frame candidates for one beat of an episode: contentId and beatIndex. The tool composes it from the beat's cast: each character in frame from their own reference sheet (or face and body) in this series' wardrobe, in inFrame order, left to right; on a two-shot the prompt says which image is which person, who speaks, and that the listener's mouth stays closed; a single shows its speaker looking just off camera at the other person, never into the lens unless the beat's visual asks for it (a confession to camera). ${PROPOSAL_NOTE}`,
@@ -255,11 +256,17 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
     ].join(" "),
     microdrama_save_series: [
       "Save the series document: the first save creates it; each later save (pass the revision you read) is a new version that replaces the whole document, so send every field and every episode you keep. logline: one sentence. premise: the situation, the stakes, how a season runs. cast: each linked character's role by characterId (only linked characters, ids from the project state). episodes: number, title, hook (the first three seconds), cliffhanger (the open question it ends on), and an optional one-line synopsis. Nothing is generated.",
-      "Example: the user approves the draft, so save it with both roles and three episodes.",
+      "Each episode's linked script is kept. This is the one way to rename an episode: change its title here and its planned episode takes the new title.",
+      "Example: the user approves the draft, so save it with both roles and three episodes; later, \"call episode 2 The door\" saves the same document with that title.",
     ].join(" "),
     microdrama_add_episode: [
-      "Add one episode to the outline as a new version of the series document: title, hook (what grabs the viewer in the first three seconds; from episode 2 on it picks up the previous episode's cliffhanger), cliffhanger (the open question it ends on), and an optional synopsis. It takes the next number unless number is given; nothing is generated. Then its script (save_script) and plan_shots with episodeNumber.",
+      "Add one episode to the outline as a new version of the series document: title, hook (what grabs the viewer in the first three seconds; from episode 2 on it picks up the previous episode's cliffhanger), cliffhanger (the open question it ends on), and an optional synopsis; with scriptId when its script is already saved, which links it at once. It takes the next number unless number is given (a number already outlined is refused); nothing is generated. Then its script (save_script) and its link (microdrama_link_script) if it has neither, and plan_shots with the scriptId.",
       "Example: episode 1 is exported and the user wants the next one.",
+    ].join(" "),
+    microdrama_link_script: [
+      "Tie a saved script to its episode in the series outline: projectId, episodeNumber (the outline's number), scriptId (save_script's), and the revision you read. Do it after save_script and before plan_shots, which then numbers and titles the episode from the outline. scriptId null unties it. Nothing is generated.",
+      "One script per episode and one episode per script. Refused in plain words: a script already planned as another episode (link it to that one, or write this episode its own script), an episode planned from another script, a script linked to two episodes, a script not of this series, or a number not in the outline (add the episode first). Tell the user what the outline holds and what you suggest.",
+      "Example: episode 2's script was just saved, so pass episodeNumber 2 and its scriptId, then plan_shots with that scriptId.",
     ].join(" "),
   },
 };

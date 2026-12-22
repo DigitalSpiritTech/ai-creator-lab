@@ -22,8 +22,7 @@ import { MockExecutor } from "@creator-lab/executors";
 import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
 import { READ_THEN_CLIP } from "@creator-lab/content-microdrama/assistant";
 import { serverPlugins } from "@/plugins/server";
-import { coreContentLines } from "@/server/agent/cast-state";
-import { pluginState, pluginView, pluginViewExtras, projectAssistant } from "@/server/agent/plugin-stage";
+import { pluginState, pluginView, projectAssistant } from "@/server/agent/plugin-stage";
 import { AGENT_TOOL_DESCRIPTIONS } from "@/server/agent/tools";
 import { mcpTools, withGuidance } from "@/server/mcp/server";
 import { writeSecrets } from "@/server/secrets";
@@ -110,7 +109,7 @@ async function spareKey(options: { stills?: boolean; jonahVoice?: ProviderVoice 
   const beatVoices = async (using: ToolContext = h.tools): Promise<BeatVoiceView[]> => (await state(using)).summaries.find((entry) => entry.contentId === content.id)!.beatVoices!;
   const view = async (using: ToolContext = h.tools) => {
     const assistant = projectAssistant(h.store, project.id)!;
-    return pluginView(h.store, project.id, assistant.contentType, await pluginViewExtras(using, project.id, assistant));
+    return pluginView(using, project.id, assistant.contentType);
   };
   return { ...h, project, avery, jonah, script, content, read, state, beatVoices, view };
 }
@@ -172,9 +171,9 @@ describe("the assistant view of a series (A51)", () => {
     assert.equal(after.beatVoices![s.content.id][0].readSeconds, seconds);
     assert.deepEqual(after.episodeLengths![s.content.id].beats, { clip: 0, read: 1, planned: 2 });
     assert.equal(after.episodeLengths![s.content.id].madeSeconds, Math.round((seconds + 3 + 3) * 100) / 100);
-    // The stage gets the same view (the side channel still feeds it).
+    // The stage gets the same view.
     const assistant = projectAssistant(s.store, s.project.id)!;
-    const { lines } = pluginState(s.store, s.project.id, assistant, await pluginViewExtras(s.tools, s.project.id, assistant));
+    const { lines } = await pluginState(s.tools, s.project.id, assistant);
     assert.match(lines.join("\n"), /Avery Lane \(characterId [0-9a-f-]{36}\): .*hosted voice Sarah \(Fish Audio\)\./);
   });
 
@@ -224,12 +223,10 @@ describe("a voice judged against the recipe that would read it (A51)", () => {
     const view = await s.view();
     assert.deepEqual(view.cast![0].voice.wouldRead, avery.voice, "the cast and the beat agree");
     const assistant = projectAssistant(s.store, s.project.id)!;
-    const extras = await pluginViewExtras(s.tools, s.project.id, assistant);
-    const lines = coreContentLines(s.store, s.project.id, "episode", extras.castVoices).join("\n");
+    // The drama director's stage writes the cast line from the view's would-read (C23).
+    const lines = (await pluginState(s.tools, s.project.id, assistant)).lines.join("\n");
     assert.match(lines, /hosted voice Sarah \(Fish Audio\)\. Next: Sarah, Avery Lane's hosted voice, needs a Comfy API key/);
     assert.doesNotMatch(lines, /Next: ready\./);
-    // Without the would-read (as before A51) the cast line is unchanged.
-    assert.match(coreContentLines(s.store, s.project.id, "episode").join("\n"), /hosted voice Sarah \(Fish Audio\)\. Next: ready\./);
   });
 
   test("the project's preference and the Settings default each read the hosted voice offline, and the view names the recipe generate_voice_over then uses", async () => {
@@ -398,9 +395,7 @@ describe("an Ad, a Video, a Short, and a Social Post unchanged (A51)", () => {
     const h = harness();
     const { project } = startProject(h.tools, { name: "Ridgeline launch post", appId: "social-post" });
     const assistant = projectAssistant(h.store, project.id)!;
-    const extras = await pluginViewExtras(h.tools, project.id, assistant);
-    assert.deepEqual(extras, {});
-    const view = pluginView(h.store, project.id, assistant.contentType, extras);
+    const view = await pluginView(h.tools, project.id, assistant.contentType);
     assert.equal("beatVoices" in view, false);
     assert.equal("episodeLengths" in view, false);
     assert.equal("cast" in view, false);

@@ -16,6 +16,7 @@ import type { ClipSpec } from "@creator-lab/core/domain/shot-spec";
 import type { RendererTable } from "@creator-lab/core/registry";
 import { h3ClipSpec, renderPrompt, STARTER_RENDERER_TABLE } from "./render";
 import { renderH3Chain } from "./prompts-minimax-h3";
+import { castShape } from "./cast-roles";
 import { START_IMAGE } from "./prompts";
 
 export interface ChainSegmentPrompt {
@@ -98,7 +99,8 @@ function segmentSpecs(spec: ClipSpec, plan: ChainPlan): { specs: ClipSpec[]; lin
 
 /**
  * Continuity for the plain-English styles: a carry-on opening after the first segment, a set-up
- * before the last. A clip spec with a named cast (`scene`) never glances back to the lens.
+ * before the last. An episode's clip with a named cast (`scene`, a drama shot) never glances back to
+ * the lens; any other clip, a pair outside an episode included, talks to the camera and may.
  */
 export function withContinuity(prompt: string, position: number, count: number, beatType: ClipSpec["beat"]["type"], scene = false): string {
   let text = prompt;
@@ -132,7 +134,7 @@ export function renderChain(spec: ClipSpec, plan: ChainPlan, recipe: PromptStyle
   for (const [position, segment] of specs.entries()) {
     const rendered = renderPrompt(segment, recipe, table);
     if (!rendered.ok) return { ok: false, error: `Segment ${position + 1}: ${rendered.error}` };
-    segments.push({ index: position + 1, line: lines[position], prompt: withContinuity(rendered.prompt, position, specs.length, segment.beat.type, !!segment.cast?.length), spec: segment });
+    segments.push({ index: position + 1, line: lines[position], prompt: withContinuity(rendered.prompt, position, specs.length, segment.beat.type, castShape(segment) === "drama"), spec: segment });
   }
   return { ok: true, segments };
 }

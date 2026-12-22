@@ -267,7 +267,10 @@ describe("the assistant's view carries the cast's state (A49)", () => {
     await s.ok("set_character_voice", { characterId: s.jonah, voice: { provider: "fishaudio", id: "bf322df2096a46f18c579d0baa36f41d", label: "Adrian" } });
     const resolved = projectAssistant(s.store, s.project.id)!;
     let seen: AssistantView | undefined;
-    pluginState(s.store, s.project.id, { ...resolved, assistant: { ...resolved.assistant, stage: (view) => ((seen = view), resolved.assistant.stage(view)) } });
+    const { lines } = await pluginState(s.tools, s.project.id, { ...resolved, assistant: { ...resolved.assistant, stage: (view) => ((seen = view), resolved.assistant.stage(view)) } });
+    // Each cast member's voice also carries the voice a read would be made in now (A51).
+    assert.equal(seen!.cast![0].voice.wouldRead?.source, "none");
+    assert.equal(seen!.cast![1].voice.wouldRead?.source, "unavailable", "offline, nothing here reads Adrian");
     assert.deepEqual(seen!.cast, [
       {
         characterId: s.avery,
@@ -278,7 +281,7 @@ describe("the assistant's view carries the cast's state (A49)", () => {
         body: { state: "candidates", assetId: null, candidateIds: seen!.cast![0].body.candidateIds },
         wardrobe: "Oatmeal knit sweater and jeans",
         sheet: { state: "none", assetId: null, candidateIds: [] },
-        voice: { hosted: null, sampleAssetId: null },
+        voice: { hosted: null, sampleAssetId: null, wouldRead: seen!.cast![0].voice.wouldRead },
       },
       {
         characterId: s.jonah,
@@ -289,14 +292,15 @@ describe("the assistant's view carries the cast's state (A49)", () => {
         body: { state: "none", assetId: null, candidateIds: [] },
         wardrobe: null,
         sheet: { state: "no_wardrobe", assetId: null, candidateIds: [] },
-        voice: { hosted: { provider: "fishaudio", id: "bf322df2096a46f18c579d0baa36f41d", label: "Adrian" }, sampleAssetId: null },
+        voice: { hosted: { provider: "fishaudio", id: "bf322df2096a46f18c579d0baa36f41d", label: "Adrian" }, sampleAssetId: null, wouldRead: seen!.cast![1].voice.wouldRead },
       },
     ]);
     assert.deepEqual([...seen!.cast![0].body.candidateIds].sort(), [...bodies.assetIds].sort());
-    // The stage's own text is unchanged by the field (it reads it in a later pass).
+    // The drama director's stage writes the Cast lines from the field (C23); without it, none.
+    assert.match(lines.join("\n"), /Cast \(each linked character, what it has, and its next step\):\n {2}Avery Lane \(characterId [0-9a-f-]{36}\): face locked .*; body not locked; .*Next: 2 body candidates are waiting/);
     const withoutCast: AssistantView = { ...seen! };
     delete withoutCast.cast;
-    assert.deepEqual(microdramaStage(seen!), microdramaStage(withoutCast));
+    assert.ok(!microdramaStage(withoutCast).state.some((line) => line.startsWith("Cast (") || line.startsWith("Cast:")));
   });
 
   test("a Social Post's stage gets no cast field, and its state block is as before", async () => {
@@ -304,9 +308,9 @@ describe("the assistant's view carries the cast's state (A49)", () => {
     const { project } = startProject(h.tools, { name: "Launch post", appId: SOCIAL_POST_APP.id });
     const resolved = projectAssistant(h.store, project.id)!;
     let seen: AssistantView | undefined;
-    const lines = pluginState(h.store, project.id, { ...resolved, assistant: { ...resolved.assistant, stage: (view) => ((seen = view), resolved.assistant.stage(view)) } });
+    const lines = await pluginState(h.tools, project.id, { ...resolved, assistant: { ...resolved.assistant, stage: (view) => ((seen = view), resolved.assistant.stage(view)) } });
     assert.equal("cast" in seen!, false);
-    assert.deepEqual(lines, pluginState(h.store, project.id, resolved));
+    assert.deepEqual(lines, await pluginState(h.tools, project.id, resolved));
   });
 });
 

@@ -8,20 +8,26 @@
  * In every still and clip style: house (Z-Image, Qwen, FLUX.2, LTX), Gemini, GPT Image, MiniMax H3.
  * Snapshots in `tests/fixtures/prompts/cast.json`. A spec without a cast is covered by the existing
  * snapshots (the Ad's, the Video's, the Short's, and C19's speech wording), which stay byte for byte.
+ *
+ * C23: the drama framing keys on the spec's episode marker (`episode: true`, A51), not on a cast. A
+ * beat of an Ad or a Video that names a cast renders in that piece's own look: two in frame as a pair
+ * (the speaker talks to the camera as the creator would, the other quiet beside them), one named
+ * character as the piece's ordinary prompt. Snapshots in `tests/fixtures/prompts/cast-pieces.json`.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { type ShotSpec, ShotSpecSchema } from "@creator-lab/core/domain/shot-spec";
 import { SETS_UP, SETS_UP_SCENE_TALKING, renderChain } from "@creator-lab/recipes/chain";
-import { castShapesPrompt, looksToCamera } from "@creator-lab/recipes/cast-roles";
+import { castShape, looksToCamera } from "@creator-lab/recipes/cast-roles";
 import { H3_PROMPT_LIMIT } from "@creator-lab/recipes/prompts-minimax-h3";
 import { PROMPT_LIMIT, clipPrompt } from "@creator-lab/recipes/prompts";
 import { renderPrompt } from "@creator-lab/recipes/render";
-import { castRenderCases, castSpecs } from "./support/cast-cases";
+import { castRenderCases, castSpecs, pieceCastRenderCases, pieceCastSpecs } from "./support/cast-cases";
 import { renderSpecs, styleRecipe } from "./support/render-cases";
 
 const SNAPSHOTS = JSON.parse(readFileSync(new URL("./fixtures/prompts/cast.json", import.meta.url), "utf8")) as Record<string, string>;
+const PIECE_SNAPSHOTS = JSON.parse(readFileSync(new URL("./fixtures/prompts/cast-pieces.json", import.meta.url), "utf8")) as Record<string, string>;
 
 /** C19's paragraph for supplied speech (tests/prompts-speech.test.ts), here without a product in the shot. */
 const C19_SINGLE =
@@ -223,18 +229,73 @@ describe("prompts for a beat's named cast", () => {
     }
   });
 
-  test("a spec without a cast is the single-person prompt in every style; any named cast is a drama shot", () => {
+  test("the drama framing keys on the episode marker: an episode's cast is a drama shot; elsewhere two are a pair and one is the plain prompt", () => {
     const specs = renderSpecs();
     for (const [name, spec] of Object.entries(specs)) {
       if (spec.kind !== "still" && spec.kind !== "clip") continue;
-      assert.equal(castShapesPrompt((spec as { cast?: [] }).cast), false, name);
+      assert.equal(castShape(spec as { cast?: [] }), "plain", name);
     }
-    assert.equal(castShapesPrompt(undefined), false);
-    assert.equal(castShapesPrompt([]), false);
-    assert.equal(castShapesPrompt([{ name: "Avery Lane", speaks: true }]), true);
-    assert.equal(castShapesPrompt([{ name: "Avery Lane" }, { name: "Jonah Pike" }]), true);
+    for (const [name, spec] of Object.entries(castSpecs())) assert.equal(castShape(spec as { cast?: []; episode?: boolean }), "drama", name);
+    assert.equal(castShape({}), "plain");
+    assert.equal(castShape({ episode: true }), "plain", "an episode's insert with no one named is the plain prompt");
+    assert.equal(castShape({ cast: [] }), "plain");
+    assert.equal(castShape({ cast: [{ name: "Avery Lane", speaks: true }] }), "plain");
+    assert.equal(castShape({ cast: [{ name: "Avery Lane" }, { name: "Jonah Pike" }] }), "pair");
+    assert.equal(castShape({ cast: [{ name: "Avery Lane", speaks: true }], episode: true }), "drama");
     // The pure template with no cast key is what it was.
     const { beat } = castSpecs().clipTwoShot as Extract<ShotSpec, { kind: "clip" }>;
     assert.equal(clipPrompt(beat, {}), clipPrompt(beat, { cast: undefined }));
+  });
+});
+
+describe("prompts for an Ad's or a Video's beat that names a cast (C23)", () => {
+  test("match their snapshots, render without errors, and stay within each style's limit", () => {
+    const cases = pieceCastRenderCases();
+    assert.deepEqual(Object.keys(cases), Object.keys(PIECE_SNAPSHOTS));
+    for (const [name, prompt] of Object.entries(cases)) {
+      assert.equal(prompt, PIECE_SNAPSHOTS[name], name);
+      assert.doesNotMatch(prompt, /^ERROR/, name);
+      assert.ok(prompt.length < (name.startsWith("minimax-h3:") ? H3_PROMPT_LIMIT : PROMPT_LIMIT), `${name} is ${prompt.length} characters`);
+    }
+  });
+
+  test("no drama framing: never just off camera, never a live-action drama look", () => {
+    for (const [name, prompt] of Object.entries(pieceCastRenderCases())) {
+      assert.doesNotMatch(prompt, /just off camera|never into the lens|never looking into the lens|candid vertical drama|horizontal 16:9 drama|a candid live-action look|two people talking in one scene|dialogue beat|a single in a dialogue scene/, name);
+    }
+  });
+
+  test("one named character is the piece's ordinary prompt, byte for byte, in every style", () => {
+    const specs = pieceCastSpecs();
+    for (const name of ["adStillOne", "videoStillOne"]) {
+      for (const style of STILL_STYLES) assert.equal(render(specs[name], style), render(withoutCast(specs[name]), style), `${style}:${name}`);
+    }
+    assert.equal(render(specs.adClipOne, "standard", "image_to_video"), render(withoutCast(specs.adClipOne), "standard", "image_to_video"));
+    assert.equal(render(specs.adClipOne, "minimax-h3", "image_to_video"), render(withoutCast(specs.adClipOne), "minimax-h3", "image_to_video"));
+    assert.equal(render(specs.adClipOneSpeech, "standard", "speech_to_video"), C19_SINGLE, "C19's paragraph, unchanged");
+  });
+
+  test("two in frame: each placed left or right from their own image, the speaker talks to the camera in the piece's look, the other quiet beside them", () => {
+    const specs = pieceCastSpecs();
+    for (const style of STILL_STYLES) {
+      const ad = render(specs.adStillTwo, style);
+      assert.match(ad, /[Ll]eft[^.]*Avery Lane/, style);
+      assert.match(ad, /[Rr]ight[^.]*Jonah Pike/, style);
+      assert.match(ad, /Avery Lane is mid-sentence, talking to a phone camera held at arm's length/, style);
+      assert.match(ad, /Jonah Pike is beside Avery Lane/, style);
+      assert.match(ad, /UGC/, `${style}: the Ad's look`);
+      assert.match(render(specs.videoStillTwo, style), /talking to a camera at eye level[^]*creator/, `${style}: the Video's look`);
+      assert.match(render(specs.adStillTwoSilent, style), /Neither is speaking|Both are quiet/, style);
+    }
+    const clip = render(specs.adClipTwo, "standard", "image_to_video");
+    assert.match(clip, /The person on the left of the start image looks into the phone camera/);
+    assert.match(clip, /Handheld phone framing with a subtle natural sway/);
+    assert.match(render(specs.videoClipTwo, "standard", "image_to_video"), /A steady eye-level camera on a tripod/);
+    // A chained pair keeps the piece's set-up (the speaker talks to the lens).
+    const plan = { totalSeconds: 12, overlapSeconds: 0.5, segments: [{ index: 1, startSeconds: 0, durationSeconds: 6.25 }, { index: 2, startSeconds: 5.75, durationSeconds: 6.25 }] };
+    const spec = specs.adClipTwo as Extract<ShotSpec, { kind: "clip" }>;
+    const long = ShotSpecSchema.parse({ ...spec, durationSeconds: 12, beat: { ...spec.beat, spokenLine: "Then whose door does it open, and why is it in my mailbox?", durationSeconds: 12 } });
+    const chain = renderChain(long as Extract<ShotSpec, { kind: "clip" }>, plan, styleRecipe("standard", "image_to_video"));
+    assert.ok(chain.ok && chain.segments[0].prompt.endsWith(` ${SETS_UP.talking}`));
   });
 });
