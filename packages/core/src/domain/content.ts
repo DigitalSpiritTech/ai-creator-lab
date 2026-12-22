@@ -2,7 +2,8 @@
  * Content pieces (the Ad, the Video, and Shorts cut from a Video), their shots, the cut, and export
  * records. A shot is one beat's production: still candidates and approval, then clip candidates and
  * approval. An Ad assembled take-then-cutaways also has a take (one continuous talking clip of the
- * whole script, with candidates and an approval like a shot's slot) and its edit decision list.
+ * whole script, with candidates and an approval like a shot's slot) and its edit decision list, and
+ * can have a read (every line read once in one voice, A40) that the take is made from (A41).
  * @packageDocumentation
  */
 import { z } from "zod";
@@ -188,6 +189,12 @@ export const ContentPieceSchema = z
     take: SlotSchema.default({ state: "empty" }),
     /** The take's edit decision list (a document, kind `edl`); null until one is drafted. */
     edl: EdlSchema.nullable().default(null),
+    /**
+     * The recording's read (A40): every line in beat order read once in one voice, an audio asset
+     * with candidates and an approval like the take's. A take made from the approved read follows
+     * it (A41). Saved before reads existed means empty; the store leaves it out while it is empty.
+     */
+    read: SlotSchema.default({ state: "empty" }),
     revision: RevisionSchema,
     createdAt: TimestampSchema,
     updatedAt: TimestampSchema,
@@ -382,6 +389,7 @@ export function planShots(
     cut: { order: shots.map((shot) => shot.id), mute: false, captions: true },
     take: EMPTY_SLOT,
     edl: null,
+    read: EMPTY_SLOT,
     revision: 0,
     createdAt: now,
     updatedAt: now,
@@ -396,7 +404,8 @@ function withdrawApproval(slot: Slot): Slot {
  * Moves a content piece to a new script version. Only beats named in `change` lose approvals;
  * candidates are kept so the user can re-approve. Removed beats drop their shots; added beats get
  * empty shots. The cut keeps the user's order for surviving shots and appends new ones. The take
- * speaks every line, so a changed line, or an added or removed beat, withdraws its approval; the
+ * and the read speak every line, so a changed line, or an added or removed beat, withdraws their
+ * approvals (a read made from the old lines is never used for the new ones); the
  * EDL drops windows of beats that are gone or became talking beats and, given the previous script
  * version (`before`), carries on-screen text edits into its captions (see `syncEdlToScript`).
  */
@@ -429,6 +438,7 @@ export function syncShotsToScript(
     shots,
     cut: { ...content.cut, order: [...kept, ...appended] },
     take: takeStale ? withdrawApproval(content.take) : content.take,
+    read: takeStale ? withdrawApproval(content.read) : content.read,
     edl: content.edl ? syncEdlToScript(content.edl, script, before, change) : null,
   });
 }
@@ -700,6 +710,42 @@ export function approveTake(content: ContentPiece, assetId: string, now: number)
     content: ContentPieceSchema.parse({ ...nextRevision(content, now), take: { state: "approved", candidateIds: current.candidateIds, assetId, approvedAt: now } }),
     siblingIds,
   };
+}
+
+/** Adds generated reads to the piece's read slot. An approved read stays approved. */
+export function addReadCandidates(content: ContentPiece, assetIds: string[], now: number): ContentPiece {
+  const current = content.read;
+  const before = current.state === "empty" ? [] : current.candidateIds;
+  const added = assetIds.filter((id) => !before.includes(id));
+  if (added.length === 0) return content;
+  const candidateIds = [...before, ...added];
+  const read: Slot =
+    current.state === "approved" ? { ...current, candidateIds } : { state: "open", candidateIds, selectedId: current.state === "open" ? current.selectedId : null };
+  return ContentPieceSchema.parse({ ...nextRevision(content, now), read });
+}
+
+/**
+ * Approves one read and returns the other candidates so the caller can archive them. The caller
+ * checks first that the read says the script's lines as they are now (`staleReadMessage`); a take
+ * already made from another read keeps its approval: it is its own recording.
+ */
+export function approveRead(content: ContentPiece, assetId: string, now: number): { content: ContentPiece; siblingIds: string[] } {
+  const current = content.read;
+  if (current.state === "empty" || !current.candidateIds.includes(assetId)) fail("invalid", "Choose one of this piece's reads.");
+  const siblingIds = current.candidateIds.filter((id) => id !== assetId);
+  if (current.state === "approved" && current.assetId === assetId) return { content, siblingIds };
+  return {
+    content: ContentPieceSchema.parse({ ...nextRevision(content, now), read: { state: "approved", candidateIds: current.candidateIds, assetId, approvedAt: now } }),
+    siblingIds,
+  };
+}
+
+/** A content piece as the store writes it: without `read` while it is empty, so a piece with no read is saved as before. */
+export function contentForStorage(content: ContentPiece): Record<string, unknown> {
+  if (content.read.state !== "empty") return content;
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { read, ...rest } = content;
+  return rest;
 }
 
 /** Saves the Ad's EDL (already checked by the EDL functions). */

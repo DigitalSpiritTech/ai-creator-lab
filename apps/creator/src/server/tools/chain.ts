@@ -10,18 +10,30 @@ import {
   type ChainPlan,
   LENGTH_LABELS,
   type LengthStrategy,
+  type ReadCutPlan,
+  type ReadPause,
   type Recipe,
   backendAllowsCustomGraphs,
+  describeReadCuts,
   imageSlotNames,
+  nativeMaxSeconds,
+  planReadCuts,
+  recipeFps,
   resolveLengthStrategy,
 } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
+import { wordCount } from "@creator-lab/core/domain/common";
+import { MAX_TAKE_SECONDS } from "@creator-lab/core/domain/edl";
 import { fail } from "@creator-lab/core/domain/failure";
 import type { EstimateSummary, GenerationInput, GenerationTarget } from "@creator-lab/core/domain/job";
-import type { ClipSpec, ShotSpec, TakeSpec } from "@creator-lab/core/domain/shot-spec";
+import type { ClipSpec, ShotSpec, SpokenLine, TakeSpec } from "@creator-lab/core/domain/shot-spec";
 import type { EstimateOutcome } from "@creator-lab/executors";
-import { type ChainSegmentPrompt, renderChain } from "@creator-lab/recipes/chain";
+import { type ChainSegmentPrompt, renderChain, withContinuity } from "@creator-lab/recipes/chain";
+import { renderPrompt } from "@creator-lab/recipes/render";
 import { serverPlugins } from "@/plugins/server";
+import { resolveMediaPath } from "@/server/media/paths";
+import { readPauses } from "@/server/media/read";
+import { assertReadMatches, pieceScript } from "@/server/tools/read";
 import type { ToolContext } from "@/server/tools/registry";
 import { requireGeneration } from "@/server/tools/registry";
 
@@ -36,6 +48,14 @@ export interface ChainedTake {
   identity: Asset | null;
   /** The voice recording that is the clip's one audio track (and what speech-driven segments follow). */
   spine: Asset | null;
+  /**
+   * `cut` for a recording made from an approved read (A41): segments cut at the read's pauses,
+   * trimmed to their slices and joined with hard cuts, the leveled read as the sound.
+   */
+  join?: "cut";
+  /** For a recording made from a read: where it is cut, and that in words for the card. */
+  cuts?: ReadCutPlan;
+  cutNote?: string;
 }
 
 /** How many images one run of a recipe takes at most. */
@@ -156,6 +176,89 @@ export function chainedTake(
   return { strategy, plan: strategy.plan, prompts: rendered.segments, still, identity: identity && identity.id !== still.id ? identity : null, spine };
 }
 
+/**
+ * Each segment's share of the read's lines, for the record: the line boundaries are the read's pauses
+ * when there is one between every two lines, else the read's length shared out by words; a line
+ * belongs to the segment its middle falls in.
+ */
+export function segmentLines(lines: readonly SpokenLine[], pauses: readonly ReadPause[], readSeconds: number, segments: readonly { startSeconds: number; durationSeconds: number }[]): string[] {
+  const bounds: number[] = [];
+  if (pauses.length === lines.length - 1) {
+    for (const pause of pauses) bounds.push((pause.start + pause.end) / 2);
+  } else {
+    const words = lines.map((line) => Math.max(1, wordCount(line.text)));
+    const total = words.reduce((sum, value) => sum + value, 0);
+    let elapsed = 0;
+    for (const count of words.slice(0, -1)) bounds.push((readSeconds * (elapsed += count)) / total);
+  }
+  const shares = segments.map(() => [] as string[]);
+  lines.forEach((line, index) => {
+    const middle = ((index === 0 ? 0 : bounds[index - 1]) + (index === lines.length - 1 ? readSeconds : bounds[index])) / 2;
+    const at = segments.findIndex((segment) => middle < segment.startSeconds + segment.durationSeconds);
+    shares[at === -1 ? segments.length - 1 : at].push(line.text.trim());
+  });
+  return shares.map((share) => share.join(" ").slice(0, 300));
+}
+
+/**
+ * A talking recording made from an approved read (A41): a speech to video recipe follows the read
+ * in segments of at most one run, cut in the read's pauses (`planReadCuts`), each started from the
+ * last frame of the one before and lip-synced to its slice. Every segment's prompt is the speech
+ * clip prompt (it never quotes the words: the model follows the sound) with continuity written in.
+ * A read within one run is one segment. Refuses a read longer than a recording may be, or one the
+ * recipe cannot follow, in plain words.
+ */
+export async function readTake(
+  context: ToolContext,
+  args: { projectId: string; recipe: Recipe; shot: ShotSpec; assets: Asset[]; target: GenerationTarget },
+): Promise<ChainedTake | undefined> {
+  if (args.shot.kind !== "take" || args.recipe.capability !== "speech_to_video") return undefined;
+  const read = args.assets.find((asset) => asset.kind === "audio");
+  if (!read) return undefined;
+  // A card made before the lines changed is never run with the old read (A40).
+  const content = args.target.kind === "take" ? context.store.content.get(args.target.contentId) : undefined;
+  if (content) assertReadMatches(context.store, read, pieceScript(context.store, content));
+  const still = args.assets.find((asset) => asset.kind !== "audio") ?? fail("invalid", "A recording starts from the first talking beat's approved still.");
+  const maxSeconds = nativeMaxSeconds(args.recipe) ?? fail("invalid", `${args.recipe.title} does not make video of a set length.`);
+  const fps = recipeFps(args.recipe) ?? 24;
+  const { readSeconds, pauses } = await readPauses(resolveMediaPath(context.store.dataDir, read.relativePath));
+  if (readSeconds > MAX_TAKE_SECONDS) fail("invalid", `The read lasts ${readSeconds.toFixed(1)} s; a recording is at most ${MAX_TAKE_SECONDS} s. Shorten the lines and make a new read.`);
+  const planned = planReadCuts({ readSeconds, pauses, fps, maxSeconds });
+  if (!planned.ok) fail("invalid", `${planned.reason} Pick a model that makes longer runs, or shorten the lines.`);
+  const cuts = planned.plan;
+  const plan: ChainPlan = {
+    totalSeconds: cuts.totalSeconds,
+    overlapSeconds: 0,
+    segments: cuts.segments.map(({ index, startSeconds, durationSeconds }) => ({ index, startSeconds, durationSeconds })),
+  };
+  const take = args.shot;
+  const whole = takeAsClip(take);
+  const lines = segmentLines(take.lines, pauses, readSeconds, plan.segments);
+  const prompts: ChainSegmentPrompt[] = plan.segments.map((segment, position) => {
+    const spec: ClipSpec = {
+      ...whole,
+      mode: "speech",
+      durationSeconds: segment.durationSeconds,
+      beat: { ...whole.beat, spokenLine: lines[position], durationSeconds: Math.min(15, segment.durationSeconds) },
+    };
+    const rendered = renderPrompt(spec, args.recipe, serverPlugins.renderers());
+    if (!rendered.ok) fail("invalid", `Segment ${segment.index}: ${rendered.error}`);
+    return { index: segment.index, line: lines[position], prompt: withContinuity(rendered.prompt, position, plan.segments.length, "talking"), spec };
+  });
+  const identity = maxImages(args.recipe) >= 2 ? identityReference(context, args.projectId) : null;
+  return {
+    strategy: { kind: "chained", drive: "audio", segmentMaxSeconds: maxSeconds, plan },
+    plan,
+    prompts,
+    still,
+    identity: identity && identity.id !== still.id ? identity : null,
+    spine: read,
+    join: "cut",
+    cuts,
+    cutNote: describeReadCuts(cuts, maxSeconds),
+  };
+}
+
 /** The input segment `index` would run with, for pricing before anything is written. */
 export function pricingInput(take: ChainedTake, index: number, base: Pick<GenerationInput, "aspectRatio" | "seed" | "slots">): GenerationInput {
   const segment = take.plan.segments[index];
@@ -177,7 +280,10 @@ export function combineEstimates(take: ChainedTake, recipe: Recipe, estimates: E
   const audio = take.spine ? ", the beat's approved voice recording as the one audio track" : ", each segment's own sound crossfaded at the seams";
   // A voice recording shorter than the clip leaves its end without a voice; the card says so.
   const quiet = take.spine?.audio && take.spine.audio.durationSeconds < plan.totalSeconds - 0.5 ? ` The voice recording runs ${take.spine.audio.durationSeconds.toFixed(1)} s, so the last ${(plan.totalSeconds - take.spine.audio.durationSeconds).toFixed(1)} s have no voice.` : "";
-  const head = `Chained recording: ${span}, each segment started from the one before${audio}.${quiet} The whole recording is reserved before segment 1 starts.`;
+  const head =
+    take.join === "cut"
+      ? `Recording from the approved read: ${take.cutNote ?? ""}${plan.segments.length > 1 ? " Each segment starts from the last frame of the one before, and they are joined with hard cuts." : ""} The read is the sound, encoded once to AAC and leveled to the export's voice level. ${plan.segments.length > 1 ? "The whole recording is reserved before segment 1 starts." : ""}`.trim()
+      : `Chained recording: ${span}, each segment started from the one before${audio}.${quiet} The whole recording is reserved before segment 1 starts.`;
   const rejected = estimates.find((estimate) => estimate.kind === "rejected");
   if (rejected && rejected.kind === "rejected") return { kind: "rejected", usd: null, credits: null, note: `${head} ${rejected.error.message}`.slice(0, 600) };
   if (estimates.every((estimate) => estimate.kind === "free")) return { kind: "free", usd: 0, credits: 0, note: `${head} ${estimates[0].kind === "free" ? estimates[0].note : ""}`.trim().slice(0, 600) };
@@ -198,6 +304,6 @@ export function combineEstimates(take: ChainedTake, recipe: Recipe, estimates: E
 export function strategyLabel(strategy: LengthStrategy): string {
   if (strategy.kind === "native") return `native (${LENGTH_LABELS[strategy.mechanism]}, up to ${strategy.maxSeconds} s)`;
   if (strategy.kind === "workflow") return "one whole-recording workflow";
-  if (strategy.kind === "chained") return `chained (${strategy.plan.segments.length} segments, ${strategy.drive === "audio" ? "each following its slice of the voice recording" : "each from the previous last frame"})`;
+  if (strategy.kind === "chained") return `chained (${strategy.plan.segments.length} segment${strategy.plan.segments.length === 1 ? "" : "s"}, ${strategy.drive === "audio" ? "each following its slice of the voice recording" : "each from the previous last frame"})`;
   return "unsupported";
 }

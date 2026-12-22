@@ -45,6 +45,7 @@ import { briefContent } from "@creator-lab/core/domain/document";
 import type { PluginRegistry } from "@creator-lab/core/registry";
 import { serverPlugins } from "@/plugins/server";
 import { recordDocument } from "@/server/tools/documents";
+import { RecordingViewSchema, recordingView } from "@/server/tools/read";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
 
@@ -62,6 +63,12 @@ export const PieceSummarySchema = z.object({
   source: z.object({ contentId: IdSchema, title: z.string().nullable(), scriptVersion: z.number().int().positive() }).nullable(),
   /** A Short's picks in its order: its beat, the Video's beat, and the path; empty on other pieces. */
   picks: z.array(z.object({ beatIndex: z.number().int().positive(), sourceBeatIndex: z.number().int().positive(), path: ShortPathSchema.nullable() })),
+  /**
+   * An Ad's read and talking recording (A41, for the recording panel): the read's slot and state,
+   * whether it still matches the script, the voice it was read in, whether the approved recording
+   * was made from a read, and the character's voice. Null on Videos and Shorts.
+   */
+  recording: RecordingViewSchema.nullable().default(null),
 });
 export type PieceSummary = z.infer<typeof PieceSummarySchema>;
 
@@ -80,6 +87,7 @@ export function pieceSummaries(store: Store, contents: ContentPiece[]): PieceSum
       totalSeconds: Math.round(beats.reduce((sum, beat) => sum + beat.durationSeconds, 0) * 100) / 100,
       source: derived ? { contentId: derived.contentId, title: store.content.get(derived.contentId)?.title ?? null, scriptVersion: derived.scriptVersion } : null,
       picks: derived ? derived.beats.map((sourceBeatIndex, index) => ({ beatIndex: index + 1, sourceBeatIndex, path: derived.paths[index] ?? null })) : [],
+      recording: content.type === "ad" ? recordingView(store, content, script) : null,
     };
   });
 }

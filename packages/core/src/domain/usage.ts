@@ -22,6 +22,9 @@ export const AssetUsageSchema = z.discriminatedUnion("kind", [
   /** A candidate or the approved take of an Ad (take-then-cutaways). */
   z.object({ kind: z.literal("take_candidate"), contentId: IdSchema }),
   z.object({ kind: z.literal("take_approval"), contentId: IdSchema }),
+  /** A candidate or the approved read of a content piece (every line in one voice, A40). */
+  z.object({ kind: z.literal("read_candidate"), contentId: IdSchema }),
+  z.object({ kind: z.literal("read_approval"), contentId: IdSchema }),
   /** The Ad's edit decision list names it: its take, or the transcript it was drafted from. */
   z.object({ kind: z.literal("edl_source"), contentId: IdSchema }),
   z.object({ kind: z.literal("export_source"), exportId: IdSchema }),
@@ -74,6 +77,8 @@ export function findAssetUsage(graph: AssetGraph, assetId: string): AssetUsage[]
     }
     if (content.take.state === "approved" && content.take.assetId === assetId) usage.push({ kind: "take_approval", contentId: content.id });
     else if (content.take.state !== "empty" && content.take.candidateIds.includes(assetId)) usage.push({ kind: "take_candidate", contentId: content.id });
+    if (content.read.state === "approved" && content.read.assetId === assetId) usage.push({ kind: "read_approval", contentId: content.id });
+    else if (content.read.state !== "empty" && content.read.candidateIds.includes(assetId)) usage.push({ kind: "read_candidate", contentId: content.id });
     if (content.edl && (content.edl.take.assetId === assetId || content.edl.transcriptAssetId === assetId)) usage.push({ kind: "edl_source", contentId: content.id });
   }
   for (const piece of graph.pieces ?? []) {
@@ -109,7 +114,8 @@ export function blockingArchiveUsage(usage: AssetUsage[]): AssetUsage[] {
       entry.kind === "reference_sheet" ||
       entry.kind === "shot_approval" ||
       entry.kind === "piece_approval" ||
-      entry.kind === "take_approval",
+      entry.kind === "take_approval" ||
+      entry.kind === "read_approval",
   );
 }
 
@@ -207,6 +213,7 @@ export function planDeleteEverywhere(
     const touched =
       content.shots.some((shot) => [shot.still, shot.clip].some((slot) => slot.state !== "empty" && slot.candidateIds.includes(id))) ||
       (content.take.state !== "empty" && content.take.candidateIds.includes(id)) ||
+      (content.read.state !== "empty" && content.read.candidateIds.includes(id)) ||
       (content.edl !== null && (content.edl.take.assetId === id || content.edl.transcriptAssetId === id));
     if (!touched) continue;
     // An EDL without its take means nothing (its versions stay in the history); one without its transcript still cuts.
@@ -214,6 +221,7 @@ export function planDeleteEverywhere(
     contents.push({
       ...nextRevision(content, now),
       take: dropFromSlot(content.take, id),
+      read: dropFromSlot(content.read, id),
       edl,
       shots: content.shots.map((shot) => {
         const wasApproved = [shot.still, shot.clip].some((slot) => slot.state === "approved" && slot.assetId === id);

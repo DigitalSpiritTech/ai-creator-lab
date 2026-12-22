@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 import { createHash } from "node:crypto";
-import { type AspectRatio, type BackendRouting, type Capability, type PromptStyle, type Recipe, type VoiceSample, bindRecipe, capabilityMedia, imageSlotNames, inferPromptStyle, placeRecipe, placedTitle, placementNote, supportsAspectRatio, voiceSampleGap } from "@creator-lab/core/catalog";
+import { type AspectRatio, type BackendRouting, type Capability, type PromptStyle, type Recipe, type VoiceSample, bindRecipe, capabilityMedia, imageSlotNames, inferPromptStyle, inputVoiceId, placeRecipe, placedTitle, placementNote, recipeVoiceInput, supportsAspectRatio, voiceSampleGap } from "@creator-lab/core/catalog";
 import { AspectRatioSchema } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import { fail } from "@creator-lab/core/domain/failure";
@@ -27,7 +27,7 @@ import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
 import type { ToolContext } from "@/server/tools/registry";
 import { requireGeneration } from "@/server/tools/registry";
-import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput } from "@/server/tools/chain";
+import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput, readTake } from "@/server/tools/chain";
 import { linkedReferenceIds, referenceableIn } from "@/server/tools/shared";
 import { sampleRefusal, sampleSkipNote, slotsFor, voiceSampleOf } from "@/server/tools/voice-sample";
 
@@ -48,6 +48,8 @@ export interface ProposalSpec {
   slots?: Record<string, string | number | boolean>;
   /** A fixed workflow seed, so two proposals can differ only in prompt or settings. */
   seed?: number;
+  /** A sentence the card leads with, before where it runs (such as the voice a read is made in). */
+  lead?: string;
 }
 
 /** How many reference images a recipe accepts, as [min, max]. */
@@ -96,6 +98,10 @@ type RecipeChoice = string | undefined | { id: string; requiredBy: string };
  * With `voice` (a voice-over's sample), a recipe that cannot use that sample (too short, or no
  * transcript for a model that needs one) is skipped, and a requested one is refused with what to do.
  * When only the sample rules the real recipes out, the step is refused, never given to the mock.
+ * A text to speech step reads either in a hosted voice (`voiceId`, from `slots.voiceId`) or in a
+ * cloned sample, and only recipes that take that kind of voice qualify (`recipeVoiceInput`): without
+ * a voice id a hosted-voice recipe is passed over (named, it is refused), and with one a cloning
+ * recipe is. The mock text to speech stands in for either.
  */
 export function pickRecipe(
   recipes: Recipe[],
@@ -106,10 +112,13 @@ export function pickRecipe(
   routing?: BackendRouting,
   ratio?: AspectRatio,
   voice?: VoiceSample,
+  voiceId?: string,
 ): Recipe {
   /** Why a recipe cannot make this step here whatever the voice sample. */
   const blockerFor = (recipe: Recipe): string | undefined => {
     if (recipe.capability !== capability) return `${recipe.title} does ${recipe.capability.replaceAll("_", " ")}, not ${capability.replaceAll("_", " ")}.`;
+    const voiceProblem = voiceKindProblem(recipe, voiceId);
+    if (voiceProblem) return voiceProblem;
     if (routing) {
       const placement = placeRecipe(recipe, routing);
       if (!placement.ok) return placement.reason;
@@ -165,6 +174,24 @@ export function pickRecipe(
   if (ranked[0]) return ranked[0];
   const shape = ratio && ratioMatters(capability) ? ` at ${ratio}` : "";
   return fail("invalid", `No configured recipe can do ${capability.replaceAll("_", " ")}${shape} with ${references} reference image${references === 1 ? "" : "s"}.`);
+}
+
+/**
+ * Why a text to speech recipe cannot read this step's voice: a hosted-voice recipe (`"id"`) needs
+ * the voice id the step lacks, and a cloning recipe (`"sample"`) clones a sample when the step reads
+ * in a hosted voice. Undefined when they match, for the mock (a stand-in for either), and for every
+ * other capability.
+ */
+export function voiceKindProblem(recipe: Recipe, voiceId: string | undefined): string | undefined {
+  if (recipe.capability !== "text_to_speech" || recipe.kind === "mock") return undefined;
+  const takes = recipeVoiceInput(recipe);
+  if (takes === "id" && !voiceId) {
+    return `${recipe.title} reads in a hosted voice chosen by its id, and this step has none. Set the character's voice first (set_character_voice, or the voice on the character in the Library), or pick a recipe that clones the voice sample.`;
+  }
+  if (takes === "sample" && voiceId) {
+    return `${recipe.title} clones the character's voice sample, and this step reads in the character's hosted voice. Leave the recipe out to read it in that voice, or clear the character's voice to clone the sample.`;
+  }
+  return undefined;
 }
 
 /** A reference that is the run's one recording: a voice sample, or the take a transcription listens to. */
@@ -266,6 +293,11 @@ export function isFaceLock(spec: Pick<ProposalSpec, "capability" | "target">): b
   return spec.capability === "text_to_image" && spec.target.kind === "character_reference" && spec.target.slot === "face";
 }
 
+/** A talking recording made from an approved read (A41): the step whose purpose default is `read_recording`. */
+export function isReadRecording(spec: Pick<ProposalSpec, "capability" | "target">): boolean {
+  return spec.capability === "speech_to_video" && spec.target.kind === "take" && spec.target.slot === "clip";
+}
+
 /** The default recipe of the mode the target's content piece was made in, with the mode's label, as its plugin declares it. */
 function modeDefault(store: Store, spec: Pick<ProposalSpec, "capability" | "target">): { id: string; label: string } | undefined {
   const { target, capability } = spec;
@@ -302,7 +334,7 @@ export function requiredDefault(context: ToolContext, spec: Pick<ProposalSpec, "
  */
 export async function proposalRecipe(
   context: ToolContext,
-  spec: Pick<ProposalSpec, "capability" | "recipeId" | "target" | "aspectRatio"> & { projectId?: string },
+  spec: Pick<ProposalSpec, "capability" | "recipeId" | "target" | "aspectRatio"> & { projectId?: string; slots?: ProposalSpec["slots"] },
   references: number,
   voice?: VoiceSample,
 ): Promise<Recipe> {
@@ -318,11 +350,12 @@ export async function proposalRecipe(
       spec.projectId ? context.store.preferences.get(spec.projectId).recipes[spec.capability] : undefined,
       context.store.workspace.get().defaultRecipes[spec.capability],
       requiredDefault(context, spec) ?? modeDefault(context.store, spec)?.id,
-      isFaceLock(spec) ? purposeRecipe(recipes, "character_start")?.id : undefined,
+      isFaceLock(spec) ? purposeRecipe(recipes, "character_start")?.id : isReadRecording(spec) ? purposeRecipe(recipes, "read_recording")?.id : undefined,
     ],
     generation.routing?.(),
     spec.aspectRatio,
     voice,
+    inputVoiceId(spec.slots),
   );
 }
 
@@ -383,7 +416,9 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
   // A clip longer than the recipe makes in one run is a chained recording: one prompt per segment,
   // priced as a whole. Any other video proposal must fit one run.
   assertOneRunLength(context, recipe, shot, spec.durationSeconds);
-  const take = chainedTake(context, { projectId: spec.projectId, recipe, shot, durationSeconds: spec.durationSeconds, target: spec.target, assets });
+  const take =
+    (await readTake(context, { projectId: spec.projectId, recipe, shot, assets, target: spec.target })) ??
+    chainedTake(context, { projectId: spec.projectId, recipe, shot, durationSeconds: spec.durationSeconds, target: spec.target, assets });
   const { prompt, style } = take ? { prompt: chainPromptSummary(take.plan, take.prompts), style: inferPromptStyle(recipe) } : renderFor(recipe, shot);
   const id = context.newId();
   const executor = generation.executors.forRecipe(recipe) ?? fail("invalid", `${placed.title} cannot run with the keys and backends configured now.`);
@@ -392,9 +427,10 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
     ? await estimateTake(executor, { requestId: id, projectId: spec.projectId, recipe, take, base: { aspectRatio: spec.aspectRatio, seed: spec.seed, slots } })
     : summarizeEstimate(await executor.estimate({ requestId: id, projectId: spec.projectId, recipe, input: generationInput({ ...spec, prompt, slots }, assets), spec: shot }));
   // The card's selector does not list an unverified recipe, so a mode default without a logged run says so here.
-  const untried = !recipe.verified && recipe.id === modeDefault(context.store, spec)?.id ? "Not verified on a real account yet." : "";
+  const purposeDefault = isReadRecording(spec) && !!recipe.tags?.includes("read_recording");
+  const untried = !recipe.verified && (recipe.id === modeDefault(context.store, spec)?.id || purposeDefault) ? "Not verified on a real account yet." : "";
   // Where it runs comes first, so a fallback to Comfy Cloud is never silent.
-  const lead = [skipped, placed.note, untried].filter(Boolean).join(" ");
+  const lead = [spec.lead, skipped, placed.note, untried].filter(Boolean).join(" ");
   const estimate = lead ? { ...estimated, note: withLead(lead, estimated.note) } : estimated;
   return GenerationProposalSchema.parse({
     id,
@@ -441,7 +477,9 @@ export async function proposalChain(context: ToolContext, proposal: GenerationPr
   if (listed.capability !== proposal.capability) fail("invalid", "The proposal's recipe does not match its capability.");
   const recipe = boundForSubmit(generation.routing?.(), listed, proposal.backendId);
   const assets = referenceAssets(context, proposal.projectId, proposal.references, proposal.capability);
-  const take = chainedTake(context, { projectId: proposal.projectId, recipe, shot: proposal.spec, durationSeconds: proposal.durationSeconds, target: proposal.target, assets });
+  const take =
+    (await readTake(context, { projectId: proposal.projectId, recipe, shot: proposal.spec, assets, target: proposal.target })) ??
+    chainedTake(context, { projectId: proposal.projectId, recipe, shot: proposal.spec, durationSeconds: proposal.durationSeconds, target: proposal.target, assets });
   return take ? { recipe, take } : undefined;
 }
 

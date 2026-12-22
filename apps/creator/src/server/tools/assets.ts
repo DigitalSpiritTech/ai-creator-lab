@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { AssetKindSchema, AssetSchema } from "@creator-lab/core/domain/asset";
 import { IdSchema, RecipeIdSchema, text } from "@creator-lab/core/domain/common";
-import { ContentPieceSchema, type Shot, type ShortSource, approveCandidate, approveTake } from "@creator-lab/core/domain/content";
+import { ContentPieceSchema, type Shot, type ShortSource, approveCandidate, approveRead, approveTake } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
 import { CharacterLinkSchema, approveReferenceSheet } from "@creator-lab/core/domain/library";
 import { PluginPieceSchema, SlotKeySchema, approvePieceCandidate } from "@creator-lab/core/domain/piece";
@@ -16,16 +16,17 @@ import { attentionFocus } from "@/server/media/crop";
 import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@/server/media/lifecycle";
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
+import { assertReadMatches, pieceScript } from "@/server/tools/read";
 import { defineTool } from "@/server/tools/registry";
 import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
 
 const ApproveInputSchema = z
   .object({
     kind: z
-      .enum(["still", "clip", "voice", "sheet", "slot", "take"])
-      .describe("still, clip, or voice (a voice-over recording) for a beat's shot; sheet for a project's character reference sheet; slot for a named slot of a plugin content piece (such as a 4:5 still); take for an Ad's full talking recording (recording with cutaways)."),
+      .enum(["still", "clip", "voice", "sheet", "slot", "take", "read"])
+      .describe("still, clip, or voice (a voice-over recording) for a beat's shot; sheet for a project's character reference sheet; slot for a named slot of a plugin content piece (such as a 4:5 still); take for an Ad's full talking recording (recording with cutaways); read for the recording's read (every line in one voice), which the talking recording is then made from."),
     assetId: IdSchema,
-    contentId: IdSchema.optional().describe("Required for still, clip, voice, slot, and take."),
+    contentId: IdSchema.optional().describe("Required for still, clip, voice, slot, take, and read."),
     beatIndex: z.number().int().positive().optional().describe("Required for still, clip, and voice; beats start at 1."),
     slot: SlotKeySchema.optional().describe("Required for slot: the piece's slot key, such as 4:5."),
     projectId: IdSchema.optional().describe("Required for sheet."),
@@ -39,7 +40,7 @@ const ApproveInputSchema = z
         ? (["projectId", "characterId"] as const)
         : input.kind === "slot"
           ? (["contentId", "slot"] as const)
-          : input.kind === "take"
+          : input.kind === "take" || input.kind === "read"
             ? (["contentId"] as const)
             : (["contentId", "beatIndex"] as const);
     for (const key of needed) {
@@ -50,7 +51,7 @@ const ApproveInputSchema = z
 export const approve = defineTool({
   name: "approve",
   description:
-    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, a project's character reference sheet (needs a wardrobe), a named slot of a plugin content piece (kind slot, such as its 4:5 still), or an Ad's full talking recording (kind take, for a recording-with-cutaways export). The other candidates are archived with the reason 'not selected' unless archiveSiblings is false.",
+    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, a project's character reference sheet (needs a wardrobe), a named slot of a plugin content piece (kind slot, such as its 4:5 still), an Ad's full talking recording (kind take, for a recording-with-cutaways export), or the recording's read (kind read: every line in one voice; refused when the script's lines changed since it was made). The other candidates are archived with the reason 'not selected' unless archiveSiblings is false.",
   input: ApproveInputSchema,
   output: z.object({
     content: ContentPieceSchema.nullable(),
@@ -84,6 +85,16 @@ export const approve = defineTool({
         const asset = requireActiveAsset(store, input.assetId, ["video"]);
         const content = store.content.getRequired(input.contentId!);
         const result = approveTake(content, asset.id, time);
+        const saved = result.content === content ? content : store.content.update(result.content);
+        const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
+        return { content: saved, link: null, archivedAssetIds };
+      }
+      if (input.kind === "read") {
+        const asset = requireActiveAsset(store, input.assetId, ["audio"]);
+        const content = store.content.getRequired(input.contentId!);
+        // A read made from lines that changed since is never approved for the new ones.
+        assertReadMatches(store, asset, pieceScript(store, content));
+        const result = approveRead(content, asset.id, time);
         const saved = result.content === content ? content : store.content.update(result.content);
         const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
         return { content: saved, link: null, archivedAssetIds };

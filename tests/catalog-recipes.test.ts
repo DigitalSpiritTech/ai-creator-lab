@@ -157,6 +157,8 @@ test("starter recipes match the spike: verified defaults per MVP capability, unv
     "router-wan-3-i2v": ["router", "image_to_video", null],
     "router-wan-3-flf2v": ["router", "first_last_to_video", null],
     "router-pruna-p-video-upscale": ["router", "video_upscale", "2026-12-10"],
+    // A40 lists B35's hosted voice; not verified on a real account yet.
+    "router-fish-s3-pro": ["router", "text_to_speech", null],
     "router-nano-banana-pro-3-t2i": ["router", "text_to_image", "2026-12-17"],
     "router-nano-banana-pro-3-edit": ["router", "image_edit", "2026-12-17"],
     "router-gpt-image-2.6-flare-t2i": ["router", "text_to_image", "2026-12-17"],

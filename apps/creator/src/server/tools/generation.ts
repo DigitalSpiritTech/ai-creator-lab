@@ -691,6 +691,7 @@ async function submitChained(
         ],
         images: [take.still.relativePath, ...(take.identity ? [take.identity.relativePath] : [])],
         spine: take.spine,
+        ...(take.join ? { join: take.join } : {}),
         target: proposal.target,
         ...base,
       },

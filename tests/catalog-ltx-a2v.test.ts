@@ -28,7 +28,7 @@ import {
   WorkflowGraphSchema,
   type WorkflowRecipe,
 } from "@creator-lab/core/catalog";
-import { DEFAULT_RECIPE_IDS, defaultRecipes, recipesFor } from "@creator-lab/recipes/defaults";
+import { DEFAULT_RECIPE_IDS, defaultRecipes, purposeRecipe, recipesFor } from "@creator-lab/recipes/defaults";
 import { planWorkflow } from "@creator-lab/executors/workflow";
 import { A2V_NODES, ltxA2vGraph } from "../apps/creator/scripts/spike/voice-plan";
 
@@ -117,7 +117,9 @@ describe("the recipe", () => {
     assert.equal(ltx.title, "LTX 2.5 audio to video on Comfy Cloud");
     assert.ok(ltx.openWeights && ltx.fitImages);
     assert.equal(ltx.ceilingUsd, 0.09);
-    assert.deepEqual(ltx.tags, ["offered"], "listed to be tried, never picked over a verified recipe");
+    // Listed to be tried and never picked over Wan S2V for a clip; A41 makes it the default for a recording made from a read only.
+    assert.deepEqual(ltx.tags, ["offered", "read_recording"]);
+    assert.equal(purposeRecipe(recipes, "read_recording")?.id, "ltx-2.5-a2v");
   });
 
   test("unverified until a logged run through the app: no date, no verified ratio", async () => {

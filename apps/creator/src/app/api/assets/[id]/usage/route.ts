@@ -36,6 +36,10 @@ function describe(store: Store, entry: AssetUsage): string {
       return `${contentName(entry.contentId)}: approved talking recording`;
     case "take_candidate":
       return `${contentName(entry.contentId)}: talking recording candidate`;
+    case "read_approval":
+      return `${contentName(entry.contentId)}: approved read of the lines`;
+    case "read_candidate":
+      return `${contentName(entry.contentId)}: read candidate`;
     case "edl_source":
       return `${contentName(entry.contentId)}: its edit decision list was made from this`;
     case "export_source":
