@@ -164,7 +164,7 @@ First, ask the assistant in chat to build the ad once the stills are approved. I
 4. With a read approved, "2. The recording" offers Make the recording from the read. The card says it follows the read, how the read is cut, and the whole price. With a real read longer than 5.04 s, the card names where it is cut; check that each cut falls in a pause, and look for a note that a cut was made at the model's limit. (On December 22, 2026 Fish paused 0.53 to 0.71 s at every line break.)
 5. Make it in the model's own voice instead: the card names an image to video model and says it does not use the read. The read stays approved.
 6. Remove the Comfy key (or use a studio without one) with a hosted voice and no voice sample: a voice-over or a read is refused, naming the voice, the missing key, and both ways out.
-7. A real run (maintainer-approved, with the cap in docs/VERIFICATION.md): listen to the read for the voice, then to the recording from first line to last for a voice that stays the same and a mouth that follows it, and check that it plays in QuickTime (the sound is AAC). Log the run, then mark B35 and B41 verified.
+7. A real run (maintainer-approved, with the cap in docs/VERIFICATION.md): listen to the read for the voice, then to the recording from first line to last for a voice that stays the same and a mouth that follows it, and check that it plays in QuickTime (the sound is AAC). The first such run is logged (December 22, 2026); log any later one the same way.
 
 ## A Video and a Short (no credits with the mock recipes)
 
