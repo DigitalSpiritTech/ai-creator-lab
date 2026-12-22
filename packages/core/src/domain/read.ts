@@ -54,3 +54,16 @@ export function staleReadMessage(read: readonly SpokenLine[], script: readonly S
   if (!changed.length) return null;
   return `The read says the lines as they were before ${beatList(changed)} changed, so it no longer matches the script. Make a new read (generate_voice_over with read true) and approve it.`;
 }
+
+/**
+ * Why a read or recording card made for the lines as they were cannot be submitted now, in words a
+ * person can act on; null when its lines still match the script (A44). Checked at submit, before
+ * anything is reserved or sent.
+ */
+export function staleCardMessage(kind: "read" | "take", card: readonly SpokenLine[], script: readonly SpokenLine[]): string | null {
+  const changed = readMismatch(card, script);
+  if (!changed.length) return null;
+  const what = kind === "read" ? "read" : "recording";
+  const again = kind === "read" ? "Propose the read again (generate_voice_over with read true)" : "Propose the recording again (generate_take)";
+  return `This ${what} card was made for the lines as they were before ${beatList(changed)} changed, so it no longer matches the script. ${again}; nothing was spent on this card.`;
+}

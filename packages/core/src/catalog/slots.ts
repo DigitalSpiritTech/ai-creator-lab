@@ -188,8 +188,9 @@ export function snapLength(frames: number, rule?: string, max?: number): number 
  * caller refuses a count past the model's (a recording is never cut).
  */
 export function coveringLength(seconds: number, fps: number, rule?: string): number {
-  // A little slack so 65 / 24 s, read back as seconds, is still 65 frames and not 73.
-  const wanted = Math.max(1, Math.ceil(seconds * fps - 1e-6));
+  // Slack for a length given in whole milliseconds, so 65 / 24 s (2.708) is still 65 frames and not
+  // 73, and 121 / 24 s (5.042) is 121 and not 129.
+  const wanted = Math.max(1, Math.ceil(seconds * fps - (0.0005 * fps + 1e-6)));
   const match = rule?.match(/^(\d+)n\+(\d+)$/);
   if (!match) return wanted;
   const k = Number(match[1]);

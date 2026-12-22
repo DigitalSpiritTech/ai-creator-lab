@@ -6,7 +6,7 @@
  * @packageDocumentation
  */
 import { z } from "zod";
-import { AspectRatioSchema } from "@creator-lab/core/catalog";
+import { AspectRatioSchema, VoiceIdSchema } from "@creator-lab/core/catalog";
 import { CapabilitySchema } from "@creator-lab/core/domain/capability";
 import { IdSchema } from "@creator-lab/core/domain/common";
 import { callTool } from "@/server/tools";
@@ -22,7 +22,7 @@ const QuerySchema = z.object({
   voiceAssetId: IdSchema.optional(),
   refTextGiven: z.literal("1").transform(() => true).optional(),
   /** The hosted voice a voice-over is read in (the proposal's slots.voiceId); the tool checks it. */
-  voiceId: z.string().trim().min(1).max(200).optional(),
+  voiceId: VoiceIdSchema.optional(),
 });
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {

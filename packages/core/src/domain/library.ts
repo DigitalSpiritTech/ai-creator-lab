@@ -5,6 +5,7 @@
  * @packageDocumentation
  */
 import { z } from "zod";
+import { VoiceIdSchema } from "../catalog/voice";
 import type { Asset } from "./asset";
 import {
   IdSchema,
@@ -41,14 +42,8 @@ export const CharacterVoiceSchema = z
 export const VoiceProviderSchema = z.enum(["fishaudio"]);
 export type VoiceProvider = z.infer<typeof VoiceProviderSchema>;
 
-/** A hosted voice's id as the provider writes it: letters, digits, underscores, and hyphens. */
-export const ProviderVoiceIdSchema = z
-  .string()
-  .trim()
-  .regex(
-    /^[A-Za-z0-9_-]{1,64}$/,
-    "A voice id is 1 to 64 letters, digits, underscores, or hyphens, with no spaces (a Fish Audio id looks like 933563129e564b19a115bedd57b7406a).",
-  );
+/** A hosted voice's id as the provider writes it: the one rule for a voice id, `VoiceIdSchema` (A44). */
+export const ProviderVoiceIdSchema = VoiceIdSchema;
 
 /**
  * A hosted voice every spoken line of a character is read in: the provider, the provider's id for

@@ -10,8 +10,9 @@ import type { Asset } from "@creator-lab/core/domain/asset";
 import { IdSchema } from "@creator-lab/core/domain/common";
 import type { ContentPiece } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
+import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import { type CharacterItem, type ProviderVoice, ProviderVoiceSchema } from "@creator-lab/core/domain/library";
-import { readMismatch, scriptReadLines, staleReadMessage } from "@creator-lab/core/domain/read";
+import { readMismatch, scriptReadLines, staleCardMessage, staleReadMessage } from "@creator-lab/core/domain/read";
 import type { Script } from "@creator-lab/core/domain/script";
 import type { SpokenLine } from "@creator-lab/core/domain/shot-spec";
 import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
@@ -52,6 +53,26 @@ export function assertReadMatches(store: Store, asset: Asset, script: Script): S
   const stale = staleReadMessage(lines, scriptReadLines(script));
   if (stale) fail("conflict", stale);
   return lines;
+}
+
+/**
+ * Refuses, at submit and before anything is reserved or sent, a read or recording card whose lines
+ * no longer match its piece's script (A44). A recording card made from a read says what the read
+ * says (`assertReadMatches`, the words `readTake` uses); any other says the card is stale.
+ */
+export function assertCardMatchesScript(store: Store, proposal: Pick<GenerationProposal, "target" | "spec" | "references">): void {
+  const { target, spec } = proposal;
+  if (target?.kind !== "take" || !spec || (spec.kind !== "read" && spec.kind !== "take")) return;
+  const content = store.content.get(target.contentId);
+  if (!content) return;
+  const script = pieceScript(store, content);
+  if (spec.kind === "take") {
+    const voice = proposal.references.find((reference) => reference.role === "voice");
+    const read = voice ? store.assets.get(voice.assetId) : undefined;
+    if (read && read.kind === "audio" && readLinesOf(store, read)) assertReadMatches(store, read, script);
+  }
+  const stale = staleCardMessage(spec.kind, spec.lines, scriptReadLines(script));
+  if (stale) fail("conflict", stale);
 }
 
 /** The piece's approved read when it is still an active audio asset, with the lines it says. */
@@ -96,6 +117,12 @@ export const RecordingViewSchema = z.object({
     fromRead: z.boolean(),
     /** The read it was made from, when it was. */
     readAssetId: IdSchema.nullable(),
+    /**
+     * The hosted voice of the read the approved recording was made from (A44), which may differ from
+     * the approved read's and the character's once a later read is approved; null when the recording
+     * was not made from a read, or that read was cloned or cannot be found.
+     */
+    readVoice: ProviderVoiceSchema.nullable(),
   }),
   /** The project character's hosted voice (set_character_voice), or null. */
   voice: ProviderVoiceSchema.nullable(),
@@ -121,6 +148,8 @@ export function recordingView(store: Store, content: ContentPiece, script: Scrip
   const take = content.take;
   const takeAsset = take.state === "approved" ? store.assets.get(take.assetId) : undefined;
   const readAssetId = takeAsset ? recordingReadId(store, takeAsset) : null;
+  const madeFrom = readAssetId ? store.assets.get(readAssetId) : undefined;
+  const madeFromVoiceId = madeFrom ? readVoiceIdOf(store, madeFrom) : undefined;
   return {
     read: {
       state: read.state,
@@ -129,7 +158,13 @@ export function recordingView(store: Store, content: ContentPiece, script: Scrip
       staleBeats: lines && script ? readMismatch(lines, scriptReadLines(script)) : [],
       voice: voiceId ? voiceById(voiceId, character) : null,
     },
-    take: { state: take.state, assetId: take.state === "approved" ? take.assetId : null, fromRead: readAssetId !== null, readAssetId },
+    take: {
+      state: take.state,
+      assetId: take.state === "approved" ? take.assetId : null,
+      fromRead: readAssetId !== null,
+      readAssetId,
+      readVoice: madeFromVoiceId ? voiceById(madeFromVoiceId, character) : null,
+    },
     voice: character?.bible.references.providerVoice ?? null,
   };
 }

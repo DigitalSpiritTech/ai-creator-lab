@@ -14,8 +14,21 @@ import { audioSlotNames } from "./slots";
 /** The generation input slot (`GenerationInput.slots`) that carries a hosted voice's id. */
 export const VOICE_ID_SLOT = "voiceId";
 
-/** A hosted voice's id as a provider names it (Fish Audio's are 32 hex characters). */
-export const VoiceIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+/** The longest hosted voice id accepted anywhere (Fish Audio's are 32 hex characters). */
+export const MAX_VOICE_ID_LENGTH = 64;
+
+/**
+ * A hosted voice's id as a provider writes it: 1 to {@link MAX_VOICE_ID_LENGTH} letters, digits,
+ * underscores, and hyphens, trimmed. The one rule for a voice id (A44): the character's voice
+ * (`ProviderVoiceIdSchema`), the Router request body, and the recipe options route and tool all use it.
+ */
+export const VoiceIdSchema = z
+  .string()
+  .trim()
+  .regex(
+    new RegExp(`^[A-Za-z0-9_-]{1,${MAX_VOICE_ID_LENGTH}}$`),
+    `A voice id is 1 to ${MAX_VOICE_ID_LENGTH} letters, digits, underscores, or hyphens, with no spaces (a Fish Audio id looks like 933563129e564b19a115bedd57b7406a).`,
+  );
 
 /** How a recipe takes the voice it reads in: a hosted voice's id, a sample it clones, or no voice. */
 export type RecipeVoiceInput = "id" | "sample" | null;

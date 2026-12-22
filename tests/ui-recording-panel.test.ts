@@ -79,7 +79,7 @@ function video(id: string): Asset {
 type Read = RecordingSummary["read"];
 type Take = RecordingSummary["take"];
 const EMPTY_READ: Read = { state: "empty", assetId: null, candidateIds: [], staleBeats: [], voice: null };
-const NO_TAKE: Take = { state: "empty", assetId: null, fromRead: false, readAssetId: null };
+const NO_TAKE: Take = { state: "empty", assetId: null, fromRead: false, readAssetId: null, readVoice: null };
 
 function recording(voice: ProviderVoice | null, read: Partial<Read> = {}, take: Partial<Take> = {}): RecordingSummary {
   return { read: { ...EMPTY_READ, ...read }, take: { ...NO_TAKE, ...take }, voice };

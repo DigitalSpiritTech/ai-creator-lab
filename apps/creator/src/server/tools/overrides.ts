@@ -11,7 +11,7 @@
  * @packageDocumentation
  */
 import { z } from "zod";
-import { AspectRatioSchema, CapabilitySchema, PromptStyleSchema, type Recipe, inferPromptStyle, inputVoiceId, isAspectRatioVerified, placeRecipe, supportsAspectRatio } from "@creator-lab/core/catalog";
+import { AspectRatioSchema, CapabilitySchema, PromptStyleSchema, type Recipe, inferPromptStyle, inputVoiceId, isAspectRatioVerified, placeRecipe, supportsAspectRatio, VoiceIdSchema } from "@creator-lab/core/catalog";
 import { IdSchema, RecipeIdSchema } from "@creator-lab/core/domain/common";
 import { fail } from "@creator-lab/core/domain/failure";
 import { GenerationProposalSchema } from "@creator-lab/core/domain/job";
@@ -188,7 +188,7 @@ export const recipeOptions = defineTool({
       assetId: IdSchema.optional(),
       voiceAssetId: IdSchema.optional().describe("A voice-over's sample, to check each recipe against; taken from the job when assetId is given."),
       refTextGiven: z.boolean().optional().describe("The proposal carries its own refText, so a sample without a transcript still has one."),
-      voiceId: z.string().optional().describe("A voice-over read in a hosted voice: the proposal's slots.voiceId (A40); taken from the job when assetId is given."),
+      voiceId: VoiceIdSchema.optional().describe("A voice-over read in a hosted voice: the proposal's slots.voiceId (A40); taken from the job when assetId is given."),
     })
     .strict()
     .refine((value) => value.assetId || value.capability, "Pass a capability or an assetId."),

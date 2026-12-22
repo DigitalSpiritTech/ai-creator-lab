@@ -359,7 +359,8 @@ test("text and transcription models are still not retrieved from Router", async 
 });
 
 test("no key reaches a refusal or a failure, even when Router's error names it", async () => {
-  const key = "comfyui-0123456789abcdef0123456789abcdef";
+  // A placeholder that does not look like a real key, so the release secret scan stays clean (A44).
+  const key = "router-voice-test-placeholder-key";
   const jobs = new MemoryJobStore();
   const executor = new RouterExecutor({ jobs, models: fakeModels(() => new ComfyError(`key ${key} is not allowed to use fishaudio/s3-pro`, { code: "unauthorized", httpStatus: 401 })) });
   const refused = await executor.submit(admitJob(jobs, { recipe, input: withVoice() }));
