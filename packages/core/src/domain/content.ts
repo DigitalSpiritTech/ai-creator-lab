@@ -624,6 +624,15 @@ export const CutPatchSchema = z
   .strict();
 export type CutPatch = z.infer<typeof CutPatchSchema>;
 
+/**
+ * A content piece under a new title (an episode follows its outline's title, A49); the same piece
+ * when the title is already that.
+ */
+export function renameContent(content: ContentPiece, title: string, now: number): ContentPiece {
+  if (content.title === title) return content;
+  return ContentPieceSchema.parse({ ...nextRevision(content, now), title });
+}
+
 export function updateCut(content: ContentPiece, patch: CutPatch, now: number): ContentPiece {
   const ids = content.shots.map((shot) => shot.id);
   const order = patch.order ?? content.cut.order;

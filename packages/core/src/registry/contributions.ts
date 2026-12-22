@@ -11,6 +11,7 @@
  */
 import type { z } from "zod";
 import type { Asset } from "../domain/asset";
+import type { FieldProblem } from "../domain/failure";
 import type { LinkedCharacter } from "../domain/cast";
 import type { ContentPiece } from "../domain/content";
 import type { Script } from "../domain/script";
@@ -57,6 +58,11 @@ export interface PluginToolDefinition {
   output: z.ZodType;
   /** Returns a proposal instead of running anything when it would spend; never submits. */
   run(port: PluginToolPort, input: unknown): Promise<unknown>;
+  /**
+   * Plain sentences for an input its schema refuses, one per field with the field's path, in place
+   * of the schema library's text. Optional; without it the app answers as for any tool.
+   */
+  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown) => FieldProblem[];
 }
 
 /** Types a plugin tool's `run` against its own schemas. */
@@ -67,6 +73,7 @@ export function definePluginTool<I extends z.ZodObject, O extends z.ZodType>(def
   input: I;
   output: O;
   run: (port: PluginToolPort, input: z.output<I>) => z.input<O> | Promise<z.input<O>>;
+  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown) => FieldProblem[];
 }): PluginToolDefinition {
   return { ...definition, run: async (port, input) => definition.run(port, input as z.output<I>) };
 }
@@ -82,6 +89,21 @@ export interface PieceTypeDefinition {
    * project's linked characters. Optional; a piece type without it is checked by its schema only.
    */
   checkLinks?: (body: PieceBody, linked: readonly LinkedCharacter[]) => string | null;
+  /**
+   * The episodes a document body outlines (the Microdrama series), when the piece type keeps an
+   * outline of the project's core content pieces: each entry's number, title, and the script it is
+   * linked to. The app keeps a planned piece's title the outline's, checks the links against the
+   * project's scripts and planned pieces on every save, and `plan_shots` reads the link.
+   */
+  outline?: (body: PieceBody) => OutlineEntry[];
+}
+
+/** One episode of a document's outline, as the app reads it (`PieceTypeDefinition.outline`). */
+export interface OutlineEntry {
+  number: number;
+  title: string;
+  /** The script written for this episode, when one is linked. */
+  scriptId?: string;
 }
 
 /** A character linked to the project, as `checkLinks` reads it (the cast rules' own type). */
@@ -99,6 +121,38 @@ export interface AssistantView {
    * `episode`), with the script version each was planned from, so a stage can read beats and casts.
    */
   contents?: { content: ContentPiece; script: Script | undefined }[];
+  /**
+   * Each linked character's state, in link order, for a content type made of core content pieces
+   * with a cast (the Microdrama episode); absent for every other content type. A stage reads it to
+   * choose the next cast step: face, body, wardrobe, reference sheet, and voice.
+   */
+  cast?: AssistantCastMember[];
+}
+
+/** A slot of a character's that is locked or approved, waiting on candidates, generating, or empty. */
+export interface AssistantCastSlot {
+  state: "locked" | "candidates" | "generating" | "none";
+  /** The locked or approved asset, or null. */
+  assetId: string | null;
+  /** Active candidates made for the slot and not chosen, newest first (empty once locked). */
+  candidateIds: string[];
+}
+
+/** One linked character as a stage sees it (`AssistantView.cast`). */
+export interface AssistantCastMember {
+  characterId: string;
+  name: string;
+  archived: boolean;
+  /** The bible's outfits, for choosing this project's wardrobe. */
+  wardrobeOptions: string[];
+  face: AssistantCastSlot;
+  body: AssistantCastSlot;
+  /** This project's outfit for the character, or null before one is chosen. */
+  wardrobe: string | null;
+  /** The reference sheet in this project; `no_wardrobe` until a wardrobe is chosen. */
+  sheet: { state: "approved" | "candidates" | "generating" | "none" | "no_wardrobe"; assetId: string | null; candidateIds: string[] };
+  /** The hosted voice (Fish Audio and its id) and the voice sample, either or both null. */
+  voice: { hosted: { provider: string; id: string; label: string } | null; sampleAssetId: string | null };
 }
 
 /** The next step and what the assistant should do there, plus lines describing the pieces. */

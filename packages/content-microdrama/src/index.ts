@@ -37,6 +37,7 @@ export type MicrodramaPanelId = (typeof MICRODRAMA_PANELS)[keyof typeof MICRODRA
 export const MICRODRAMA_TOOLS = {
   saveSeries: "microdrama_save_series",
   addEpisode: "microdrama_add_episode",
+  linkScript: "microdrama_link_script",
 } as const;
 
 type MicrodramaStep = Omit<StepInput, "contentType" | "id" | "panel"> & { id: string; panel: MicrodramaPanelId };
@@ -54,7 +55,7 @@ export const MICRODRAMA_STEPS = [
   { id: "face", number: 5, title: "Face lock", tools: ["generate_face_candidates", "select_reference"], panel: MICRODRAMA_PANELS.assets },
   { id: "body", number: 6, title: "Body reference", tools: ["generate_body_reference", "select_reference"], panel: MICRODRAMA_PANELS.assets },
   { id: "sheet", number: 7, title: "Reference sheets", tools: ["generate_reference_sheet", "approve"], panel: MICRODRAMA_PANELS.assets },
-  { id: "script", number: 9, title: "Episode script", tools: ["save_script"], panel: MICRODRAMA_PANELS.script },
+  { id: "script", number: 9, title: "Episode script", tools: ["save_script", MICRODRAMA_TOOLS.linkScript], panel: MICRODRAMA_PANELS.script },
   { id: "shots", number: 10, title: "Shots", tools: ["plan_shots", "reset_shots"], panel: MICRODRAMA_PANELS.shots },
   { id: "stills", number: 10, title: "Shots", tools: ["compose_still", "refine_still", "approve"], panel: MICRODRAMA_PANELS.shots },
   { id: "clips", number: 11, title: "Clips", tools: ["generate_clip", "approve"], panel: MICRODRAMA_PANELS.shots },

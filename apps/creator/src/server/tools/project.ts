@@ -50,6 +50,7 @@ import { recordDocument } from "@/server/tools/documents";
 import { RecordingViewSchema, recordingView } from "@/server/tools/read";
 import { castMembers, libraryLookup, linkedCharacters } from "@/server/tools/cast";
 import { projectPieceType } from "@/server/tools/script";
+import { OutlineEpisodeViewSchema, ScriptEpisodeViewSchema, outlineViews } from "@/server/tools/outline";
 import { BeatVoiceViewSchema, type WouldRead, beatVoiceViews } from "@/server/tools/beat-read";
 import { wouldReadIn } from "@/server/tools/voice";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
@@ -278,6 +279,14 @@ export const ProjectStateSchema = z.object({
   beatCasts: z.array(ScriptCastViewSchema).optional(),
   /** A Microdrama series' episodes in episode order; present only in a series. */
   episodes: z.array(EpisodeViewSchema).optional(),
+  /**
+   * A series' outlined episodes in order (A49), each with its title (the outline's, which its planned
+   * episode carries too), its script and that script's version, and its planned piece; present only
+   * in a series (empty before the series document has an outline).
+   */
+  outline: z.array(OutlineEpisodeViewSchema).optional(),
+  /** Every script of a series with the episode it is linked to or planned as, and its piece; present only in a series. */
+  scriptEpisodes: z.array(ScriptEpisodeViewSchema).optional(),
 });
 
 export const getProjectState = defineTool({
@@ -316,7 +325,7 @@ export const getProjectState = defineTool({
       chains: store.chains.listByProject(projectId).reverse().slice(0, 20).map(chainView),
       preferences: store.preferences.get(projectId),
       ...(named ? { cast: castView(store, projectId), beatCasts: scriptCasts(store, projectId, scripts, contents) } : {}),
-      ...(series ? { episodes: episodeViews(store, contents) } : {}),
+      ...(series ? { episodes: episodeViews(store, contents), ...outlineViews(store, projectId) } : {}),
     };
   },
 });

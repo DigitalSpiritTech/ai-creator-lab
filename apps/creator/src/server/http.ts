@@ -105,7 +105,8 @@ export function errorResponse(error: unknown): Response {
   const known = ServiceFailureSchema.safeParse(error);
   if (known.success) {
     const status = known.data.code === "not_found" ? 404 : known.data.code === "conflict" ? 409 : known.data.code === "invalid" ? 400 : known.data.code === "provider" ? 503 : 500;
-    return Response.json({ error: known.data.message }, { status });
+    // A refused input that names its fields carries them, so a form can place each sentence.
+    return Response.json({ error: known.data.message, ...(known.data.fields?.length ? { fields: known.data.fields } : {}) }, { status });
   }
   return Response.json({ error: "The studio could not complete this request. Please try again." }, { status: 500 });
 }

@@ -198,7 +198,12 @@ export async function callTool(context: ToolContext, name: string, input: unknow
   const tool = getTool(name);
   if (!tool) return { ok: false, failure: { code: "invalid", message: `Unknown tool ${name}.` } };
   const parsed = tool.input.safeParse(input);
-  if (!parsed.success) return { ok: false, failure: { code: "invalid", message: z.prettifyError(parsed.error) } };
+  if (!parsed.success) {
+    // A tool that explains its input answers in plain sentences, each with the field's path.
+    const fields = tool.explainInvalid?.(parsed.error.issues, input) ?? [];
+    if (fields.length) return { ok: false, failure: { code: "invalid", message: fields.map((field) => field.message).join(" "), fields } };
+    return { ok: false, failure: { code: "invalid", message: z.prettifyError(parsed.error) } };
+  }
   try {
     return { ok: true, output: tool.output.parse(await tool.run(context, parsed.data)) };
   } catch (error) {

@@ -8,8 +8,10 @@
  * - `premise`: the situation, the stakes, and how a season runs.
  * - `cast`: each character's role, by Library character id (each linked to the project).
  * - `episodes`: the outline, in episode order: number, title, the hook (the first seconds), the
- *   cliffhanger (the last beat), and an optional synopsis. An episode's number here is the number
- *   its content piece takes when its shots are planned (`plan_shots` with `episodeNumber`).
+ *   cliffhanger (the last beat), an optional synopsis, and the script written for it (`scriptId`,
+ *   linked with `microdrama_link_script`). An episode's number here is the number its content piece
+ *   takes when its shots are planned (`plan_shots` reads the link, or takes `episodeNumber`), and its
+ *   title here is its piece's title (the app keeps the two the same).
  *
  * Pure: the tools in `./server` check the cast against the project's links.
  * @packageDocumentation
@@ -42,6 +44,8 @@ export const SeriesEpisodeSchema = z
     /** How the episode ends on an open question. */
     cliffhanger: text(300),
     synopsis: optionalText(1000),
+    /** The episode's script (a script of this project), once linked; absent before. */
+    scriptId: IdSchema.optional(),
   })
   .strict();
 export type SeriesEpisode = z.infer<typeof SeriesEpisodeSchema>;
@@ -104,4 +108,41 @@ export function addEpisode(series: Series, episode: Omit<SeriesEpisodeInput, "nu
 /** The character ids the cast names. */
 export function castIds(series: Pick<Series, "cast">): string[] {
   return series.cast.map((role) => role.characterId);
+}
+
+/**
+ * A new outline keeping each episode's script link: an episode saved without `scriptId` keeps the
+ * script the same number was linked to before (a whole-document save never drops a link by leaving
+ * it out; `linkScript` with null clears one).
+ */
+export function keepScriptLinks(next: Series, previous: Series | undefined): Series {
+  if (!previous) return next;
+  return {
+    ...next,
+    episodes: next.episodes.map((episode) => {
+      if (episode.scriptId) return episode;
+      const linked = previous.episodes.find((entry) => entry.number === episode.number)?.scriptId;
+      return linked ? { ...episode, scriptId: linked } : episode;
+    }),
+  };
+}
+
+/** Links (or with null unlinks) an outlined episode's script; an episode not in the outline is refused. */
+export function linkScript(series: Series, number: number, scriptId: string | null): Series {
+  const episode = series.episodes.find((entry) => entry.number === number);
+  if (!episode) fail("invalid", `Episode ${number} is not in the outline. Add it first (microdrama_add_episode), then link its script.`);
+  return {
+    ...series,
+    episodes: series.episodes.map((entry) => {
+      if (entry.number !== number) return entry;
+      const rest: SeriesEpisode = { ...entry };
+      delete rest.scriptId;
+      return scriptId ? { ...rest, scriptId } : rest;
+    }),
+  };
+}
+
+/** The outline as the app reads it: each episode's number, title, and linked script. */
+export function seriesOutline(series: Pick<Series, "episodes">): { number: number; title: string; scriptId?: string }[] {
+  return series.episodes.map((episode) => ({ number: episode.number, title: episode.title, ...(episode.scriptId ? { scriptId: episode.scriptId } : {}) }));
 }

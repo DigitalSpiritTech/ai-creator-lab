@@ -235,7 +235,7 @@ describe("the Microdrama plugin manifest", () => {
     assert.deepEqual({ id: type.id, pieceType: type.pieceType, app: type.app, documentPieceTypes: type.documentPieceTypes }, { id: "episode", pieceType: "episode", app: { id: "microdrama", label: "Microdrama" }, documentPieceTypes: ["series"] });
     assert.deepEqual(MICRODRAMA_STEPS.map((step) => `${step.number} ${step.id}`), ["3 series", "4 cast", "5 face", "6 body", "7 sheet", "9 script", "10 shots", "10 stills", "11 clips", "12 voice", "13 assemble", "14 next"]);
     assert.deepEqual(Object.values(MICRODRAMA_PANELS), ["microdrama.series", "microdrama.script", "microdrama.shots", "microdrama.assets", "microdrama.export"]);
-    assert.deepEqual(Object.values(MICRODRAMA_TOOLS), ["microdrama_save_series", "microdrama_add_episode"]);
+    assert.deepEqual(Object.values(MICRODRAMA_TOOLS), ["microdrama_save_series", "microdrama_add_episode", "microdrama_link_script"]);
     assert.deepEqual(microdramaServerPlugin.tools?.map((tool) => tool.name), Object.values(MICRODRAMA_TOOLS));
     assert.deepEqual(microdramaServerPlugin.pieces?.map((piece) => piece.pieceType), ["series"]);
     assert.equal("tools" in microdramaPlugin, false, "the browser half is data only");
