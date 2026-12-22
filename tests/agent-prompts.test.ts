@@ -6,6 +6,7 @@ import { AGENT_TOOL_DESCRIPTIONS } from "@/server/agent/tools";
 import { stagePrompt } from "@/server/agent/prompts/creative-director";
 import { AGENT_TOOLS, INTERNAL_TOOLS, TOOLS, type ToolContext, callTool, toolsToJsonSchema } from "@/server/tools";
 import { PROMPT_LIMIT, backdropFor, backdropOf, facePrompt, onlyDescribedObjects, withoutProductName } from "@creator-lab/recipes/prompts";
+import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
 import { averyBible, clock, seedProject, tempStore } from "./support/domain-fixtures";
 import { fixtureBible, promptCases } from "./support/prompt-cases";
 
@@ -191,12 +192,18 @@ describe("creative director prompt", () => {
       "set_recipe_preference",
       "regenerate_with",
       "never needs a re-brief",
+      "the read comes first",
+      "Never offer the recording as a way around a read waiting for approval",
+      "carries the video model's own voice: say so plainly",
+      "never make up a voice id",
+      "do not offer cloning",
     ]) {
       assert.ok(CREATIVE_DIRECTOR_PROMPT.includes(phrase), phrase);
     }
     // The model-override rules (F3) added about 650 characters to the cached prompt, the Quick Ad (F11) about 900,
-    // the recording with cutaways (C13) about 1,200; its step-by-step guidance travels in the project state instead.
-    assert.ok(CREATIVE_DIRECTOR_PROMPT.length < 15_800, `${CREATIVE_DIRECTOR_PROMPT.length} characters`);
+    // the recording with cutaways (C13) about 1,200, one voice (C18) about 620; their step-by-step guidance travels in
+    // the project state instead.
+    assert.ok(CREATIVE_DIRECTOR_PROMPT.length < 16_400, `${CREATIVE_DIRECTOR_PROMPT.length} characters`);
   });
 
   test("stage guidance follows project state and points the face lock at the tool that renders its prompt", async () => {
@@ -243,6 +250,21 @@ describe("tool descriptions", () => {
       assert.ok(tool.description!.length < 1000, tool.name);
       assert.deepEqual(tool.input_schema, registry.get(tool.name)!.input_schema, tool.name);
     }
+  });
+
+  test("one voice (C18): the stock voices with their ids, the read before the recording, and the model's own voice on purpose", () => {
+    const voice = AGENT_TOOL_DESCRIPTIONS.set_character_voice;
+    for (const stock of FISH_STOCK_VOICES) assert.ok(voice.includes(`${stock.label} (id ${stock.id})`), stock.label);
+    assert.match(voice, /Any other id must be a Fish Audio voice id the user gave you, copied exactly/);
+    assert.match(voice, /Never make up, guess, or alter an id\./);
+    assert.match(AGENT_TOOL_DESCRIPTIONS.generate_voice_over, /with read true \(and contentId\) the read: every line of the Ad in beat order as one recording/);
+    assert.match(AGENT_TOOL_DESCRIPTIONS.generate_voice_over, /an approved read drives generate_take/);
+    assert.match(AGENT_TOOL_DESCRIPTIONS.approve, /the read \(kind read, contentId, assetId; refused when a line changed since it was read/);
+    assert.match(AGENT_TOOL_DESCRIPTIONS.approve, /only for the candidate the user chose/);
+    const take = AGENT_TOOL_DESCRIPTIONS.generate_take;
+    assert.match(take, /With an approved read it follows the read: speech to video as long as the read, cut at its pauses, the read itself as its sound/);
+    assert.match(take, /Without one it carries the video model's own voice/);
+    assert.match(take, /A recipeId naming an image_to_video recipe makes it in the model's own voice even with a read approved: the card says the read is not used, and the read stays approved\./);
   });
 
   test("internal tools such as submit_proposal, and permanent deletion, are never offered to the assistant", () => {

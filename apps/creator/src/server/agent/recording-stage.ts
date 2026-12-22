@@ -14,7 +14,9 @@
  */
 import type { ContentPiece } from "@creator-lab/core/domain/content";
 import { type Edl, MAX_TAKE_SECONDS, estimatedBeats } from "@creator-lab/core/domain/edl";
+import { beatList } from "@creator-lab/core/domain/read";
 import type { Script } from "@creator-lab/core/domain/script";
+import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
 import { type ChainView, isChainFinal } from "@creator-lab/executors/chain";
 import { latestTranscriptFor } from "@/server/assembly/edl";
 import { chainView } from "@/server/generation/chain";
@@ -102,10 +104,85 @@ function recordingRunning(snapshot: ProjectSnapshot, content: ContentPiece): boo
   return running(snapshot, (target) => target.kind === "take" && target.slot === "clip" && target.contentId === content.id) > 0 || !!snapshot.recording?.chain;
 }
 
-/** The recording path has been started: a recording exists or is generating, an edit list exists, or one was exported. */
+function readRunning(snapshot: ProjectSnapshot, content: ContentPiece): boolean {
+  return running(snapshot, (target) => target.kind === "take" && target.slot === "read" && target.contentId === content.id) > 0;
+}
+
+/** The recording path has been started: a read or a recording exists or is generating, an edit list exists, or one was exported. */
 export function recordingStarted(snapshot: ProjectSnapshot, content: ContentPiece): boolean {
   const recording = snapshot.recording;
-  return content.take.state !== "empty" || recordingRunning(snapshot, content) || content.edl !== null || (recording?.cutawayExports.length ?? 0) > 0;
+  const read = content.read.state !== "empty" || readRunning(snapshot, content);
+  return read || content.take.state !== "empty" || recordingRunning(snapshot, content) || content.edl !== null || (recording?.cutawayExports.length ?? 0) > 0;
+}
+
+/** The character's hosted voice in words, such as "Sarah, Avery Lane's hosted voice". */
+function voiceName(snapshot: ProjectSnapshot): string | undefined {
+  const voice = snapshot.oneVoice?.voice;
+  if (!voice) return undefined;
+  const name = snapshot.character?.item.bible.name;
+  return name ? `${voice.label}, ${name}'s hosted voice` : `${voice.label}, the character's hosted voice`;
+}
+
+/** The stock voices by name, for guidance; their ids are in set_character_voice's description. */
+const STOCK_NAMES = FISH_STOCK_VOICES.map((voice) => voice.label);
+
+function stockList(): string {
+  return STOCK_NAMES.length > 1 ? `${STOCK_NAMES.slice(0, -1).join(", ")} or ${STOCK_NAMES.at(-1)}` : (STOCK_NAMES[0] ?? "");
+}
+
+/**
+ * How to offer one voice when the character has none set (A39): the stock voices by name, or a Fish
+ * Audio voice id the user gives, never an id from anywhere else; no cloning is offered.
+ */
+function setVoiceOffer(snapshot: ProjectSnapshot): string {
+  const character = snapshot.character?.item;
+  const call = character ? `set_character_voice with characterId ${character.id}` : "set_character_voice";
+  return `If the user wants one voice from the first line to the last, offer to set a hosted voice first (${call}; nothing is spent): a stock Fish Audio voice by name, ${stockList()} (${STOCK_NAMES[0]} is the default), or a Fish Audio voice id the user gives you. The stock voices' ids are in the tool's description; any other id comes from the user, word for word. Never make up, guess, or reuse an id from elsewhere; if they name a voice that is not stock, ask for its Fish Audio id. The app does not make a hosted voice from a recording, so do not offer cloning.`;
+}
+
+/** The way to a recording in the video model's own voice on purpose, even with a read approved (A42). */
+function ownVoiceOnPurpose(content: ContentPiece, name: string): string {
+  return `Only if the user asks for the recording in the video model's own voice: generate_take with contentId ${content.id} and the recipeId of an image_to_video recipe (list_recipes with capability image_to_video). Say plainly it will not be in ${name} and does not use the read; a read already approved stays approved.`;
+}
+
+/**
+ * The read's part of the recording's first step (A40, A41): whether the read must come before the
+ * recording (the character has a hosted voice, or a read exists, and none is approved for these
+ * lines), and what to say. `follows` names the approved read the recording will follow.
+ */
+function readGuidance(snapshot: ProjectSnapshot, content: ContentPiece): { first?: string; follows?: string; ownVoice?: string } {
+  const view = snapshot.oneVoice;
+  const name = voiceName(snapshot);
+  if (!view) return {};
+  const read = view.read;
+  const stale = read.staleBeats.length > 0;
+  if (read.state === "approved" && !stale) {
+    const voice = read.voice ? `${read.voice.label}` : "the voice it was read in";
+    return {
+      follows: `The read is approved (${read.assetId}, read in ${voice}). The recording follows it: a speech to video recording as long as the read, cut in its pauses into runs the model makes, its sound the read itself, so the voice stays the same from the first line to the last.`,
+      ...(name ? { ownVoice: ownVoiceOnPurpose(content, name) } : {}),
+    };
+  }
+  if (!name && read.state === "empty") {
+    return { ownVoice: `No hosted voice is set for ${snapshot.character?.item.bible.name ?? "the character"}, so the recording will carry the video model's own voice: say so plainly when you propose it. ${setVoiceOffer(snapshot)}` };
+  }
+  // A read without a hosted voice (cloned from the voice sample) is followed the same way.
+  const who = name ?? "the voice of the read";
+  const lead = `One voice: the read comes first. Every line of the Ad is read once in ${name ?? "one voice"}, the user listens and approves it, then the recording follows it.`;
+  const proposeRead = `generate_voice_over with projectId ${content.projectId}, contentId ${content.id}, and read true`;
+  const guard = `Do not propose the recording (generate_take) until the read is approved, and never offer the recording without it as a way around listening to it. Approve a read only when the user chose it; never approve one for them. If they ask to skip the read's approval, say the recording follows the read only once they approve it, and that without it the recording would carry the video model's own voice, not ${who}; listening and approving the read is the default.`;
+  const steps: string[] = [lead];
+  if (readRunning(snapshot, content)) {
+    steps.push("The read is being made. Say so, and that they approve it once they have listened; do not say it is done.");
+  } else if (read.state !== "empty" && stale) {
+    steps.push(`The newest read says the old lines of ${beatList(read.staleBeats)} (the script changed after it was read), so it cannot be approved. Propose a new read: ${proposeRead}.`);
+  } else if (read.state === "open" && read.candidateIds.length) {
+    steps.push(waiting("read", read.candidateIds, "voice", `When the user approves one (a yes here naming it, or the card's Approve), call approve with kind read, contentId ${content.id}, and that assetId. Not right: ${proposeRead} again.`));
+  } else {
+    steps.push(`Propose the read: ${proposeRead}. Say what the card makes: every line in beat order, in ${who}, as one recording with a pause between lines, a small spend on its own card; repeat what the card says about the voice. Nothing runs until they accept it.`);
+  }
+  steps.push(guard, ownVoiceOnPurpose(content, who));
+  return { first: steps.join("\n") };
 }
 
 /** The component build has been started: a talking beat has a clip (or one generating), or the Ad was exported clip by clip. */
@@ -147,15 +224,23 @@ function offerStage(snapshot: ProjectSnapshot, content: ContentPiece, script: Sc
   const opening = beats.find((beat) => beat.type === "talking")!;
   const moved = beats.filter((beat) => beat.type === "talking" && beat.index !== opening.index && beat.setting.trim() && beat.setting.trim() !== opening.setting.trim());
   const length = seconds(totalSeconds(script));
+  const name = voiceName(snapshot);
+  const voice = name
+    ? `Its voice: every line is read first in ${name} (the read, a small spend on its own card, approved on its own), and the recording follows that read, so the voice is the same throughout. Approvals: the read, the recording,`
+    : `Its voice is the video model's own, since no hosted voice is set for the character (one can be set first for one voice throughout). Approvals: the recording,`;
+  const pick = name
+    ? `If they pick the recording, propose the read first: generate_voice_over with projectId ${content.projectId}, contentId ${content.id}, and read true; the recording (generate_take) comes after they approve the read.`
+    : `If they pick the recording, propose it: generate_take with contentId ${content.id} (leave recipeId out unless they named a model), and say plainly it will carry the video model's own voice.`;
   return {
     ...stepOf("clips"),
     title: "Clips: two ways to build this ad",
     guidance: [
       "Every beat has an approved still. Before the first clip, explain the two ways to build this ad in plain words and ask which they want, with the clip-per-beat build as the default:",
       `- One clip per beat (the standard build): each beat gets its own clip, and b-roll lines get voice-overs. Good for control: any beat can be redone alone, and each talking beat keeps its own frame. Approvals: ${beats.length} clips, ${voiced} voice-over${voiced === 1 ? "" : "s"}, then the export.`,
-      `- A recording with cutaways: the creator says the whole script in one continuous talking recording (${length}) from beat ${opening.index}'s still, and the b-roll is cut over it where those lines are said, with captions at the words' times. Good for a natural delivery in one voice. Approvals: the recording, its transcription (a small spend on its own card), a look at the edit list, ${cutaways.length} b-roll clip${cutaways.length === 1 ? "" : "s"}, then the export. Changing a line later means a new recording.`,
+      `- A recording with cutaways: the creator says the whole script in one continuous talking recording (${length}) from beat ${opening.index}'s still, and the b-roll is cut over it where those lines are said, with captions at the words' times. Good for a natural delivery. ${voice} its transcription (a small spend on its own card), a look at the edit list, ${cutaways.length} b-roll clip${cutaways.length === 1 ? "" : "s"}, then the export. Changing a line later means a new ${name ? "read and a new " : ""}recording.`,
       moved.length ? `Say that with the recording, the talking parts all stay in beat ${opening.index}'s frame, so ${moved.map((beat) => `beat ${beat.index}'s setting (${beat.setting.trim()})`).join(" and ")} would not appear.` : "",
-      `If they pick the recording, propose it: generate_take with contentId ${content.id} (leave recipeId out unless they named a model). It shows in the Export tab under Recording with cutaways. If they already chose in this conversation, follow that choice; if its proposal card is already waiting, wait for them.`,
+      `${pick} The recording shows in the Export tab under Recording with cutaways. If they already chose in this conversation, follow that choice; if its proposal card is already waiting, wait for them.`,
+      name ? "" : setVoiceOffer(snapshot),
       `If they pick one clip per beat: ${component.guidance}`,
     ]
       .filter(Boolean)
@@ -255,10 +340,13 @@ export function recordingStage(snapshot: ProjectSnapshot, content: ContentPiece,
     const chain = recording.chain;
     const generating = recordingRunning(snapshot, content);
     const withdrawn = take.state === "open" && !!edl && take.candidateIds.includes(edl.take.assetId);
+    // One voice (A40, A41): with a hosted voice or a read, the read and its approval come before the recording.
+    const voice = transcribable ? readGuidance(snapshot, content) : {};
     const lines: string[] = [];
     if (withdrawn) {
+      const next = voice.first ? "A new read comes first (below); approving" : transcribable ? `Propose a new recording (generate_take with contentId ${content.id}); approving` : "Approving";
       lines.push(
-        `The script's lines changed after the recording was approved (the Ad is at script version ${content.scriptVersion}), so its approval was withdrawn: it no longer says every line. ${transcribable ? `Propose a new recording (generate_take with contentId ${content.id}); approving` : "Approving"} the old one again would put the old words under the new script.`,
+        `The script's lines changed after the recording was approved (the Ad is at script version ${content.scriptVersion}), so its approval was withdrawn: it no longer says every line. ${next} the old one again would put the old words under the new script.`,
       );
     }
     if (chain?.status === "paused") {
@@ -273,13 +361,17 @@ export function recordingStage(snapshot: ProjectSnapshot, content: ContentPiece,
         waiting("talking recording", recording.candidates, "recording", `When the user approves one (the Export tab's Approve, or a yes here), call approve with kind take, contentId ${content.id}, and that assetId. Not right: generate_take again.`),
       );
     }
-    if (!lines.length && !transcribable) {
+    if (voice.first && !generating && !(recording.candidates.length && !withdrawn)) {
+      lines.push(voice.first);
+    } else if (!lines.length && !transcribable) {
       lines.push(`Do not propose a new recording while transcription cannot run. If the user still wants one, propose it (generate_take with contentId ${content.id}) and say it waits for transcription.`);
     } else if (!lines.length) {
       lines.push(
         `Propose the talking recording: generate_take with contentId ${content.id} (leave recipeId out unless the user named a model). Say what the card makes: one continuous recording of every line, its length, the recipe, and the estimate; if the result says it is chained, say it is made in segments and priced as a whole. A recipe that cannot make the length is refused with the ones that can: offer one of those. Nothing runs until they accept the card.`,
       );
+      if (voice.follows) lines.push(`${voice.follows} Say so, and repeat what the card says about the model, including when it says it is not verified yet.`);
     }
+    if (voice.ownVoice && !voice.first) lines.push(voice.ownVoice);
     if (take.state === "approved" && !recording.approved) lines.unshift(`The approved recording is missing or archived${transcribable ? ": propose a new one." : "."}`);
     if (!transcribable) lines.unshift(noTranscriptionBeforeApproval(snapshot));
     return { ...stepOf("clips"), title: label("the talking recording"), guidance: [...lines, switchNote].join("\n") };
@@ -345,6 +437,28 @@ export function recordingStage(snapshot: ProjectSnapshot, content: ContentPiece,
     title: label("exported"),
     guidance: `The recording with cutaways is exported (from edit list version ${newest.edlVersion}). To move a cut, edit the windows (save_edl with windows) and export again with strategy take_cutaways: nothing is regenerated. Or offer another ad in this project, or a new project with the same character.`,
   };
+}
+
+/**
+ * One voice as a line of the project state (A40, A41): the read's state, the voice it was read in,
+ * any beats whose line changed since, and whether the approved recording was made from a read.
+ * Shown for an Ad (not a Quick Ad) once the character has a hosted voice, a read exists, or a
+ * recording is approved.
+ */
+export function oneVoiceStateLine(snapshot: ProjectSnapshot, content: ContentPiece): string | undefined {
+  const view = snapshot.oneVoice;
+  if (!view || content.type !== "ad" || content.mode === "quick") return undefined;
+  const { read, take } = view;
+  if (!view.voice && read.state === "empty" && take.state !== "approved" && !readRunning(snapshot, content)) return undefined;
+  const voice = read.voice ? ` in ${read.voice.label}` : read.state === "empty" ? "" : " (not in a hosted voice)";
+  const parts: string[] = [];
+  if (read.state === "approved") parts.push(`read approved (${read.assetId}${voice})`);
+  else if (read.state === "open" && read.candidateIds.length) parts.push(`${read.candidateIds.length} read candidate${read.candidateIds.length === 1 ? "" : "s"} waiting (${read.candidateIds.join(", ")}), the newest${voice}`);
+  else parts.push("no read yet");
+  if (readRunning(snapshot, content)) parts.push("a read is generating");
+  if (read.staleBeats.length) parts.push(`the read says the old lines of ${beatList(read.staleBeats)}`);
+  if (take.state === "approved") parts.push(take.fromRead ? `approved recording made from read ${take.readAssetId}` : "approved recording in the video model's own voice (not from a read)");
+  return `One voice: ${parts.join("; ")}.`;
 }
 
 /** The recording path as a line of the project state, when it has been started. */

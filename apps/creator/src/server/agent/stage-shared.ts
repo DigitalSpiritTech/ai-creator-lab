@@ -165,9 +165,11 @@ export function beatStage(snapshot: ProjectSnapshot, content: ContentPiece, scri
       return { ...stepOf("voice"), guidance: `Beat ${voiceBeat.beatIndex}'s voice-over is generating. Say it will appear on the Shots tab.` };
     }
     const sample = item.bible.references.voiceAssetId ? "the character's voice sample" : "the first approved talking clip's voice";
+    const hosted = item.bible.references.providerVoice;
+    const voice = hosted ? `read in ${hosted.label}, the character's hosted voice; repeat what the card says about the voice` : `cloned from ${sample}`;
     return {
       ...stepOf("voice"),
-      guidance: `Beat ${voiceBeat.beatIndex} is ${script.beats[voiceBeat.beatIndex - 1]?.type === "broll" ? "b-roll" : "a text card"} with a line and no approved voice-over. Propose it: generate_voice_over with projectId ${project.id} and beatIndex ${voiceBeat.beatIndex} (cloned from ${sample}). If the user would rather skip voice-overs, go on to assembling; those beats keep ambient sound only.`,
+      guidance: `Beat ${voiceBeat.beatIndex} is ${script.beats[voiceBeat.beatIndex - 1]?.type === "broll" ? "b-roll" : "a text card"} with a line and no approved voice-over. Propose it: generate_voice_over with projectId ${project.id} and beatIndex ${voiceBeat.beatIndex} (${voice}). If the user would rather skip voice-overs, go on to assembling; those beats keep ambient sound only.`,
     };
   }
   return undefined;

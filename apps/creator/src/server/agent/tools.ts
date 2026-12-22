@@ -5,6 +5,7 @@
  * @packageDocumentation
  */
 import type { Tool as AnthropicTool } from "@anthropic-ai/sdk/resources/messages";
+import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
 import { AGENT_TOOLS, agentToolsFor, toolsToJsonSchema } from "@/server/tools";
 
 const PROPOSAL_NOTE = "Returns a proposal (recipe, prompt, references, count, estimated cost); nothing is generated until the user approves it on the card.";
@@ -88,13 +89,13 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     'Example: "use the voice from beat 3\'s clip instead".',
   ].join(" "),
   generate_voice_over: [
-    `Propose a voice recording of one beat's line (beatIndex), in the character's hosted voice when one is set, else the creator's cloned voice; or with read true, the read: every line in beat order in one voice (approve kind read, then generate_take follows it). On b-roll and text cards the recording is mixed over the clip at export; on a talking beat it is the speech for a lip-synced clip. Chatterbox needs a sample over 5 s and Qwen3-TTS one with a transcript: leave recipeId out, repeat the card's reason, and on a refusal offer its fix. ${PROPOSAL_NOTE}`,
-    "Call it once per b-roll or text card beat with a line, after a talking clip is approved or the user uploaded a recording; on talking beats only when the user wants one voice across the ad.",
-    "Example: beat 1's talking clip is approved and beat 2 is b-roll with a line.",
+    `Propose a voice recording: one beat's line (beatIndex), or with read true (and contentId) the read: every line of the Ad in beat order as one recording. The voice: a recipeId you pass, the project's preference, the character's hosted voice (Fish Audio on Comfy Router, with a Comfy key; no sample), then the voice cloned from the character's voice sample. A b-roll or text card beat's recording is mixed over its clip at export, a talking beat's drives generate_clip mode speech, an approved read drives generate_take. If the sample does not suit a cloning recipe, leave recipeId out, repeat the card's reason, offer a refusal's fix. ${PROPOSAL_NOTE}`,
+    "Once per b-roll or text card beat with a line; with read true before a recording when the character has a hosted voice.",
+    "Example: Avery's hosted voice is Sarah and the user chose the recording, so pass contentId and read true.",
   ].join(" "),
   approve: [
-    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, the Ad's talking recording for a recording with cutaways (kind take, contentId, assetId), the recording's read (kind read, contentId, assetId; refused when the lines changed since it was made), or this project's reference sheet. The other candidates are archived. Only when the user chose that candidate.",
-    'Example: "approve the first sheet" gives kind sheet, the asset id, projectId, and characterId.',
+    "Approve the candidate the user chose: a beat's still, clip (needs an approved still), or voice-over (kind still, clip, or voice, with contentId and beatIndex); the Ad's talking recording (kind take, contentId, assetId); the read (kind read, contentId, assetId; refused when a line changed since it was read, so make a new read); or this project's reference sheet. The other candidates are archived. Never to move a step along: only for the candidate the user chose.",
+    'Example: "the read sounds right" gives kind read, the contentId, and the read\'s asset id.',
   ].join(" "),
   archive_asset: [
     "Move an asset to the Archive (restorable) with a short reason, or restore it with restore true. Approved references cannot be archived.",
@@ -161,8 +162,9 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     'Example: "quick ad: Ridgeline 32 oz bottle keeps drinks cold 24 hours, for commuters on TikTok" gives productSummary "Ridgeline 32 oz bottle keeps drinks cold 24 hours" and audience "Commuters, on TikTok".',
   ].join(" "),
   generate_take: [
-    `Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). With an approved read it follows the read (cut at its pauses, the read as its sound); without one, when the character has a voice, the card says the model's own voice is used. Longer than its recipe makes in one run, it is chained in segments and priced as a whole; a recipe that cannot make the length is refused with the ones that can. Leave recipeId out unless the user named a model. Approve one with approve kind take. ${PROPOSAL_NOTE}`,
-    'Example: the stills are approved and the user chose one natural continuous delivery with b-roll cut over it instead of a clip per beat.',
+    `Propose the Ad's full talking recording for a recording with cutaways: one continuous clip from the first talking beat's approved still, every line in order (60 s at most). With an approved read it follows the read: speech to video as long as the read, cut at its pauses, the read itself as its sound (LTX 2.5 audio to video by default); a stale read is refused. Without one it carries the video model's own voice (the card says so when the character has a hosted voice), chained in segments when longer than one run and priced as a whole.`,
+    "A recipeId naming an image_to_video recipe makes it in the model's own voice even with a read approved: the card says the read is not used, and the read stays approved. Otherwise leave recipeId out unless the user named a model. Approve with kind take.",
+    `${PROPOSAL_NOTE} Example: the read is approved and the user chose one continuous delivery.`,
   ].join(" "),
   transcribe_take: [
     `Propose a transcription of the approved talking recording with word timestamps, so the beats can be placed on it; then save_edl drafts the edit decision list. Leave recipeId out. When no transcription recipe can run it is refused with what each is waiting for: say so, do not call it again, and offer the clip-per-beat build. ${PROPOSAL_NOTE}`,
@@ -182,9 +184,9 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     'Example: the user says "beat 2 cuts off her hand on the right", so move its focusX a little right.',
   ].join(" "),
   set_character_voice: [
-    'Set the hosted voice a Library character\'s spoken lines are read in: voice { provider: "fishaudio", id, label }, with the id exactly as the user or the voice list gives it and label the name they know it by; voice null clears it. Nothing is generated or spent, and the bible and the voice sample stay as they are.',
-    "Never invent a voice id. Use one the user pasted or one from a list of voices the app shows.",
-    'Example: the user pastes a Fish Audio voice id and says "call it Sarah", so pass that id with label Sarah.',
+    'Set the hosted voice a Library character\'s lines are read in: voice { provider: "fishaudio", id, label }; voice null clears it. Nothing is generated or spent; the bible and the voice sample stay as they are.',
+    `Stock voices: ${FISH_STOCK_VOICES.map((voice) => `${voice.label} (id ${voice.id})`).join(", ")}. Any other id must be a Fish Audio voice id the user gave you, copied exactly, with the name they call it as label. Never make up, guess, or alter an id.`,
+    'Example: the user says "use Sarah for Avery", so pass Sarah\'s id above with label Sarah.',
   ].join(" "),
 };
 
