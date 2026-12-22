@@ -164,14 +164,23 @@ function liveAsset(deps: RunDeps, assetId: string | null, what: string): Asset {
   return asset;
 }
 
-/** What every segment of a candidate would reserve, from the executor's own estimate. */
+/**
+ * What every segment of a candidate would reserve, from the executor's own estimate, each at its own
+ * length. A segment's slice of the sound is cut only when the segment is admitted, so an audio-driven
+ * segment is priced with the whole recording it will be cut from (the read, or the voice take) as its
+ * sound (A50): an estimate only checks that the recipe's audio slot is filled and prices by the
+ * length asked for. It never uploads the sound, and reads it only for a transcription, which is never
+ * chained. Without it a workflow with an audio slot (LTX 2.5 audio to video, Wan S2V) refused every
+ * segment before the chain could start.
+ */
 async function estimateSegments(deps: RunDeps, request: NewChain, segments: ChainSegment[]): Promise<{ reserves: number[]; unquoted: string | null } | { error: JobError }> {
   const executor = deps.executors.forRecipe(request.recipe);
   if (!executor) return { error: jobError("invalid", `${request.recipe.title} needs a Comfy API key in .env.local before it can run.`) };
   const reserves: number[] = [];
   let unquoted: string | null = null;
+  const sound = request.drive === "audio" && request.spine ? { relativePath: request.spine.relativePath, sha256: request.spine.sha256 } : null;
   for (const segment of segments) {
-    const input = segmentInput({ images: request.images, aspectRatio: request.aspectRatio, seed: request.seed, slots: request.slots }, segment);
+    const input = segmentInput({ images: request.images, aspectRatio: request.aspectRatio, seed: request.seed, slots: request.slots }, sound && !segment.audio ? { ...segment, audio: sound } : segment);
     const estimate = await executor.estimate({ requestId: segment.requestId, projectId: request.projectId, recipe: request.recipe, input });
     if (estimate.kind === "rejected") return { error: estimate.error };
     const reserve = reservationUsd(estimate, request.recipe);

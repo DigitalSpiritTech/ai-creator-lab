@@ -2,15 +2,17 @@
  * Where a recording made from one read is cut (A41). The read is every line in one voice; a speech
  * to video model makes at most its per-run length, so a longer read is made in segments, each lip-
  * synced to its slice of the read and started from the last frame of the one before. Cutting in the
- * middle of the read's pauses (between lines, or between sentences) hides each join in silence.
+ * read's pauses (between lines, or between sentences) hides each join in silence.
  *
  * The plan, in frames at the recipe's rate, among the plans within the run cap
  * ({@link MAX_CHAIN_SEGMENTS}; the cap is part of the search, so a plan within it is found whenever
- * one exists): the fewest cuts at the limit, then the fewest segments, then the longest pauses. A
- * cut at the limit is made where no pause lies between a segment's shortest useful length and the
- * limit, or where pauses come so often that cutting only in them would take more runs than the cap;
- * the card names every one and why. Segments are never shorter than {@link MIN_READ_SEGMENT_SECONDS} (a one-second run buys a
- * join and almost no picture); a read within the recipe's frame limit is one run. Pure.
+ * one exists, A44): the fewest cuts inside speech, then the fewest segments, then the longest pauses,
+ * then each pause cut nearest its middle and each cut inside speech nearest the model's limit. A cut
+ * may fall at any frame a run allows (A46): inside a pause it is a pause cut, wherever in the pause
+ * it falls; outside every pause it is a cut inside speech. Segments are never shorter than
+ * {@link MIN_READ_SEGMENT_SECONDS} (a one-second run buys a join and almost no picture) when there
+ * is more than one; a read within the recipe's frame limit is one run. The card says of each cut
+ * inside speech what is true of it. Pure.
  * @packageDocumentation
  */
 import { MAX_CHAIN_SEGMENTS } from "./length";
@@ -39,16 +41,26 @@ export interface ReadCutOptions {
   maxSegments?: number;
 }
 
+/**
+ * Why a cut inside speech is there, as the card says it: `no_pause`, no pause falls within the run
+ * that ends at it; `too_short`, a pause is within that run but cutting there would leave a run
+ * shorter than a second; `plan`, a pause was usable there, but using it gives no plan with fewer
+ * cuts inside speech or fewer runs within the cap.
+ */
+export type SpeechCutReason = "no_pause" | "too_short" | "plan";
+
 export interface ReadCut {
   /** Where the cut falls in the recording, in seconds (a whole frame). */
   seconds: number;
   frame: number;
-  /** `pause`: in the middle of a silence; `limit`: no pause within the limit, cut at it. */
-  kind: "pause" | "limit";
+  /** `pause`: inside a silence; `speech`: outside every pause, mid-sound. */
+  kind: "pause" | "speech";
   /** The silence it falls in, for a cut in a pause. */
   pause: ReadPause | null;
-  /** Whether a pause was within reach: a cut at the limit despite one keeps the recording within the run cap. */
-  pauseInReach: boolean;
+  /** Whether the run before the cut is as long as the model makes. */
+  atLimit: boolean;
+  /** For a cut inside speech, why; null for a pause cut. */
+  reason: SpeechCutReason | null;
 }
 
 export interface ReadSegment {
@@ -67,6 +79,8 @@ export interface ReadCutPlan {
   totalSeconds: number;
   /** The most runs a recording may take. */
   maxSegments: number;
+  /** The most frames one run makes. */
+  maxFrames: number;
   segments: ReadSegment[];
   /** The cuts between segments, in order (one fewer than the segments). */
   cuts: ReadCut[];
@@ -76,10 +90,17 @@ export type ReadCutResult = { ok: true; plan: ReadCutPlan } | { ok: false; reaso
 
 const round3 = (value: number) => Math.round(value * 1000) / 1000;
 
-/** The cost of a path with a given number of segments: cuts at the limit, then minus the pause length cut in (lower is better). */
-type Cost = [number, number];
+/** The cost of a path with a given number of segments: cuts inside speech, minus the pause length cut in, then how far cuts sit from where they are best (all lower is better). */
+type Cost = [number, number, number];
 
-const better = (a: Cost, b: Cost) => (a[0] !== b[0] ? a[0] < b[0] : a[1] < b[1] - 1e-9);
+const EPSILON = 1e-9;
+
+function compare(a: Cost, b: Cost): number {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (Math.abs(a[1] - b[1]) > EPSILON) return a[1] - b[1];
+  if (Math.abs(a[2] - b[2]) > EPSILON) return a[2] - b[2];
+  return 0;
+}
 
 /** Plans where a recording made from a read is cut; see the module comment for the rule. */
 export function planReadCuts(options: ReadCutOptions): ReadCutResult {
@@ -89,58 +110,53 @@ export function planReadCuts(options: ReadCutOptions): ReadCutResult {
   const maxFrames = Math.max(1, Math.floor(options.maxFrames ?? options.maxSeconds * fps + 1e-6));
   const minFrames = Math.min(maxFrames, Math.max(1, Math.ceil((options.minSeconds ?? MIN_READ_SEGMENT_SECONDS) * fps - 1e-6)));
   const maxSegments = options.maxSegments ?? MAX_CHAIN_SEGMENTS;
-  // A pause's middle, as a frame; the longest pause wins a frame two pauses share.
-  const pauseAt = new Map<number, ReadPause>();
+  // The pause each frame boundary falls inside (strictly), the longest where two overlap; pauses
+  // touching the read's start or end are not pauses between words.
+  const pauseAt: (ReadPause | undefined)[] = Array.from({ length: total + 1 }, () => undefined);
   for (const pause of options.pauses) {
     if (!(pause.end > pause.start) || pause.start <= 0 || pause.end >= readSeconds) continue;
-    const frame = Math.round(((pause.start + pause.end) / 2) * fps);
-    if (frame <= 0 || frame >= total) continue;
-    const held = pauseAt.get(frame);
-    if (!held || held.end - held.start < pause.end - pause.start) pauseAt.set(frame, pause);
+    for (let frame = Math.max(1, Math.floor(pause.start * fps)); frame < total && frame / fps < pause.end; frame++) {
+      if (!(frame / fps > pause.start)) continue;
+      const held = pauseAt[frame];
+      if (!held || held.end - held.start < pause.end - pause.start) pauseAt[frame] = pause;
+    }
   }
-  const pauseFrames = [...pauseAt.keys()].sort((x, y) => x - y);
-  // best[k][position]: the best way to reach `position` in exactly k segments, so the run cap is part
-  // of the search: a plan within it is found whenever one exists.
+  // best[k][position]: the best way to reach `position` in exactly k segments.
   const best: (Cost | undefined)[][] = Array.from({ length: maxSegments + 1 }, () => Array.from({ length: total + 1 }, () => undefined));
-  const from: { previous: number; cut: ReadCut | null }[][] = Array.from({ length: maxSegments + 1 }, () => Array.from({ length: total + 1 }, () => ({ previous: -1, cut: null })));
-  best[0][0] = [0, 0];
+  const from: number[][] = Array.from({ length: maxSegments + 1 }, () => Array.from({ length: total + 1 }, () => -1));
+  best[0][0] = [0, 0, 0];
   for (let k = 0; k < maxSegments; k++) {
     for (let position = 0; position < total; position++) {
       const here = best[k][position];
       if (!here) continue;
-      const relax = (next: number, cost: Cost, cut: ReadCut | null) => {
+      const relax = (next: number, cost: Cost) => {
         const known = best[k + 1][next];
-        if (!known || better(cost, known)) {
+        if (!known || compare(cost, known) < 0) {
           best[k + 1][next] = cost;
-          from[k + 1][next] = { previous: position, cut };
+          from[k + 1][next] = position;
         }
       };
       // The rest of the read in one run: any length when it is the whole read, else at least the minimum.
-      if (total - position <= maxFrames && (position === 0 || total - position >= minFrames)) relax(total, here, null);
+      if (total - position <= maxFrames && (position === 0 || total - position >= minFrames)) relax(total, here);
       const low = position + minFrames;
       const high = Math.min(position + maxFrames, total - minFrames);
-      let pauseInReach = false;
-      for (const next of pauseFrames) {
-        if (next < low) continue;
-        if (next > high) break;
-        const pause = pauseAt.get(next)!;
-        pauseInReach = true;
-        relax(next, [here[0], here[1] - (pause.end - pause.start)], { seconds: round3(next / fps), frame: next, kind: "pause", pause, pauseInReach: true });
-      }
-      // A cut at the limit (leaving the last segment its minimum) when the read runs past it: the only
-      // way on when no pause is in reach, and a way to stay within the run cap when pauses come too often.
-      if (total - position > maxFrames) {
-        const next = Math.min(position + maxFrames, total - minFrames);
-        if (next >= low) relax(next, [here[0] + 1, here[1]], { seconds: round3(next / fps), frame: next, kind: "limit", pause: null, pauseInReach });
+      for (let next = low; next <= high; next++) {
+        const pause = pauseAt[next];
+        if (pause) {
+          const middle = ((pause.start + pause.end) / 2) * fps;
+          relax(next, [here[0], here[1] - (pause.end - pause.start), here[2] + Math.abs(next - middle) / fps]);
+        } else {
+          relax(next, [here[0] + 1, here[1], here[2] + (high - next) / fps]);
+        }
       }
     }
   }
-  // Among the plans within the cap: the fewest cuts at the limit, then the fewest segments, then the longest pauses.
+  // Among the plans within the cap: the fewest cuts inside speech, then the fewest segments, then the rest.
   let chosen: number | undefined;
   for (let k = 1; k <= maxSegments; k++) {
     const cost = best[k][total];
     if (!cost) continue;
-    // k rises, so a tie on cuts at the limit keeps the fewer segments.
+    // k rises, so a tie on cuts inside speech keeps the fewer segments.
     if (chosen === undefined || cost[0] < best[chosen][total]![0]) chosen = k;
   }
   if (chosen === undefined) {
@@ -150,35 +166,61 @@ export function planReadCuts(options: ReadCutOptions): ReadCutResult {
     }
     return { ok: false, reason: "The read cannot be cut into runs this recipe makes." };
   }
-  const bounds: number[] = [];
-  const cuts: ReadCut[] = [];
-  for (let k = chosen, position = total; k > 0; k--) {
+  const bounds: number[] = [total];
+  for (let k = chosen, position = total; k > 1; k--) {
+    position = from[k][position];
     bounds.unshift(position);
-    const step = from[k][position];
-    if (step.cut) cuts.unshift(step.cut);
-    position = step.previous;
   }
   bounds.unshift(0);
   const segments: ReadSegment[] = bounds.slice(1).map((end, position) => {
     const start = bounds[position];
     return { index: position + 1, startFrame: start, frames: end - start, startSeconds: round3(start / fps), durationSeconds: round3((end - start) / fps) };
   });
-  return { ok: true, plan: { fps, totalFrames: total, totalSeconds: round3(total / fps), maxSegments, segments, cuts } };
+  const cuts: ReadCut[] = bounds.slice(1, -1).map((frame, position) => {
+    const start = bounds[position];
+    const pause = pauseAt[frame] ?? null;
+    const atLimit = frame - start === maxFrames;
+    if (pause) return { seconds: round3(frame / fps), frame, kind: "pause", pause, atLimit, reason: null };
+    // What is true of a cut inside speech: was any pause within the run that ends here, and could it be cut?
+    const reach = Math.min(start + maxFrames, total - 1);
+    let inRun = false;
+    let usable = false;
+    for (let at = start + 1; at <= reach; at++) {
+      if (!pauseAt[at]) continue;
+      inRun = true;
+      if (at - start >= minFrames && total - at >= minFrames) usable = true;
+    }
+    const reason: SpeechCutReason = !inRun ? "no_pause" : usable ? "plan" : "too_short";
+    return { seconds: round3(frame / fps), frame, kind: "speech", pause: null, atLimit, reason };
+  });
+  return { ok: true, plan: { fps, totalFrames: total, totalSeconds: round3(total / fps), maxSegments, maxFrames, segments, cuts } };
 }
 
-/** The cuts in words for a proposal card: where each falls, and the ones made at the limit and why. */
+const SPEECH_CUT_TEXT: Record<SpeechCutReason, (maxSeconds: number, maxSegments: number) => string> = {
+  no_pause: (maxSeconds) => `no pause falls within the run of up to ${maxSeconds} s that ends there`,
+  too_short: () => "the only pause within the run that ends there would leave a run shorter than a second",
+  plan: (_maxSeconds, maxSegments) => `a pause was within reach, but no plan through it has fewer cuts inside speech, or fewer runs, within the ${maxSegments}-run limit`,
+};
+
+/** Times in words: "5.04 s", "5.04 s and 10.08 s", "5.04 s, 10.08 s, and 15.13 s". */
+function timeList(cuts: readonly ReadCut[]): string {
+  const times = cuts.map((cut) => `${cut.seconds.toFixed(2)} s`);
+  if (times.length <= 2) return times.join(" and ");
+  return `${times.slice(0, -1).join(", ")}, and ${times[times.length - 1]}`;
+}
+
+/** The cuts in words for a proposal card: where each falls, and for the cuts inside speech what is true of each. */
 export function describeReadCuts(plan: ReadCutPlan, maxSeconds: number): string {
   if (plan.segments.length === 1) return `One run of ${plan.totalSeconds.toFixed(2)} s, within the model's ${maxSeconds} s, so nothing is cut.`;
   const times = plan.cuts.map((cut) => `${cut.seconds.toFixed(2)} s`).join(", ");
-  const at = (cuts: ReadCut[]) => cuts.map((cut) => `${cut.seconds.toFixed(2)} s`).join(", ");
-  const forced = plan.cuts.filter((cut) => cut.kind === "limit" && !cut.pauseInReach);
-  const capped = plan.cuts.filter((cut) => cut.kind === "limit" && cut.pauseInReach);
-  const atPauses = forced.length || capped.length ? `cut at ${times}` : `cut in the read's pauses at ${times}`;
-  const noPause = forced.length
-    ? ` No pause falls within ${maxSeconds} s of ${forced.length === 1 ? "the cut" : "the cuts"} at ${at(forced)}, so ${forced.length === 1 ? "it is" : "they are"} made at the model's limit, mid-sound.`
-    : "";
-  const cap = capped.length
-    ? ` ${capped.length === 1 ? "The cut" : "The cuts"} at ${at(capped)} ${capped.length === 1 ? "is" : "are"} made at the model's limit, mid-sound, because cutting only in pauses would take more than ${plan.maxSegments} runs.`
-    : "";
-  return `${plan.segments.length} segments, ${atPauses}.${noPause}${cap}`;
+  const speech = plan.cuts.filter((cut) => cut.kind === "speech");
+  const where = speech.length ? `cut at ${times}` : `cut in the read's pauses at ${times}`;
+  const why = (["no_pause", "too_short", "plan"] as const)
+    .map((reason) => {
+      const these = speech.filter((cut) => (cut.reason ?? "no_pause") === reason);
+      if (!these.length) return "";
+      return ` ${these.length === 1 ? "The cut" : "The cuts"} at ${timeList(these)} ${these.length === 1 ? "is" : "are"} mid-sound: ${SPEECH_CUT_TEXT[reason](maxSeconds, plan.maxSegments)}.`;
+    })
+    .join("");
+  return `${plan.segments.length} segments, ${where}.${why}`;
 }

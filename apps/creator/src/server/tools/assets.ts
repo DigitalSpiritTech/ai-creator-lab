@@ -16,7 +16,7 @@ import { attentionFocus } from "@/server/media/crop";
 import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@/server/media/lifecycle";
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
-import { assertReadMatches, pieceScript, recordingReadId } from "@/server/tools/read";
+import { assertReadMatches, assertRecordingMatches, pieceScript, recordingReadId } from "@/server/tools/read";
 import { assertBeatReadMatches, isEpisodeTalking } from "@/server/tools/beat-read";
 import { defineTool } from "@/server/tools/registry";
 import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
@@ -52,7 +52,7 @@ const ApproveInputSchema = z
 export const approve = defineTool({
   name: "approve",
   description:
-    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, a project's character reference sheet (needs a wardrobe), a named slot of a plugin content piece (kind slot, such as its 4:5 still), an Ad's full talking recording (kind take, for a recording-with-cutaways export), or the recording's read (kind read: every line in one voice; refused when the script's lines changed since it was made). The other candidates are archived with the reason 'not selected' unless archiveSiblings is false.",
+    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, a project's character reference sheet (needs a wardrobe), a named slot of a plugin content piece (kind slot, such as its 4:5 still), an Ad's full talking recording (kind take, for a recording-with-cutaways export; refused when the script's lines changed since it was made), or the recording's read (kind read: every line in one voice; refused when the script's lines changed since it was made). The other candidates are archived with the reason 'not selected' unless archiveSiblings is false.",
   input: ApproveInputSchema,
   output: z.object({
     content: ContentPieceSchema.nullable(),
@@ -85,6 +85,8 @@ export const approve = defineTool({
       if (input.kind === "take") {
         const asset = requireActiveAsset(store, input.assetId, ["video"]);
         const content = store.content.getRequired(input.contentId!);
+        // A recording made for lines that changed since is never approved for the new ones (A45).
+        assertRecordingMatches(store, asset, pieceScript(store, content));
         const result = approveTake(content, asset.id, time);
         const saved = result.content === content ? content : store.content.update(result.content);
         const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
