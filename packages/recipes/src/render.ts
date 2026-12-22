@@ -39,19 +39,6 @@ import {
 
 export type RenderResult = { ok: true; prompt: string; style: PromptStyle } | { ok: false; style: PromptStyle; error: string };
 
-/**
- * Whether a speech to video recipe's prompt names the words its recording says (C18): LTX 2.5 audio
- * to video, whose graph keeps the supplied speech as the sound (the LTX audio VAE's latent under a
- * zero noise mask), so quoted words cannot change what is heard, and whose prompts carry dialogue
- * in quotes after the speaker (the ltx-prompting skill, from Lightricks' prompting guide). Wan 2.2
- * S2V and the mock keep the spike's wordless prompt: Wan is documented to draw text it is given in
- * the picture (Wan 2.1's visual text generation), and no quoted line has been tried on S2V.
- */
-export function quotesHeardWords(recipe: PromptStyleSource): boolean {
-  if (recipe.capability !== "speech_to_video") return false;
-  return recipe.kind === "router" ? (recipe.model ?? "").toLowerCase().startsWith("ltx/") : recipe.kind === "workflow" && recipe.id.startsWith("ltx-");
-}
-
 const STANDARD: Required<ShotRenderers> = {
   face: (spec) => facePrompt(spec, spec.garment),
   body: (spec) => bodyPrompt(spec, spec.backdrop, { photographed: spec.photographed }),
@@ -69,9 +56,7 @@ const STANDARD: Required<ShotRenderers> = {
       recompose: spec.recompose,
     }),
   refine: (spec) => refinePrompt(spec.instruction, spec.subject),
-  // The recipe is passed by `renderPrompt`; with speech on LTX audio to video the segment's own words are named.
-  clip: (spec, recipe?: PromptStyleSource) =>
-    clipPrompt(spec.beat, { product: spec.product, speech: spec.mode === "speech", heardWords: spec.mode === "speech" && !!recipe && quotesHeardWords(recipe), format: spec.format }),
+  clip: (spec) => clipPrompt(spec.beat, { product: spec.product, speech: spec.mode === "speech", format: spec.format }),
   speech: (spec) => spec.line,
   // The recording's read: each line its own sentence and paragraph, so the voice pauses between lines.
   read: (spec) => readText(spec.lines),
@@ -133,10 +118,9 @@ export function rendersNatively(style: PromptStyle, kind: ShotSpec["kind"], tabl
 export function renderPrompt(spec: ShotSpec, recipe: PromptStyleSource, table: RendererTable = STARTER_RENDERER_TABLE): RenderResult {
   const style = inferPromptStyle(recipe);
   const own = table[style]?.render[spec.kind];
-  // Renderers take the spec; the house clip renderer also reads the recipe (speech words, `quotesHeardWords`).
-  const renderer = (own ?? table.standard?.render[spec.kind] ?? STANDARD[spec.kind]) as (value: ShotSpec, source: PromptStyleSource) => string | { error: string };
+  const renderer = (own ?? table.standard?.render[spec.kind] ?? STANDARD[spec.kind]) as (value: ShotSpec) => string | { error: string };
   const used: PromptStyle = own ? style : "standard";
-  const output = renderer(spec, recipe);
+  const output = renderer(spec);
   if (typeof output !== "string") return { ok: false, style: used, error: output.error };
   const limit = spec.kind === "free" ? 8000 : promptLimit(used, table);
   if (output.length > limit) return { ok: false, style: used, error: `The ${used} prompt is ${output.length} characters; the limit is ${limit}. Shorten the beat's visual or the setting.` };
