@@ -11,6 +11,7 @@
  */
 import type { z } from "zod";
 import type { Asset } from "../domain/asset";
+import type { LinkedCharacter } from "../domain/cast";
 import type { ContentPiece } from "../domain/content";
 import type { Script } from "../domain/script";
 import type { DocumentAuthor } from "../domain/document";
@@ -75,7 +76,16 @@ export interface PieceTypeDefinition {
   /** A content type's `pieceType`, registered by the same plugin. */
   pieceType: string;
   body: z.ZodType<PieceBody>;
+  /**
+   * What a body asks of the project's Library links, checked where the app saves a body it did not
+   * write (a restore from history): the plain sentence that refuses it, or null. `linked` is the
+   * project's linked characters. Optional; a piece type without it is checked by its schema only.
+   */
+  checkLinks?: (body: PieceBody, linked: readonly LinkedCharacter[]) => string | null;
 }
+
+/** A character linked to the project, as `checkLinks` reads it (the cast rules' own type). */
+export type { LinkedCharacter };
 
 /** What the assistant's step logic reads: the project, its pieces of this content type, and its Library links. */
 export interface AssistantView {

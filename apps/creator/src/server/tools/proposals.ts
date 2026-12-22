@@ -310,9 +310,15 @@ export function isFaceLock(spec: Pick<ProposalSpec, "capability" | "target">): b
   return spec.capability === "text_to_image" && spec.target.kind === "character_reference" && spec.target.slot === "face";
 }
 
-/** A talking recording made from an approved read (A41): the step whose purpose default is `read_recording`. */
-export function isReadRecording(spec: Pick<ProposalSpec, "capability" | "target">): boolean {
-  return spec.capability === "speech_to_video" && spec.target.kind === "take" && spec.target.slot === "clip";
+/**
+ * A talking recording made from an approved read (A41), or an episode's talking beat made from its
+ * read (A48, with `store` to tell an episode): the step whose purpose default is `read_recording`.
+ * An Ad's speech clip of a beat is not one, as before.
+ */
+export function isReadRecording(spec: Pick<ProposalSpec, "capability" | "target">, store?: Store): boolean {
+  if (spec.capability !== "speech_to_video") return false;
+  if (spec.target.kind === "take") return spec.target.slot === "clip";
+  return spec.target.kind === "shot" && spec.target.slot === "clip" && store?.content.get(spec.target.contentId)?.type === "episode";
 }
 
 /** The default recipe of the mode the target's content piece was made in, with the mode's label, as its plugin declares it. */
@@ -367,7 +373,7 @@ export async function proposalRecipe(
       spec.projectId ? context.store.preferences.get(spec.projectId).recipes[spec.capability] : undefined,
       context.store.workspace.get().defaultRecipes[spec.capability],
       requiredDefault(context, spec) ?? modeDefault(context.store, spec)?.id,
-      isFaceLock(spec) ? purposeRecipe(recipes, "character_start")?.id : isReadRecording(spec) ? purposeRecipe(recipes, "read_recording")?.id : undefined,
+      isFaceLock(spec) ? purposeRecipe(recipes, "character_start")?.id : isReadRecording(spec, context.store) ? purposeRecipe(recipes, "read_recording")?.id : undefined,
     ],
     generation.routing?.(),
     spec.aspectRatio,
@@ -444,7 +450,7 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
     ? await estimateTake(executor, { requestId: id, projectId: spec.projectId, recipe, take, base: { aspectRatio: spec.aspectRatio, seed: spec.seed, slots } })
     : summarizeEstimate(await executor.estimate({ requestId: id, projectId: spec.projectId, recipe, input: generationInput({ ...spec, prompt, slots }, assets), spec: shot }));
   // The card's selector does not list an unverified recipe, so a mode default without a logged run says so here.
-  const purposeDefault = isReadRecording(spec) && !!recipe.tags?.includes("read_recording");
+  const purposeDefault = isReadRecording(spec, context.store) && !!recipe.tags?.includes("read_recording");
   const untried = !recipe.verified && (recipe.id === modeDefault(context.store, spec)?.id || purposeDefault) ? "Not verified on a real account yet." : "";
   // Where it runs comes first, so a fallback to Comfy Cloud is never silent.
   const lead = [spec.lead, skipped, placed.note, untried].filter(Boolean).join(" ");

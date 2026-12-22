@@ -11,6 +11,7 @@ import {
   LENGTH_LABELS,
   type LengthStrategy,
   type ReadCutPlan,
+  MIN_READ_SEGMENT_SECONDS,
   type ReadPause,
   type Recipe,
   backendAllowsCustomGraphs,
@@ -35,6 +36,7 @@ import { serverPlugins } from "@/plugins/server";
 import { resolveMediaPath } from "@/server/media/paths";
 import { readPauses } from "@/server/media/read";
 import { assertReadMatches, pieceScript } from "@/server/tools/read";
+import { assertBeatReadMatches, isEpisodeTalking } from "@/server/tools/beat-read";
 import type { ToolContext } from "@/server/tools/registry";
 import { requireGeneration } from "@/server/tools/registry";
 
@@ -57,6 +59,8 @@ export interface ChainedTake {
   /** For a recording made from a read: where it is cut, and that in words for the card. */
   cuts?: ReadCutPlan;
   cutNote?: string;
+  /** What the card calls it: "Recording from the approved read" by default; an episode beat's clip names its beat (A48). */
+  heading?: string;
 }
 
 /** How many images one run of a recipe takes at most. */
@@ -73,10 +77,16 @@ function customGraphs(context: ToolContext, recipe: Recipe): boolean {
   return backendAllowsCustomGraphs(backend?.kind);
 }
 
-/** The approved voice recording of a shot's beat, when the target is a shot and one is approved. */
+/**
+ * The approved voice recording of a shot's beat, when the target is a shot and one is approved. An
+ * episode's talking beat is left out (A48): its voice slot is the read, which a clip uses only when it
+ * is made from it; a clip in the model's own voice never carries it.
+ */
 function approvedVoice(context: ToolContext, target: GenerationTarget): Asset | null {
   if (target.kind !== "shot") return null;
-  const shot = context.store.content.get(target.contentId)?.shots.find((entry) => entry.beatIndex === target.beatIndex);
+  const content = context.store.content.get(target.contentId);
+  if (content?.type === "episode") return null;
+  const shot = content?.shots.find((entry) => entry.beatIndex === target.beatIndex);
   if (!shot || shot.voice.state !== "approved") return null;
   const asset = context.store.assets.get(shot.voice.assetId);
   return asset && asset.kind === "audio" && asset.audio && asset.state.state === "active" ? asset : null;
@@ -218,18 +228,45 @@ export async function readTake(
   context: ToolContext,
   args: { projectId: string; recipe: Recipe; shot: ShotSpec; assets: Asset[]; target: GenerationTarget },
 ): Promise<ChainedTake | undefined> {
-  if (args.shot.kind !== "take" || args.recipe.capability !== "speech_to_video") return undefined;
+  if (args.recipe.capability !== "speech_to_video") return undefined;
+  if (args.shot.kind === "clip") return beatReadClip(context, { ...args, shot: args.shot });
+  if (args.shot.kind !== "take") return undefined;
   const read = args.assets.find((asset) => asset.kind === "audio");
   if (!read) return undefined;
   // A card made before the lines changed is never run with the old read (A40).
   const content = args.target.kind === "take" ? context.store.content.get(args.target.contentId) : undefined;
   if (content) assertReadMatches(context.store, read, pieceScript(context.store, content));
   const still = args.assets.find((asset) => asset.kind !== "audio") ?? fail("invalid", "A recording starts from the first talking beat's approved still.");
-  const maxSeconds = nativeMaxSeconds(args.recipe) ?? fail("invalid", `${args.recipe.title} does not make video of a set length.`);
-  const fps = recipeFps(args.recipe) ?? 24;
+  const cut = await cutRead(context, args.recipe, read, (seconds) => `The read lasts ${seconds.toFixed(1)} s; a recording is at most ${MAX_TAKE_SECONDS} s. Shorten the lines and make a new read.`);
+  const take = args.shot;
+  const whole = takeAsClip(take);
+  const lines = segmentLines(take.lines, cut.pauses, cut.readSeconds, cut.plan.segments);
+  const prompts = segmentPrompts(args.recipe, whole, cut.plan, lines);
+  const identity = maxImages(args.recipe) >= 2 ? identityReference(context, args.projectId) : null;
+  return {
+    strategy: { kind: "chained", drive: "audio", segmentMaxSeconds: cut.maxSeconds, plan: cut.plan },
+    plan: cut.plan,
+    prompts,
+    still,
+    identity: identity && identity.id !== still.id ? identity : null,
+    spine: read,
+    join: "cut",
+    cuts: cut.cuts,
+    cutNote: describeReadCuts(cut.cuts, cut.maxSeconds),
+  };
+}
+
+/**
+ * Where a read is cut for a recipe (A41's planner, shared by a recording and an episode beat's clip):
+ * its pauses, the plan within the recipe's per-run limit, and the plan as a chain. Refuses a read
+ * longer than a recording may be (`tooLong` words it) or one the planner cannot cut, in plain words.
+ */
+async function cutRead(context: ToolContext, recipe: Recipe, read: Asset, tooLong: (seconds: number) => string) {
+  const maxSeconds = nativeMaxSeconds(recipe) ?? fail("invalid", `${recipe.title} does not make video of a set length.`);
+  const fps = recipeFps(recipe) ?? 24;
   const { readSeconds, pauses } = await readPauses(resolveMediaPath(context.store.dataDir, read.relativePath));
-  if (readSeconds > MAX_TAKE_SECONDS) fail("invalid", `The read lasts ${readSeconds.toFixed(1)} s; a recording is at most ${MAX_TAKE_SECONDS} s. Shorten the lines and make a new read.`);
-  const planned = planReadCuts({ readSeconds, pauses, fps, maxSeconds, maxFrames: recipeMaxFrames(args.recipe) });
+  if (readSeconds > MAX_TAKE_SECONDS) fail("invalid", tooLong(readSeconds));
+  const planned = planReadCuts({ readSeconds, pauses, fps, maxSeconds, maxFrames: recipeMaxFrames(recipe) });
   if (!planned.ok) fail("invalid", `${planned.reason} Pick a model that makes longer runs, or shorten the lines.`);
   const cuts = planned.plan;
   const plan: ChainPlan = {
@@ -237,31 +274,88 @@ export async function readTake(
     overlapSeconds: 0,
     segments: cuts.segments.map(({ index, startSeconds, durationSeconds }) => ({ index, startSeconds, durationSeconds })),
   };
-  const take = args.shot;
-  const whole = takeAsClip(take);
-  const lines = segmentLines(take.lines, pauses, readSeconds, plan.segments);
-  const prompts: ChainSegmentPrompt[] = plan.segments.map((segment, position) => {
+  return { readSeconds, pauses, maxSeconds, cuts, plan };
+}
+
+/** Each segment's speech clip prompt: the whole clip's spec with the segment's length and its share of the words. */
+function segmentPrompts(recipe: Recipe, whole: ClipSpec, plan: ChainPlan, lines: readonly string[]): ChainSegmentPrompt[] {
+  return plan.segments.map((segment, position) => {
     const spec: ClipSpec = {
       ...whole,
       mode: "speech",
       durationSeconds: segment.durationSeconds,
       beat: { ...whole.beat, spokenLine: lines[position], durationSeconds: Math.min(15, segment.durationSeconds) },
     };
-    const rendered = renderPrompt(spec, args.recipe, serverPlugins.renderers());
+    const rendered = renderPrompt(spec, recipe, serverPlugins.renderers());
     if (!rendered.ok) fail("invalid", `Segment ${segment.index}: ${rendered.error}`);
     return { index: segment.index, line: lines[position], prompt: rendered.prompt, spec };
   });
-  const identity = maxImages(args.recipe) >= 2 ? identityReference(context, args.projectId) : null;
+}
+
+/** A line's words shared out over segments by time: each segment its stretch, for the record. */
+export function shareLine(line: string, readSeconds: number, segments: readonly { startSeconds: number; durationSeconds: number }[]): string[] {
+  const words = line.trim().split(/\s+/).filter(Boolean);
+  if (segments.length === 1) return [words.join(" ")];
+  const shares = segments.map(() => [] as string[]);
+  words.forEach((word, index) => {
+    const at = ((index + 0.5) / words.length) * readSeconds;
+    const segment = segments.findIndex((entry) => at < entry.startSeconds + entry.durationSeconds);
+    shares[segment === -1 ? segments.length - 1 : segment].push(word);
+  });
+  return shares.map((share) => share.join(" ").slice(0, 300));
+}
+
+/** Why a beat's read is too long or too short for a clip made from it, or null (A48). */
+export function beatReadLengthProblem(beatIndex: number, seconds: number): string | null {
+  if (seconds > MAX_TAKE_SECONDS) return `Beat ${beatIndex}'s read lasts ${seconds.toFixed(1)} s; a clip made from a read is at most ${MAX_TAKE_SECONDS} s. Shorten the line and make a new read.`;
+  if (seconds < MIN_READ_SEGMENT_SECONDS) return `Beat ${beatIndex}'s read lasts ${seconds.toFixed(1)} s; a clip made from a read needs at least ${MIN_READ_SEGMENT_SECONDS} s of it. Lengthen the line and make a new read.`;
+  return null;
+}
+
+/**
+ * An episode's talking beat made from its approved read (A48): the same cut and join as a recording
+ * made from a read (A41), for one beat. Speech to video follows the beat's read in runs of at most
+ * the recipe's limit, cut in the read's pauses, each started from the last frame of the one before,
+ * joined with hard cuts under the read (leveled and encoded once). The clip is as long as the read.
+ * Only for a speech clip of an episode's talking beat whose voice reference is audio; anything else
+ * goes on as before. Refuses a read that no longer matches the beat, one longer than 60 s or shorter
+ * than one second, and (on the mock) a run of storyboards, which cannot be joined.
+ */
+async function beatReadClip(
+  context: ToolContext,
+  args: { projectId: string; recipe: Recipe; shot: ClipSpec; assets: Asset[]; target: GenerationTarget },
+): Promise<ChainedTake | undefined> {
+  const { target } = args;
+  if (args.shot.mode !== "speech" || target.kind !== "shot" || target.slot !== "clip") return undefined;
+  const content = context.store.content.get(target.contentId);
+  if (!content || content.type !== "episode") return undefined;
+  const read = args.assets.find((asset) => asset.kind === "audio");
+  if (!read) return undefined;
+  const beat = pieceScript(context.store, content).beats[target.beatIndex - 1];
+  if (!isEpisodeTalking(content, beat)) return undefined;
+  // A card made before the line or the speaker changed is never run with the old read.
+  assertBeatReadMatches(context.store, content, beat, read);
+  if (args.recipe.kind === "mock" && requireGeneration(context).executors.mock.video !== "mp4") {
+    fail("invalid", "A clip made from a read is joined from real clips, and the mock makes storyboards. Start the app with MOCK_VIDEO=mp4 for real mock clips.");
+  }
+  const still = args.assets.find((asset) => asset.kind !== "audio") ?? fail("invalid", `A clip made from a read starts from beat ${beat.index}'s approved still.`);
+  const cut = await cutRead(context, args.recipe, read, (seconds) => beatReadLengthProblem(beat.index, seconds)!);
+  const short = beatReadLengthProblem(beat.index, cut.readSeconds);
+  if (short) fail("invalid", short);
+  const lines = shareLine(beat.spokenLine, cut.readSeconds, cut.plan.segments);
+  const prompts = segmentPrompts(args.recipe, { ...args.shot, beat: { ...args.shot.beat, spokenLine: beat.spokenLine } }, cut.plan, lines);
+  const identity = maxImages(args.recipe) >= 2 ? identityReference(context, args.projectId, beat.speakerId) : null;
   return {
-    strategy: { kind: "chained", drive: "audio", segmentMaxSeconds: maxSeconds, plan },
-    plan,
+    strategy: { kind: "chained", drive: "audio", segmentMaxSeconds: cut.maxSeconds, plan: cut.plan },
+    plan: cut.plan,
     prompts,
     still,
     identity: identity && identity.id !== still.id ? identity : null,
     spine: read,
     join: "cut",
-    cuts,
-    cutNote: describeReadCuts(cuts, maxSeconds),
+    cuts: cut.cuts,
+    cutNote: describeReadCuts(cut.cuts, cut.maxSeconds),
+    heading: `Clip from beat ${beat.index}'s approved read`,
   };
 }
 
@@ -288,7 +382,7 @@ export function combineEstimates(take: ChainedTake, recipe: Recipe, estimates: E
   const quiet = take.spine?.audio && take.spine.audio.durationSeconds < plan.totalSeconds - 0.5 ? ` The voice recording runs ${take.spine.audio.durationSeconds.toFixed(1)} s, so the last ${(plan.totalSeconds - take.spine.audio.durationSeconds).toFixed(1)} s have no voice.` : "";
   const head =
     take.join === "cut"
-      ? `Recording from the approved read: ${take.cutNote ?? ""}${plan.segments.length > 1 ? " Each segment starts from the last frame of the one before, and they are joined with hard cuts." : ""} The read is the sound, encoded once to AAC and leveled to the export's voice level. ${plan.segments.length > 1 ? "The whole recording is reserved before segment 1 starts." : ""}`.trim()
+      ? `${take.heading ?? "Recording from the approved read"}: ${take.cutNote ?? ""}${plan.segments.length > 1 ? " Each segment starts from the last frame of the one before, and they are joined with hard cuts." : ""} The read is the sound, encoded once to AAC and leveled to the export's voice level. ${plan.segments.length > 1 ? "The whole recording is reserved before segment 1 starts." : ""}`.trim()
       : `Chained recording: ${span}, each segment started from the one before${audio}.${quiet} The whole recording is reserved before segment 1 starts.`;
   const rejected = estimates.find((estimate) => estimate.kind === "rejected");
   if (rejected && rejected.kind === "rejected") return { kind: "rejected", usd: null, credits: null, note: `${head} ${rejected.error.message}`.slice(0, 600) };

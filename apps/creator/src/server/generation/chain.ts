@@ -600,7 +600,7 @@ async function joinChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
     await rm(sound, { force: true });
   }
   const cuts = joined.cuts.length ? `, cut at ${joined.cuts.map((seconds) => `${seconds.toFixed(2)} s`).join(", ")} and joined with hard cuts` : ", one run";
-  const record = `Recording from the approved read: ${chain.segments.length} segment${chain.segments.length === 1 ? "" : "s"}${cuts}. Its sound is the read, encoded once to AAC: ${levelWords(level)}.`;
+  const record = `${readHeading(chain, "approved read")}: ${chain.segments.length} segment${chain.segments.length === 1 ? "" : "s"}${cuts}. Its sound is the read, encoded once to AAC: ${levelWords(level)}.`;
   return commitRecording(deps, chain, segments, { assetId, relativePath, posterPath, absolute, info: joined.info, seams, notice: seamNotice(seams), record, sound: [{ assetId: spine.assetId, sha256: spine.sha256 }] });
 }
 
@@ -653,6 +653,11 @@ export async function recoverChains(deps: RunDeps, log: (line: string) => void =
   return steps;
 }
 
+/** What a chain made from a read is called: an Ad's recording, or an episode beat's clip (A48). */
+function readHeading(chain: Pick<Chain, "target">, read: string): string {
+  return chain.target.kind === "shot" ? `Clip from beat ${chain.target.beatIndex}'s ${read}` : `Recording from the ${read}`;
+}
+
 /** The whole recording's reservation and where it stands, in one line for the proposal card and results. */
 export function chainSummary(chain: Chain): string {
   const made = chain.segments.filter((segment) => segment.assetId).length;
@@ -660,10 +665,11 @@ export function chainSummary(chain: Chain): string {
   const money = reserved > 0 ? `, $${reserved.toFixed(2)} reserved for the whole recording` : "";
   if (chain.join === "cut") {
     const count = `${chain.segments.length} segment${chain.segments.length === 1 ? "" : "s"}`;
-    if (chain.status === "completed") return `Recording from the read: ${count} joined into ${chain.totalSeconds.toFixed(1)} s${money}.${chain.notice ? ` ${chain.notice}` : ""}`;
-    if (isChainFinal(chain) || chain.status === "paused") return chain.notice ?? `Recording from the read ${chain.status}.`;
-    if (chain.status === "stitching") return `Recording from the read: joining ${count}${money}.`;
-    return `Recording from the read: segment ${Math.min(made + 1, chain.segments.length)} of ${chain.segments.length} in progress${money}.`;
+    const heading = readHeading(chain, "read");
+    if (chain.status === "completed") return `${heading}: ${count} joined into ${chain.totalSeconds.toFixed(1)} s${money}.${chain.notice ? ` ${chain.notice}` : ""}`;
+    if (isChainFinal(chain) || chain.status === "paused") return chain.notice ?? `${heading} ${chain.status}.`;
+    if (chain.status === "stitching") return `${heading}: joining ${count}${money}.`;
+    return `${heading}: segment ${Math.min(made + 1, chain.segments.length)} of ${chain.segments.length} in progress${money}.`;
   }
   if (chain.status === "completed") return `Chained recording: ${chain.segments.length} segments stitched into ${chain.totalSeconds.toFixed(1)} s${money}.${chain.notice ? ` ${chain.notice}` : ""}`;
   if (isChainFinal(chain) || chain.status === "paused") return chain.notice ?? `Chained recording ${chain.status}.`;

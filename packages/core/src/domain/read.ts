@@ -67,3 +67,54 @@ export function staleCardMessage(kind: "read" | "take", card: readonly SpokenLin
   const again = kind === "read" ? "Propose the read again (generate_voice_over with read true)" : "Propose the recording again (generate_take)";
   return `This ${what} card was made for the lines as they were before ${beatList(changed)} changed, so it no longer matches the script. ${again}; nothing was spent on this card.`;
 }
+
+/**
+ * A talking beat's read in an episode (A48): the beat's line read once in its speaker's voice, which
+ * the beat's clip then follows. What a read says (its line and, in an episode, its speaker) and the
+ * beat as it is now decide whether the read can still be used.
+ */
+export interface BeatRead {
+  beatIndex: number;
+  line: string;
+  /** The speaker it was read for; absent on a read made outside an episode. */
+  speakerId?: string;
+}
+
+/** The beat a read is compared with: its number, its line, and its speaker (resolved, by id and name). */
+export interface BeatNow {
+  index: number;
+  spokenLine: string;
+  speaker: { id: string; name: string } | null;
+}
+
+/**
+ * Why a beat's read cannot be used for the beat now, in words a person can act on; null when it says
+ * the beat's line in its speaker's voice. `nameOf` names the speaker it was read for.
+ */
+export function beatReadProblem(read: BeatRead, beat: BeatNow, nameOf: (id: string) => string): string | null {
+  const again = `Make a new read of beat ${beat.index} (generate_voice_over with beatIndex ${beat.index}) and approve it.`;
+  if (normalized(read.line) !== normalized(beat.spokenLine)) {
+    return `Beat ${beat.index}'s read says "${normalized(read.line)}", and its line is now "${normalized(beat.spokenLine)}", so the read no longer matches the script. ${again}`;
+  }
+  if (read.speakerId && beat.speaker && read.speakerId !== beat.speaker.id) {
+    return `Beat ${beat.index}'s read is in ${nameOf(read.speakerId)}'s voice, and beat ${beat.index} is now spoken by ${beat.speaker.name}. ${again}`;
+  }
+  return null;
+}
+
+/**
+ * Why a read card or clip card made for a beat as it was cannot be submitted now (A48, the beat-level
+ * twin of `staleCardMessage`); null when the card's line and speaker are the beat's. Checked at
+ * submit, before anything is reserved or sent.
+ */
+export function staleBeatCardMessage(kind: "read" | "clip", card: { line: string; speakerId?: string }, beat: BeatNow, nameOf: (id: string) => string): string | null {
+  const what = kind === "read" ? "read" : "clip";
+  const again = kind === "read" ? `Propose the read again (generate_voice_over with beatIndex ${beat.index})` : `Propose the clip again (generate_clip with beatIndex ${beat.index})`;
+  if (normalized(card.line) !== normalized(beat.spokenLine)) {
+    return `This ${what} card for beat ${beat.index} was made for the line as it was before it changed, so it no longer matches the script. ${again}; nothing was spent on this card.`;
+  }
+  if (card.speakerId && beat.speaker && card.speakerId !== beat.speaker.id) {
+    return `This ${what} card for beat ${beat.index} was made for ${nameOf(card.speakerId)}, and beat ${beat.index} is now spoken by ${beat.speaker.name}. ${again}; nothing was spent on this card.`;
+  }
+  return null;
+}

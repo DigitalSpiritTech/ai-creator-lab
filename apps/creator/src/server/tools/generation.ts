@@ -37,9 +37,14 @@ import type { Store } from "@/server/store";
 import { BODY_REFERENCE, FACE_GARMENT, FACE_LOCK, inline } from "@creator-lab/recipes/prompts";
 import type { ChainedTake } from "@/server/tools/chain";
 import { assertCardMatchesScript } from "@/server/tools/read";
+import { approvedBeatRead, assertBeatCardMatches, isEpisodeTalking, ownVoice, voiceWords } from "@/server/tools/beat-read";
+import { beatReadLengthProblem } from "@/server/tools/chain";
 import { buildProposal, candidateRequestId, estimateTake, maxRunnableReferences, nearestAspect, proposalChain, proposalRequest, runDeps } from "@/server/tools/proposals";
-import { type CastMember, beatCastIn, castMembers } from "@/server/tools/cast";
-import { type ToolContext, ownerOf } from "@/server/tools/registry";
+import { type CastMember, beatCastIn, castMember, castMembers } from "@/server/tools/cast";
+import { type ToolContext, ownerOf, requireGeneration } from "@/server/tools/registry";
+import { resolveMediaPath } from "@/server/media/paths";
+import { decodedAudioSeconds } from "@creator-lab/executors/media";
+import type { Beat } from "@creator-lab/core/domain/script";
 import { defineTool } from "@/server/tools/registry";
 import { referenceableIn } from "@/server/tools/shared";
 
@@ -451,7 +456,7 @@ export function endingFrame(store: Store, content: ContentPiece, assetId: string
 export const generateClip = defineTool({
   name: "generate_clip",
   description:
-    "Propose a clip for one beat from its approved still (the first frame). Talking beats carry the spoken line in quotes for synchronized audio; b-roll is ambient sound only. With mode first_last, the clip also ends on lastAssetId, which must be an approved still in this content piece or the project's reference sheet; use it only when that ending still was composed for the same shot, since unrelated endpoints produce a dissolve. With mode speech, a talking beat's approved voice recording drives the clip (lip sync, speech_to_video) and sets its length, so every talking beat can share one cloned voice. Length is a capability: durationSeconds (up to 60) sets the clip's length when it should differ from the beat's, and a clip longer than the recipe makes in one run is proposed as a chained recording (segments from each other's last frames, stitched with short crossfades, the beat's approved voice recording as the one audio track), with the whole recording priced and reserved up front.",
+    "Propose a clip for one beat from its approved still (the first frame). Talking beats carry the spoken line in quotes for synchronized audio; b-roll is ambient sound only. With mode first_last, the clip also ends on lastAssetId, which must be an approved still in this content piece or the project's reference sheet; use it only when that ending still was composed for the same shot, since unrelated endpoints produce a dissolve. With mode speech, a talking beat's approved voice recording drives the clip (lip sync, speech_to_video) and sets its length, so every talking beat can share one cloned voice. Length is a capability: durationSeconds (up to 60) sets the clip's length when it should differ from the beat's, and a clip longer than the recipe makes in one run is proposed as a chained recording (segments from each other's last frames, stitched with short crossfades, the beat's approved voice recording as the one audio track), with the whole recording priced and reserved up front. In a Microdrama episode a talking beat follows its read: with an approved read (generate_voice_over with beatIndex) the clip is speech to video from the still and the read, as long as the read, cut in its pauses and joined under it (LTX 2.5 audio to video by default after a recipe named and the project's preference); when the speaker has a voice and the beat has no approved read it is refused, so the voice never drifts; a recipeId naming an image to video model makes it in that model's own voice on purpose, and the read stays approved; a speaker with no voice gets the clip as before, in the model's voice.",
   input: z
     .object({
       contentId: IdSchema,
@@ -469,13 +474,16 @@ export const generateClip = defineTool({
     })
     .strict(),
   output: GenerationProposalSchema,
-  run: (context, input) => {
+  run: async (context, input) => {
     const { store } = context;
     const content = store.content.getRequired(input.contentId);
     const script = store.scripts.get(content.scriptId, content.scriptVersion) ?? fail("storage", "This content piece's script version is missing.");
     const beat = script.beats[input.beatIndex - 1] ?? fail("not_found", `Beat ${input.beatIndex} is not in the script.`);
     const shot = content.shots[input.beatIndex - 1];
-    const speech = input.mode === "speech";
+    // An episode's talking beat follows its read in its speaker's voice (A48), or is refused rather
+    // than drift into the video model's voice; a model named for the run uses its own voice on purpose.
+    const episodeVoice = isEpisodeTalking(content, beat) && shot?.still.state === "approved" && !(input.mode !== "first_last" && input.lastAssetId) ? await episodeClipVoice(context, content, beat, input) : undefined;
+    const speech = input.mode === "speech" || episodeVoice?.kind === "read";
     if (speech && beat.type !== "talking") {
       fail("invalid", `Beat ${beat.index} is ${beat.type === "broll" ? "b-roll" : "a text card"}; its line is a voice-over mixed in at export, not lip-synced. Use mode start.`);
     }
@@ -486,7 +494,9 @@ export const generateClip = defineTool({
       ? endingFrame(store, content, input.lastAssetId ?? fail("invalid", "Choose the ending frame (lastAssetId) for a first-and-last clip."), shot.still.assetId)
       : undefined;
     let take: Asset | undefined;
-    if (speech) {
+    if (episodeVoice?.kind === "read") {
+      take = episodeVoice.read;
+    } else if (speech) {
       if (shot.voice.state !== "approved") fail("invalid", `Approve a voice recording for beat ${beat.index} first (generate_voice_over), then make the clip from it.`);
       take = store.assets.getRequired(shot.voice.assetId);
       if (take.kind !== "audio" || !take.audio) fail("invalid", "The approved voice-over is not an audio recording.");
@@ -510,7 +520,8 @@ export const generateClip = defineTool({
     // (audio sets the length where the model accepts it), and a start-mode talking beat with an
     // approved voice-over uses it as the clip's audio. Within the beat, a lip-synced clip lasts its
     // recording plus a breath, as before.
-    const spoken = !speech && beat.type === "talking" && shot.voice.state === "approved" ? store.assets.get(shot.voice.assetId)?.audio?.durationSeconds : undefined;
+    // An episode's voice slot is its read, never the audio of a clip in the model's own voice.
+    const spoken = !speech && beat.type === "talking" && content.type !== "episode" && shot.voice.state === "approved" ? store.assets.get(shot.voice.assetId)?.audio?.durationSeconds : undefined;
     const voiceSeconds = take?.audio?.durationSeconds ?? spoken;
     const fromAudio =
       voiceSeconds === undefined
@@ -520,15 +531,30 @@ export const generateClip = defineTool({
           : take
             ? Math.min(beat.durationSeconds, voiceSeconds + 0.4)
             : beat.durationSeconds;
-    const durationSeconds = Math.round(Math.min(MAX_TAKE_SECONDS, input.durationSeconds ?? fromAudio) * 100) / 100;
+    let durationSeconds = Math.round(Math.min(MAX_TAKE_SECONDS, input.durationSeconds ?? fromAudio) * 100) / 100;
+    let lead = episodeVoice?.kind === "own" ? episodeVoice.lead : undefined;
+    if (episodeVoice?.kind === "read") {
+      // The clip is as long as the read: the read is its sound, cut in its pauses (A41's planner).
+      const readSeconds = Math.round((await decodedAudioSeconds(resolveMediaPath(store.dataDir, episodeVoice.read.relativePath))) * 1000) / 1000;
+      const length = beatReadLengthProblem(beat.index, readSeconds);
+      if (length) fail("invalid", length);
+      if (input.durationSeconds !== undefined && Math.abs(input.durationSeconds - readSeconds) > 0.05) {
+        fail("invalid", `A clip made from beat ${beat.index}'s read is as long as the read (${readSeconds.toFixed(2)} s). Leave durationSeconds out, or change the line and make a new read.`);
+      }
+      durationSeconds = readSeconds;
+      if (Math.abs(readSeconds - beat.durationSeconds) >= 1) {
+        lead = `Beat ${beat.index} is planned at ${beat.durationSeconds} s and its read lasts ${readSeconds.toFixed(1)} s, so the clip, and beat ${beat.index} in the export, runs ${readSeconds.toFixed(1)} s.`;
+      }
+    }
     return buildProposal(context, {
       projectId: content.projectId,
       capability: firstLast ? "first_last_to_video" : speech ? "speech_to_video" : "image_to_video",
       recipeId: input.recipeId,
+      ...(lead ? { lead } : {}),
       shot: {
         kind: "clip",
         beat,
-        mode: input.mode,
+        mode: speech ? "speech" : input.mode,
         format: content.format,
         // The spec holds one run's length; a longer take is split into segment specs at submit.
         durationSeconds: Math.min(15, durationSeconds),
@@ -554,6 +580,60 @@ export const generateClip = defineTool({
     });
   },
 });
+
+/**
+ * How an episode's talking beat gets its voice (A48), first match wins:
+ * - a model named for this run that makes video from images (image to video, or first and last):
+ *   the clip is made as before, in the model's own voice, on purpose; the card says so, and an
+ *   approved read stays approved;
+ * - an approved read (and no first-and-last mode): the clip is made from it;
+ * - a speaker with a voice (hosted or a sample) and no approved read: refused, naming the beat, the
+ *   speaker, and both ways forward;
+ * - a speaker with no voice at all: made as before, and the card says the voice is the model's own.
+ */
+async function episodeClipVoice(
+  context: ToolContext,
+  content: ContentPiece,
+  beat: Beat,
+  input: { recipeId?: string; mode: "start" | "first_last" | "speech" },
+): Promise<{ kind: "read"; read: Asset } | { kind: "own"; lead?: string }> {
+  const { store } = context;
+  const named = input.recipeId ? (await requireGeneration(context).recipes()).find((recipe) => recipe.id === input.recipeId) : undefined;
+  const onPurpose = named?.capability === "image_to_video" || named?.capability === "first_last_to_video";
+  const read = approvedBeatRead(store, content, beat.index);
+  const entry = beatCastIn(store, content.projectId, beat).speaker;
+  const speaker = entry ? castMember(store, content.projectId, entry.id).item : undefined;
+  const voice = speaker ? ownVoice(store, speaker) : undefined;
+  const n = beat.index;
+  const noVoice = speaker ? noVoiceLead(speaker.bible.name) : undefined;
+  if (onPurpose) {
+    if (read) return { kind: "own", lead: `This clip will carry the video model's own voice and will not use beat ${n}'s approved read. The read stays approved: to make the clip from it, propose the clip again without choosing a model.` };
+    if (speaker && voice?.has) {
+      const name = speaker.bible.name;
+      return { kind: "own", lead: `This clip will carry the video model's own voice, not ${voiceWords(speaker, voice)}, so ${name} can sound different in this beat than in the others. To keep ${name}'s voice, make and approve beat ${n}'s read (generate_voice_over with beatIndex ${n}), then propose the clip again without choosing a model.` };
+    }
+    return { kind: "own", lead: noVoice };
+  }
+  if (read && input.mode !== "first_last") return { kind: "read", read };
+  if (speaker && voice?.has) {
+    const name = speaker.bible.name;
+    if (read) {
+      fail("invalid", `Beat ${n} has an approved read in ${name}'s voice, and a first-and-last clip would carry the video model's own voice instead. Leave mode out to make the clip from the read, or name a first-and-last model for this run (recipeId) to use the model's own voice on purpose.`);
+    }
+    const slot = content.shots[n - 1]?.voice;
+    const reads = slot?.state === "open" && slot.candidateIds.length > 0;
+    const first = reads
+      ? `approve one of beat ${n}'s reads (approve kind voice), or make a new one in ${name}'s voice (generate_voice_over with beatIndex ${n})`
+      : `make and approve beat ${n}'s read in ${name}'s voice (generate_voice_over with beatIndex ${n}, then approve kind voice)`;
+    fail("invalid", `Beat ${n} is spoken by ${name}, who has a voice (${voiceWords(speaker, voice)}), and beat ${n} has no approved read, so this clip would carry the video model's own voice instead. Either ${first}, or name an image to video model for this run (recipeId) to use the model's own voice on purpose.`);
+  }
+  return { kind: "own", lead: noVoice };
+}
+
+/** What a clip card says when the speaker has no voice at all: the model's voice, and how to give one (A48). */
+function noVoiceLead(name: string): string {
+  return `This clip will carry the video model's own voice, which can differ from beat to beat: ${name} has no voice yet. To give ${name} one voice in every beat, set ${name}'s voice (set_character_voice) or give ${name} a voice sample (upload a recording on the Assets tab), then read each of ${name}'s lines (generate_voice_over) and make the clips from the reads.`;
+}
 
 const SubmitResultSchema = z.object({
   requestId: IdSchema,
@@ -594,8 +674,10 @@ export const submitProposal = defineTool({
     }
     const deps = runDeps(context);
     if (input.cancel) return cancelChained(context, proposal);
-    // A read or recording card made before a line changed never reserves or sends anything (A44).
+    // A read or recording card made before a line changed never reserves or sends anything (A44), nor
+    // an episode beat's read or clip card made before its line or speaker changed (A48).
     assertCardMatchesScript(context.store, proposal);
+    assertBeatCardMatches(context.store, proposal);
     const chained = await proposalChain(context, proposal);
     if (chained) return submitChained(context, proposal, chained, input);
     const request = await proposalRequest(context, proposal);

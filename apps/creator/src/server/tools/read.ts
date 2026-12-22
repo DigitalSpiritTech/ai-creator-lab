@@ -137,6 +137,12 @@ export function recordingReadId(store: Store, asset: Asset): string | null {
   return chain && chain.join === "cut" && chain.spine ? chain.spine.assetId : null;
 }
 
+/** Whether an asset is a clip made from a read (a chain cut in a read's pauses, the read as its sound). */
+export function readMadeClip(store: Store, assetId: string): boolean {
+  const asset = store.assets.get(assetId);
+  return !!asset && asset.kind === "video" && recordingReadId(store, asset) !== null;
+}
+
 /** A piece's read and recording as the project view carries them. */
 export function recordingView(store: Store, content: ContentPiece, script: Script | undefined): RecordingView {
   const character = projectCharacter(store, content.projectId);
