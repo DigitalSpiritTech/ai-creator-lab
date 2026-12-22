@@ -5,7 +5,9 @@
 import { z } from "zod";
 import { AssetKindSchema, AssetSchema } from "@creator-lab/core/domain/asset";
 import { IdSchema, RecipeIdSchema, text } from "@creator-lab/core/domain/common";
-import { ContentPieceSchema, type Shot, type ShortSource, approveCandidate, approveRead, approveTake } from "@creator-lab/core/domain/content";
+import { type ContentPiece, ContentPieceSchema, type Shot, type ShortSource, approveCandidate, approveRead, approveTake } from "@creator-lab/core/domain/content";
+import { beatReadProblem } from "@creator-lab/core/domain/read";
+import type { Beat } from "@creator-lab/core/domain/script";
 import { fail } from "@creator-lab/core/domain/failure";
 import { CharacterLinkSchema, approveReferenceSheet } from "@creator-lab/core/domain/library";
 import { PluginPieceSchema, SlotKeySchema, approvePieceCandidate } from "@creator-lab/core/domain/piece";
@@ -16,8 +18,8 @@ import { attentionFocus } from "@/server/media/crop";
 import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@/server/media/lifecycle";
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
-import { assertReadMatches, assertRecordingMatches, pieceScript, recordingReadId } from "@/server/tools/read";
-import { assertBeatReadMatches, isEpisodeTalking } from "@/server/tools/beat-read";
+import { assertReadMatches, assertRecordingMatches, pieceScript } from "@/server/tools/read";
+import { assertBeatReadMatches, beatNow, beatReadOf, characterName, clipReadProblem, isEpisodeTalking } from "@/server/tools/beat-read";
 import { defineTool } from "@/server/tools/registry";
 import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
 
@@ -103,16 +105,20 @@ export const approve = defineTool({
         return { content: saved, link: null, archivedAssetIds };
       }
       const kinds = input.kind === "still" ? (["image"] as const) : input.kind === "voice" ? (["audio"] as const) : (["video", "storyboard"] as const);
-      const asset = requireActiveAsset(store, input.assetId, [...kinds]);
       const content = store.content.getRequired(input.contentId!);
-      // An episode's talking beat (A48): a read of words or a speaker the beat no longer has is never
-      // approved, nor a clip made from such a read.
+      // An episode's talking beat (A48): a read of words, a speaker, or a voice (A53) the beat no
+      // longer has is never approved, nor a clip made from another read than the beat's approved one.
       const beat = content.type === "episode" && (input.kind === "voice" || input.kind === "clip") ? pieceScript(store, content).beats[input.beatIndex! - 1] : undefined;
-      if (beat && isEpisodeTalking(content, beat)) {
-        const readId = input.kind === "voice" ? asset.id : recordingReadId(store, asset);
-        const read = readId ? store.assets.get(readId) : undefined;
-        if (read) assertBeatReadMatches(store, content, beat, read);
+      const talking = !!beat && isEpisodeTalking(content, beat);
+      if (talking && input.kind === "voice") refuseArchivedRead(store, content, beat!, input.assetId);
+      const asset = requireActiveAsset(store, input.assetId, [...kinds]);
+      if (talking && input.kind === "voice") assertBeatReadMatches(store, content, beat!, asset);
+      if (talking && input.kind === "clip") {
+        const problem = clipReadProblem(store, content, beat!, asset);
+        if (problem) fail("conflict", problem);
       }
+      // Another read approved: a clip made from the old one keeps its approval and is flagged (its
+      // view's `problem`, and the export refuses it) until it is made again from this read (A53).
       const result = approveCandidate(content, input.beatIndex!, input.kind, asset.id, time, short);
       const saved = result.content === content ? content : store.content.update(result.content);
       const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
@@ -203,3 +209,21 @@ export const listAssets = defineTool({
   output: z.object({ assets: z.array(AssetSchema) }),
   run: ({ store }, input) => ({ assets: store.assets.list(input) }),
 });
+
+/**
+ * Refuses an archived read of an episode's talking beat in its own words (A53): when it no longer
+ * matches the beat, why (restoring it would not help); else that it is archived and how to restore it.
+ */
+function refuseArchivedRead(store: Store, content: ContentPiece, beat: Beat, assetId: string): void {
+  const asset = store.assets.get(assetId);
+  if (!asset || asset.state.state === "active" || asset.kind !== "audio") return;
+  const n = beat.index;
+  const read = beatReadOf(store, asset);
+  let problem: string | null = null;
+  try {
+    problem = read ? beatReadProblem(read, beatNow(store, content.projectId, beat), characterName(store)) : null;
+  } catch {
+    problem = null;
+  }
+  fail("conflict", problem ? `This read is archived and no longer matches beat ${n}. ${problem}` : `This read of beat ${n} is archived. Restore it first (archive_asset with restore true, or on the Archive page), then approve it, or make a new read (generate_voice_over with beatIndex ${n}).`);
+}

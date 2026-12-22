@@ -199,7 +199,7 @@ describe("the drama director's stage", () => {
       voice: { source: "hosted", hosted: { provider: "fish", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" }, sampleAssetId: null, recipeId: "router-fish-s3-pro", recipeTitle: "Fish Audio S3 Pro", note: null, ...fields.voice },
       read: { state: "none", assetId: null, candidateIds: [], problem: null, voice: null, speaker: null, candidates: [], ...fields.read },
       readSeconds: fields.readSeconds ?? null,
-      clip: { state: "empty", assetId: null, fromRead: false, readAssetId: null, readVoice: null, readSpeaker: null, candidates: [], ...fields.clip },
+      clip: { state: "empty", assetId: null, fromRead: false, readAssetId: null, readVoice: null, readSpeaker: null, problem: null, candidates: [], ...fields.clip },
     };
     return { [CONTENT]: [entry] };
   };

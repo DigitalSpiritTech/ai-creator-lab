@@ -13,10 +13,11 @@ import type { Asset } from "@creator-lab/core/domain/asset";
 import { IdSchema } from "@creator-lab/core/domain/common";
 import { type ContentPiece, type MadeLength, madeLength } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
-import type { GenerationProposal } from "@creator-lab/core/domain/job";
+import type { GenerationProposal, JobRequest } from "@creator-lab/core/domain/job";
 import { type CharacterItem, type ProviderVoice, ProviderVoiceSchema, libraryItemName } from "@creator-lab/core/domain/library";
-import { type BeatNow, type BeatRead, beatReadProblem, staleBeatCardMessage } from "@creator-lab/core/domain/read";
+import { type BeatNow, type BeatRead, type ReadVoice, type SpeakerVoice, beatReadProblem, staleBeatCardMessage } from "@creator-lab/core/domain/read";
 import type { Beat, Script } from "@creator-lab/core/domain/script";
+import { inputVoiceId } from "@creator-lab/core/catalog/voice";
 import type { Store } from "@/server/store";
 import { beatCastIn, castMembers } from "@/server/tools/cast";
 import { pieceScript, readVoiceIdOf, recordingReadId, voiceById } from "@/server/tools/read";
@@ -35,7 +36,29 @@ export function beatReadOf(store: Store, asset: Asset): BeatRead | undefined {
   const spec = request?.spec;
   const target = request?.target;
   if (spec?.kind !== "speech" || target?.kind !== "shot" || target.slot !== "voice") return undefined;
-  return { beatIndex: target.beatIndex, line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}) };
+  const voice = spec.voice ?? (spec.speakerId ? requestedVoice(store, request!, spec.speakerId) : undefined);
+  return { beatIndex: target.beatIndex, line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}), ...(voice ? { voice } : {}) };
+}
+
+/**
+ * The voice a read made before A53 was asked for, from its job: the hosted voice id in its slots, or
+ * the voice sample it cloned (its `voice` input). Undefined when the job names neither.
+ */
+function requestedVoice(store: Store, request: JobRequest, speakerId: string): ReadVoice | undefined {
+  const hostedId = inputVoiceId(request.input.slots);
+  if (hostedId) {
+    const speaker = store.library.get(speakerId);
+    const voice = voiceById(hostedId, speaker?.kind === "character" ? speaker : null);
+    return { kind: "hosted", provider: voice.provider, id: voice.id, label: voice.label };
+  }
+  const sample = request.inputs.find((input) => input.role === "voice");
+  return sample ? { kind: "sample", assetId: sample.assetId } : undefined;
+}
+
+/** A character's voice as a read is judged against it (A53): its hosted voice and its active voice sample. */
+export function speakerVoice(store: Store, character: CharacterItem): SpeakerVoice {
+  const { hosted, sample } = ownVoice(store, character);
+  return { hosted: hosted ? { provider: hosted.provider, id: hosted.id, label: hosted.label } : null, sampleAssetId: sample?.id ?? null };
 }
 
 /** A character's name by id, for the sentences (the id itself when it is gone). */
@@ -49,7 +72,52 @@ export function characterName(store: Store): (id: string) => string {
 /** The beat as a read is compared with it: its number, its line, and its speaker as the tools resolve it. */
 export function beatNow(store: Store, projectId: string, beat: Beat): BeatNow {
   const { speaker } = beatCastIn(store, projectId, beat);
-  return { index: beat.index, spokenLine: beat.spokenLine, speaker };
+  const item = speaker ? store.library.get(speaker.id) : undefined;
+  return { index: beat.index, spokenLine: beat.spokenLine, speaker: speaker ? { ...speaker, ...(item?.kind === "character" ? { voice: speakerVoice(store, item) } : {}) } : null };
+}
+
+/**
+ * Why an episode's talking clip made from a read cannot stand for its beat now (A53), in words a
+ * person can act on; null when it was made from the beat's approved read and that read still
+ * matches the beat's line, speaker, and voice, and null for a clip not made from a read (the video
+ * model's own voice, on purpose or for a speaker with no voice: `fromRead` false in the view).
+ */
+export function clipReadProblem(store: Store, content: ContentPiece, beat: Beat, clip: Asset): string | null {
+  const readId = recordingReadId(store, clip);
+  if (!readId) return null;
+  const n = beat.index;
+  // A read that no longer matches the beat says why first (its line, speaker, or voice changed).
+  const read = store.assets.get(readId);
+  const made = read ? beatReadOf(store, read) : undefined;
+  let problem: string | null;
+  try {
+    problem = made ? beatReadProblem(made, beatNow(store, content.projectId, beat), characterName(store)) : `Beat ${n}'s clip was not made from a read of its line.`;
+  } catch (error) {
+    problem = error instanceof Error ? error.message : String(error);
+  }
+  if (problem) return `Beat ${n}'s clip was made from a read that no longer matches the beat. ${problem} Then make the clip again from the new read (generate_clip with beatIndex ${n}).`;
+  const shot = content.shots.find((entry) => entry.beatIndex === n);
+  const approvedId = shot?.voice.state === "approved" ? shot.voice.assetId : null;
+  if (readId === approvedId) return null;
+  return approvedId
+    ? `Beat ${n}'s clip was made from another read (${readId}), not from beat ${n}'s approved read (${approvedId}), so its sound is not the approved read. Make the clip again from the approved read (generate_clip with beatIndex ${n}), or approve that other read again (restore it first if it was archived).`
+    : `Beat ${n}'s clip was made from a read (${readId}) that is not approved for beat ${n} now, so its sound is not an approved read. Approve that read again (restore it first if it was archived), or make and approve a new read (generate_voice_over with beatIndex ${n}), then make the clip again from it (generate_clip with beatIndex ${n}).`;
+}
+
+/**
+ * Refuses an episode's export while a talking beat's approved clip was made from a read that is not
+ * the beat's approved, matching read (A53), naming the beat and the way out. A clip not made from a
+ * read passes. Every other piece passes.
+ */
+export function assertEpisodeClipsFollowReads(store: Store, content: ContentPiece, script: Script): void {
+  if (content.type !== "episode") return;
+  for (const shot of content.shots) {
+    const beat = script.beats[shot.beatIndex - 1];
+    if (!isEpisodeTalking(content, beat) || shot.clip.state !== "approved") continue;
+    const clip = store.assets.get(shot.clip.assetId);
+    const problem = clip ? clipReadProblem(store, content, beat, clip) : null;
+    if (problem) fail("conflict", `The episode cannot be exported yet. ${problem}`);
+  }
 }
 
 /**
@@ -89,7 +157,7 @@ export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationPro
   const now = beatNow(store, content.projectId, beat);
   const nameOf = characterName(store);
   if (spec.kind === "speech" && target.slot === "voice") {
-    const stale = staleBeatCardMessage("read", { line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}) }, now, nameOf);
+    const stale = staleBeatCardMessage("read", { line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}), ...(spec.voice ? { voice: spec.voice } : {}) }, now, nameOf);
     if (stale) fail("conflict", stale);
     return;
   }
@@ -98,7 +166,15 @@ export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationPro
     if (stale) fail("conflict", stale);
     const voice = proposal.references.find((reference) => reference.role === "voice");
     const read = voice ? store.assets.get(voice.assetId) : undefined;
-    if (read && read.kind === "audio") assertBeatReadMatches(store, content, beat, read);
+    if (read && read.kind === "audio") {
+      // A clip card made from a read that is no longer the beat's approved read (A53).
+      const shot = content.shots.find((entry) => entry.beatIndex === beat.index);
+      const approvedId = shot?.voice.state === "approved" ? shot.voice.assetId : null;
+      if (beatReadOf(store, read) && approvedId !== read.id) {
+        fail("conflict", `This clip card for beat ${beat.index} was made from a read (${read.id}) that is not beat ${beat.index}'s approved read now. Propose the clip again (generate_clip with beatIndex ${beat.index}); nothing was spent on this card.`);
+      }
+      assertBeatReadMatches(store, content, beat, read);
+    }
   }
 }
 
@@ -214,6 +290,13 @@ export const BeatVoiceViewSchema = z.object({
     readAssetId: IdSchema.nullable(),
     readVoice: ProviderVoiceSchema.nullable(),
     readSpeaker: CastRefSchema.nullable(),
+    /**
+     * Why the approved clip made from a read cannot stand for the beat now (A53): it was made from a
+     * read that is not the beat's approved read, or from one that no longer matches the beat's line,
+     * speaker, or voice. Null when it can, when no clip is approved, and for a clip not made from a
+     * read (`fromRead` false: the video model's own voice). The export refuses the episode while it is set.
+     */
+    problem: z.string().nullable(),
     /** Every clip in the slot with the read it was made from (A51). */
     candidates: z.array(BeatClipCandidateSchema),
   }),
@@ -290,7 +373,7 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
     const clipCandidates: BeatClipCandidate[] = slotIds(shot.clip).map((assetId) => {
       const asset = store.assets.get(assetId);
       const readId = asset ? recordingReadId(store, asset) : null;
-      const why = readId ? readProblem(store.assets.get(readId)) : null;
+      const why = asset && readId ? (castProblem ?? clipReadProblem(store, content, beat, asset)) : null;
       return {
         assetId,
         fromRead: readId !== null,
@@ -323,6 +406,7 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
         readAssetId: madeFrom,
         readVoice: madeFromVoice ? voiceById(madeFromVoice, speakerOf(madeFromRead?.speakerId) ?? null) : null,
         readSpeaker: ref(madeFromRead?.speakerId),
+        problem: clipAsset && madeFrom ? (castProblem ?? clipReadProblem(store, content, beat, clipAsset)) : null,
         candidates: clipCandidates,
       },
     });

@@ -110,27 +110,56 @@ export function castIds(series: Pick<Series, "cast">): string[] {
   return series.cast.map((role) => role.characterId);
 }
 
+/** What the link rules read besides the outline: the scripts' titles and the planned episodes' numbers. */
+export interface LinkFacts {
+  titleOf?: (scriptId: string) => string | undefined;
+  planned?: readonly number[];
+}
+
+/**
+ * Refuses tying an outlined, unplanned episode that already links one script to another (A53),
+ * naming the episode and the script it is linked to. A planned episode's link is checked by the app
+ * against its planned shots instead.
+ */
+function refuseRelink(episode: SeriesEpisode, scriptId: string, facts: LinkFacts): void {
+  if (!episode.scriptId || episode.scriptId === scriptId || facts.planned?.includes(episode.number)) return;
+  const title = facts.titleOf?.(episode.scriptId);
+  const linked = title ? `"${title}" (scriptId ${episode.scriptId})` : `the script ${episode.scriptId}`;
+  fail(
+    "invalid",
+    `Episode ${episode.number} is already linked to ${linked}. Untie it first (microdrama_link_script with episodeNumber ${episode.number} and scriptId null), or link the other script to another episode.`,
+  );
+}
+
 /**
  * A new outline keeping each episode's script link: an episode saved without `scriptId` keeps the
  * script the same number was linked to before (a whole-document save never drops a link by leaving
- * it out; `linkScript` with null clears one).
+ * it out; `linkScript` with null clears one). An unplanned episode saved with another script than
+ * the one it links is refused (A53): untie it first.
  */
-export function keepScriptLinks(next: Series, previous: Series | undefined): Series {
+export function keepScriptLinks(next: Series, previous: Series | undefined, facts: LinkFacts = {}): Series {
   if (!previous) return next;
   return {
     ...next,
     episodes: next.episodes.map((episode) => {
-      if (episode.scriptId) return episode;
-      const linked = previous.episodes.find((entry) => entry.number === episode.number)?.scriptId;
-      return linked ? { ...episode, scriptId: linked } : episode;
+      const before = previous.episodes.find((entry) => entry.number === episode.number);
+      if (episode.scriptId) {
+        if (before) refuseRelink(before, episode.scriptId, facts);
+        return episode;
+      }
+      return before?.scriptId ? { ...episode, scriptId: before.scriptId } : episode;
     }),
   };
 }
 
-/** Links (or with null unlinks) an outlined episode's script; an episode not in the outline is refused. */
-export function linkScript(series: Series, number: number, scriptId: string | null): Series {
+/**
+ * Links (or with null unlinks) an outlined episode's script; an episode not in the outline is
+ * refused, and so is an unplanned episode that already links another script (A53: untie it first).
+ */
+export function linkScript(series: Series, number: number, scriptId: string | null, facts: LinkFacts = {}): Series {
   const episode = series.episodes.find((entry) => entry.number === number);
   if (!episode) fail("invalid", `Episode ${number} is not in the outline. Add it first (microdrama_add_episode), then link its script.`);
+  if (scriptId) refuseRelink(episode, scriptId, facts);
   return {
     ...series,
     episodes: series.episodes.map((entry) => {

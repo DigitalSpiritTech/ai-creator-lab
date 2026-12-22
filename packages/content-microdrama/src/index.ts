@@ -12,6 +12,7 @@
  * (task D25); none are registered yet, and the shell says so on each tab.
  * @packageDocumentation
  */
+import { MAX_BEATS, MAX_SECONDS } from "@creator-lab/core/domain/content";
 import { type StepInput, definePlugin } from "@creator-lab/core/registry";
 
 export const MICRODRAMA_PLUGIN_ID = "microdrama";
@@ -19,6 +20,14 @@ export const MICRODRAMA_PLUGIN_ID = "microdrama";
 export const MICRODRAMA_CONTENT_TYPE = "episode";
 /** The core content piece `type` an episode is stored as. */
 export const EPISODE_PIECE_TYPE = "episode";
+/** An episode's limits (core's, for this package's readers): at most 32 beats and 180 s. */
+export const EPISODE_MAX_BEATS = MAX_BEATS.episode;
+export const EPISODE_MAX_SECONDS = MAX_SECONDS.episode!;
+/**
+ * How close to the episode limit, in seconds, an episode's made length counts as near it (A53): the
+ * assistant says so before the next read or the export, and the UI shows it. One figure for both.
+ */
+export const NEAR_LIMIT_SECONDS = 15;
 /** The plugin piece `type` the series document is stored as (one per project). */
 export const SERIES_PIECE_TYPE = "series";
 export const MICRODRAMA_APP = { id: "microdrama", label: "Microdrama" } as const;

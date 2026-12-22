@@ -193,6 +193,8 @@ export async function generateAssets(
       id: randomUUID(),
       requestId: randomUUID(),
       projectId: options.projectId,
+      // The project's owner, as a real run's job is (A36: a reference is checked against its owner).
+      ownerId: store.projects.get(options.projectId)?.ownerId,
       request: {
         recipe: MOCK_RECIPES.find((recipe) => recipe.capability === capability)!,
         input: { prompt: "Avery Lane portrait", images: [] },

@@ -26,10 +26,11 @@ export function checkPieceBody(type: string, body: unknown, registry: Pick<Plugi
  * checked against the project's scripts and planned episodes, and the planned episodes take its
  * titles. Every other body is left as it is.
  */
-function keepOutline(context: ToolContext, piece: Pick<PluginPiece, "type" | "projectId">, body: PieceBody): void {
+function keepOutline(context: ToolContext, piece: Pick<PluginPiece, "id" | "type" | "projectId">, body: PieceBody): void {
   const outline = outlineOf(piece.type, body);
   if (!outline) return;
-  checkOutline(context.store, piece.projectId, outline);
+  const saved = context.store.pieces.get(piece.id);
+  checkOutline(context.store, piece.projectId, outline, saved ? (outlineOf(saved.type, saved.body) ?? []) : []);
   syncEpisodeTitles(context.store, piece.projectId, outline, context.now());
 }
 

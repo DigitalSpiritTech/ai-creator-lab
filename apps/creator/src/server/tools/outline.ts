@@ -41,12 +41,20 @@ function episodes(store: Store, projectId: string): ContentPiece[] {
 
 /**
  * Refuses an outline whose links the project cannot keep, in plain words: a script that is not the
- * project's, a script linked to two episodes, a script planned as another episode, or an episode
- * planned from another script.
+ * project's, a script linked to two episodes, a script planned as another episode, an episode
+ * planned from another script, or (A53) a planned episode the outline had (`previous`, the outline
+ * saved now) and drops. A planned episode never outlined is not dropped by leaving it out.
  */
-export function checkOutline(store: Store, projectId: string, outline: readonly OutlineEntry[]): void {
+export function checkOutline(store: Store, projectId: string, outline: readonly OutlineEntry[], previous: readonly OutlineEntry[] = []): void {
   const planned = episodes(store, projectId);
   const titleOf = (scriptId: string) => store.scripts.get(scriptId)?.title;
+  // A planned episode stays in the outline (A53): dropped, its number could come back under another title.
+  for (const content of planned) {
+    const n = content.episode!.number;
+    if (previous.some((entry) => entry.number === n) && !outline.some((entry) => entry.number === n)) {
+      fail("invalid", `Episode ${n}, "${content.title}", is planned (its shots are made), so it stays in the outline. Save the outline with episode ${n} in it.`);
+    }
+  }
   const byScript = new Map<string, number[]>();
   for (const entry of outline) {
     if (!entry.scriptId) continue;

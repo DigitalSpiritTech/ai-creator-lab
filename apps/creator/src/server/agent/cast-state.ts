@@ -30,7 +30,9 @@ function short(value: string, max = 120): string {
 export function coreContentLines(store: Store, projectId: string, pieceType: string): string[] {
   const lines: string[] = [];
   const linked = new Set(castMembers(store, projectId).map(({ item }) => item.id));
-  const library = store.library.list({ kind: "character", includeArchived: false }).filter((item) => !linked.has(item.id));
+  // The project's owner's characters only (A53, A36): another owner's Library is not this one's to offer.
+  const owner = store.projects.getRequired(projectId).ownerId;
+  const library = store.library.list({ kind: "character", includeArchived: false }).filter((item) => !linked.has(item.id) && item.ownerId === owner);
   lines.push(
     library.length
       ? `Library characters not linked to this project: ${library

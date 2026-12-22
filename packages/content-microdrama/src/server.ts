@@ -30,7 +30,7 @@ import { type ContentAssistantDefinition, type LinkedCharacter, type PluginToolP
 import { READ_THEN_CLIP, microdramaAssistant } from "./assistant";
 import { MICRODRAMA_APP, MICRODRAMA_CONTENT_TYPE, MICRODRAMA_TOOLS, SERIES_PIECE_TYPE, microdramaPlugin } from "./index";
 import { explainEpisodeInput, explainSeriesInput } from "./explain";
-import { type Series, SeriesEpisodeSchema, SeriesInputSchema, SeriesSchema, addEpisode, castIds, keepScriptLinks, linkScript, normalizeSeries, seriesOutline } from "./series";
+import { type LinkFacts, type Series, SeriesEpisodeSchema, nextEpisodeNumber, SeriesInputSchema, SeriesSchema, addEpisode, castIds, keepScriptLinks, linkScript, normalizeSeries, seriesOutline } from "./series";
 
 /** The series document of a piece this plugin saved. */
 export function seriesOf(piece: PluginPiece): Series {
@@ -52,7 +52,13 @@ function seriesPiece(port: PluginToolPort, projectId: string): PluginPiece | und
 const ProjectViewSchema = z.object({
   characters: z.array(z.object({ item: z.object({ id: IdSchema, archived: z.boolean(), bible: z.object({ name: z.string() }) }) })),
   episodes: z.array(z.object({ number: z.number().int() })).default([]),
+  scripts: z.array(z.object({ id: IdSchema, title: z.string() })).default([]),
 });
+
+/** The link rules' facts from the project view: script titles and planned episode numbers (A53). */
+function linkFacts(view: z.infer<typeof ProjectViewSchema>): LinkFacts {
+  return { titleOf: (scriptId) => view.scripts.find((script) => script.id === scriptId)?.title, planned: view.episodes.map((episode) => episode.number) };
+}
 
 async function projectView(port: PluginToolPort, projectId: string) {
   return ProjectViewSchema.parse(await port.callTool("get_project_state", { projectId }));
@@ -110,10 +116,11 @@ export const saveSeries = definePluginTool({
   run: async (port, input) => {
     const project = requireSeriesProject(port, input.projectId);
     const saved = normalizeSeries(input.series);
-    checkCast(saved, (await projectView(port, input.projectId)).characters);
+    const view = await projectView(port, input.projectId);
+    checkCast(saved, view.characters);
     return port.transaction(() => {
       const existing = seriesPiece(port, input.projectId);
-      const series = keepScriptLinks(saved, existing ? seriesOf(existing) : undefined);
+      const series = keepScriptLinks(saved, existing ? seriesOf(existing) : undefined, linkFacts(view));
       if (existing) {
         checkRevisionOf(existing, input.revision);
         return { series: port.savePiece(revisePiece(existing, { body: series }, port.now())), created: false };
@@ -159,8 +166,20 @@ export const addEpisodeTool = definePluginTool({
       return { series: port.savePiece(revisePiece(existing, { body: series }, port.now())), episode };
     });
   },
-  explainInvalid: explainEpisodeInput,
+  explainInvalid: explainAddEpisodeInput,
 });
+
+/**
+ * An added episode's refusals in plain sentences, naming the number it would get when none is
+ * given (A53: the next after every episode outlined or planned). Without the project, as before.
+ */
+async function explainAddEpisodeInput(issues: Parameters<typeof explainEpisodeInput>[0], input: unknown, port?: PluginToolPort) {
+  const projectId = (input as { projectId?: unknown } | null)?.projectId;
+  if (!port || typeof projectId !== "string" || !IdSchema.safeParse(projectId).success) return explainEpisodeInput(issues, input);
+  const existing = seriesPiece(port, projectId);
+  const planned = (await projectView(port, projectId)).episodes.map((episode) => episode.number);
+  return explainEpisodeInput(issues, input, existing ? nextEpisodeNumber(seriesOf(existing), planned) : Math.max(0, ...planned) + 1);
+}
 
 export const linkScriptTool = definePluginTool({
   name: MICRODRAMA_TOOLS.linkScript,
@@ -176,17 +195,18 @@ export const linkScriptTool = definePluginTool({
     })
     .strict(),
   output: SeriesOutputSchema.omit({ created: true }).extend({ episode: SeriesEpisodeSchema }),
-  run: (port, input) => {
+  run: async (port, input) => {
     requireSeriesProject(port, input.projectId);
+    const view = await projectView(port, input.projectId);
     return port.transaction(() => {
       const existing = seriesPiece(port, input.projectId) ?? fail("invalid", "This series has no document yet. Save it first with microdrama_save_series (a logline and a premise), then add episodes.");
       checkRevisionOf(existing, input.revision);
-      const series = linkScript(seriesOf(existing), input.episodeNumber, input.scriptId);
+      const series = linkScript(seriesOf(existing), input.episodeNumber, input.scriptId, linkFacts(view));
       const saved = port.savePiece(revisePiece(existing, { body: series }, port.now()));
       return { series: saved, episode: seriesOf(saved).episodes.find((entry) => entry.number === input.episodeNumber)! };
     });
   },
-  explainInvalid: explainEpisodeInput,
+  explainInvalid: (issues, input) => explainEpisodeInput(issues, input),
 });
 
 export const MICRODRAMA_TOOL_DEFINITIONS = [saveSeries, addEpisodeTool, linkScriptTool];

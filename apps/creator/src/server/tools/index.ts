@@ -200,7 +200,8 @@ export async function callTool(context: ToolContext, name: string, input: unknow
   const parsed = tool.input.safeParse(input);
   if (!parsed.success) {
     // A tool that explains its input answers in plain sentences, each with the field's path.
-    const fields = tool.explainInvalid?.(parsed.error.issues, input) ?? [];
+    // An explainer that cannot read what it needs leaves the schema's text in place.
+    const fields = (await Promise.resolve(tool.explainInvalid?.(parsed.error.issues, input, context)).catch(() => undefined)) ?? [];
     if (fields.length) return { ok: false, failure: { code: "invalid", message: fields.map((field) => field.message).join(" "), fields } };
     return { ok: false, failure: { code: "invalid", message: z.prettifyError(parsed.error) } };
   }

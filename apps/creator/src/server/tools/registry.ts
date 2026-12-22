@@ -69,8 +69,11 @@ export interface Tool {
   output: z.ZodType;
   /** Receives input already parsed by `input`; returns a value `output` accepts. */
   run(context: ToolContext, input: unknown): Promise<unknown>;
-  /** Plain sentences with field paths for an input `input` refuses (a plugin tool's own); the schema's text otherwise. */
-  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown) => FieldProblem[];
+  /**
+   * Plain sentences with field paths for an input `input` refuses; the schema's text when it is
+   * absent or returns none (it may answer only the refusals it knows, A53).
+   */
+  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown, context?: ToolContext) => FieldProblem[] | Promise<FieldProblem[]>;
 }
 
 export function defineTool<I extends z.ZodType, O extends z.ZodType>(definition: {
@@ -79,6 +82,7 @@ export function defineTool<I extends z.ZodType, O extends z.ZodType>(definition:
   input: I;
   output: O;
   run: (context: ToolContext, input: z.output<I>) => z.input<O> | Promise<z.input<O>>;
+  explainInvalid?: Tool["explainInvalid"];
 }): Tool {
   return {
     name: definition.name,
@@ -86,6 +90,7 @@ export function defineTool<I extends z.ZodType, O extends z.ZodType>(definition:
     input: definition.input,
     output: definition.output,
     run: async (context, input) => definition.run(context, input as z.output<I>),
+    ...(definition.explainInvalid ? { explainInvalid: definition.explainInvalid } : {}),
   };
 }
 

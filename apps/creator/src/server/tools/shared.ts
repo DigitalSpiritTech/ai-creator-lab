@@ -84,6 +84,16 @@ export function linkedReferenceIds(store: Store, projectId: string): Set<string>
 }
 
 /**
+ * A Library item of `ownerId`, by id: another owner's item is not found, as if it did not exist
+ * (A36), in the words the store uses for a missing one.
+ */
+export function ownedLibraryItem(store: Store, ownerId: string, id: string): LibraryItem {
+  const item = store.library.get(id);
+  if (!item || item.ownerId !== ownerId) fail("not_found", "This Library item could not be found.");
+  return item;
+}
+
+/**
  * Whether an asset may be a reference in a project: it was made or uploaded in the project, it is a
  * Library upload outside any project, it belongs to a Library item linked to the project, or it is
  * the project's approved reference sheet.

@@ -156,7 +156,16 @@ const ClipSpecSchema = z
  * (A48) a talking beat's read also names its speaker, so a read or a card made for another speaker
  * is told apart from one for the beat as it is now; left out everywhere else.
  */
-const SpeechSpecSchema = z.object({ kind: z.literal("speech"), line: text(300), speakerId: IdSchema.optional() }).strict();
+/**
+ * The voice a beat's read is made in (A53): the hosted voice by provider, id, and label, or a clone
+ * of a voice sample by its asset id. Set on an episode's reads only.
+ */
+const ReadVoiceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("hosted"), provider: z.string().min(1).max(40), id: z.string().min(1).max(200), label: text(120) }).strict(),
+  z.object({ kind: z.literal("sample"), assetId: IdSchema }).strict(),
+]);
+
+const SpeechSpecSchema = z.object({ kind: z.literal("speech"), line: text(300), speakerId: IdSchema.optional(), voice: ReadVoiceSchema.optional() }).strict();
 
 /** One line of a script as a recording speaks it: the beat it belongs to and its words. */
 const SpokenLineSchema = z.object({ beatIndex: z.number().int().positive(), text: text(300) }).strict();
