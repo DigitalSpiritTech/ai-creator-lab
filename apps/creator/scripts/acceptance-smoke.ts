@@ -280,6 +280,16 @@ async function runFlow(client: Client) {
     projectId,
   );
   check(voiced.character.bible.references.voiceAssetId === recording.id, "the recording is the character's voice sample");
+  // A hosted voice on the character (A39): set and cleared, nothing spent; the sample stays the voice-overs' source here.
+  type VoiceView = { characters: { item: { id: string; bible: { references: { voiceAssetId: string | null; providerVoice: { id: string; label: string } | null } } } }[] };
+  const fishVoice = { provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" };
+  await client.tool("set_character_voice", { characterId, voice: fishVoice }, projectId);
+  const withVoice = (await client.tool<VoiceView>("get_project_state", { projectId }, projectId)).characters.find((entry) => entry.item.id === characterId)!;
+  check(withVoice.item.bible.references.providerVoice?.label === "Sarah", "the project view carries the character's hosted voice");
+  check(withVoice.item.bible.references.voiceAssetId === recording.id, "the voice sample stays beside the hosted voice");
+  await client.tool("set_character_voice", { characterId, voice: null }, projectId);
+  const cleared = (await client.tool<VoiceView>("get_project_state", { projectId }, projectId)).characters.find((entry) => entry.item.id === characterId)!;
+  check(cleared.item.bible.references.providerVoice === null, "the hosted voice clears");
   for (const beatIndex of VOICE_BEATS) {
     const voiceProposal = await client.tool<GenerationProposal>("generate_voice_over", { projectId, contentId: content.id, beatIndex, recipeId: "mock-text-to-speech" }, projectId);
     check(voiceProposal.prompt === BEATS[beatIndex - 1].spokenLine, `the voice-over reads beat ${beatIndex}'s line`);

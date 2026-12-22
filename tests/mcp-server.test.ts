@@ -46,7 +46,7 @@ describe("MCP server", () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     assert.ok(TOOLS.length >= 22);
-    // The 39 core tools first, then the installed plugins' tools.
+    // The 40 core tools first, then the installed plugins' tools.
     const expected = ROSTER_TOOLS.filter((tool) => tool.name !== "delete_asset_everywhere").map((tool) => tool.name);
     assert.deepEqual(expected.slice(0, TOOLS.length - 1), TOOLS.filter((tool) => tool.name !== "delete_asset_everywhere").map((tool) => tool.name));
     assert.equal(tools.length, expected.length + 1);
@@ -62,6 +62,11 @@ describe("MCP server", () => {
     const { client, project } = await connect({ spend: false, delete: false });
     const { tools } = await client.listTools();
     assert.equal(tools.some((tool) => tool.name === APPROVE_AND_GENERATE || tool.name === "delete_asset_everywhere"), false);
+    // Choosing a character's voice spends nothing, so it needs neither flag.
+    assert.ok(tools.some((tool) => tool.name === "set_character_voice"));
+    const noCharacter = await client.callTool({ name: "set_character_voice", arguments: { characterId: project.id, voice: null } });
+    assert.equal(noCharacter.isError, true);
+    assert.match(JSON.stringify(noCharacter.content), /could not be found/);
     const refused = await client.callTool({ name: APPROVE_AND_GENERATE, arguments: { proposal: {} } });
     assert.equal(refused.isError, true);
     assert.match(JSON.stringify(refused.content), /no tool named approve_and_generate/);

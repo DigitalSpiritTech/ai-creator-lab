@@ -37,6 +37,32 @@ export const CharacterVoiceSchema = z
   })
   .strict();
 
+/** Who hosts a provider voice. Fish Audio (through Comfy Router) is the one provider for now. */
+export const VoiceProviderSchema = z.enum(["fishaudio"]);
+export type VoiceProvider = z.infer<typeof VoiceProviderSchema>;
+
+/** A hosted voice's id as the provider writes it: letters, digits, underscores, and hyphens. */
+export const ProviderVoiceIdSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^[A-Za-z0-9_-]{1,64}$/,
+    "A voice id is 1 to 64 letters, digits, underscores, or hyphens, with no spaces (a Fish Audio id looks like 933563129e564b19a115bedd57b7406a).",
+  );
+
+/**
+ * A hosted voice every spoken line of a character is read in: the provider, the provider's id for
+ * the voice, and the name a person sees (for example "Sarah"). Choosing one spends nothing.
+ */
+export const ProviderVoiceSchema = z
+  .object({
+    provider: VoiceProviderSchema,
+    id: ProviderVoiceIdSchema,
+    label: z.string().trim().min(1, "Give the voice a name, such as Sarah.").max(60, "Keep the voice's name to 60 characters."),
+  })
+  .strict();
+export type ProviderVoice = z.infer<typeof ProviderVoiceSchema>;
+
 export const CharacterReferencesSchema = z
   .object({
     faceAssetId: IdSchema.nullable(),
@@ -44,6 +70,11 @@ export const CharacterReferencesSchema = z
     wardrobeAssetIds: z.array(IdSchema).max(12).default([]),
     /** The voice sample every voice-over is cloned from: an uploaded recording or a talking clip's audio. */
     voiceAssetId: IdSchema.nullable().default(null),
+    /**
+     * The hosted voice this character's lines are read in, or null. A Library item saved before this
+     * key reads as null, and the store leaves the key out while it is null (`libraryItemForStorage`).
+     */
+    providerVoice: ProviderVoiceSchema.nullable().default(null),
   })
   .strict();
 export type CharacterReferences = z.infer<typeof CharacterReferencesSchema>;
@@ -200,6 +231,38 @@ export function setCharacterReference(
     brokenAssetIds: item.brokenAssetIds.filter((id) => id !== asset.id),
     bible: { ...item.bible, references, version: item.bible.version + 1 },
   });
+}
+
+function sameVoice(a: ProviderVoice | null, b: ProviderVoice | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.provider === b.provider && a.id === b.id && a.label === b.label;
+}
+
+/**
+ * Sets the character's provider voice, or clears it with null. Like a reference lock it bumps the
+ * bible version; the bible's fields, its other references, and the voice sample are untouched.
+ * Setting the voice it already has returns the item unchanged. Works on an archived character too
+ * (archiving hides it from new selections; it does not freeze it).
+ */
+export function setProviderVoice(item: CharacterItem, voice: ProviderVoice | null, now: number): CharacterItem {
+  const next = voice === null ? null : ProviderVoiceSchema.parse(voice);
+  if (sameVoice(item.bible.references.providerVoice, next)) return item;
+  return CharacterItemSchema.parse({
+    ...nextRevision(item, now),
+    bible: { ...item.bible, references: { ...item.bible.references, providerVoice: next }, version: item.bible.version + 1 },
+  });
+}
+
+/**
+ * The plain object the store writes for a Library item: a character without a provider voice is
+ * written without the `providerVoice` key, so an item that never had one is saved byte for byte as a
+ * build from before the key saved it (and that build, whose schema is strict, can still read it).
+ */
+export function libraryItemForStorage(item: LibraryItem): Record<string, unknown> {
+  if (item.kind !== "character" || item.bible.references.providerVoice !== null) return item;
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { providerVoice, ...references } = item.bible.references;
+  return { ...item, bible: { ...item.bible, references } };
 }
 
 export function createProduct(id: string, fields: ProductFields, now: number, ownerId: string = DEFAULT_OWNER_ID): ProductItem {

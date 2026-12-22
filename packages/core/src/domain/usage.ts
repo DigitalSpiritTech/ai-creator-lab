@@ -175,6 +175,8 @@ export function planDeleteEverywhere(
           ...item.bible,
           version: item.bible.version + 1,
           references: {
+            // The provider voice is not an asset, so deleting a file never clears it.
+            ...references,
             faceAssetId: references.faceAssetId === id ? null : references.faceAssetId,
             bodyAssetId: references.bodyAssetId === id ? null : references.bodyAssetId,
             wardrobeAssetIds: references.wardrobeAssetIds.filter((entry) => entry !== id),

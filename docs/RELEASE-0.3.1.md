@@ -1,6 +1,6 @@
 # AI Creator Lab 0.3.1 (draft release notes)
 
-Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0.3.md)): dependency upgrades, the Next.js security fix first (task A22), the Quick Ad fix (task A26), new Router image models with a Seedance fix (task B31), a recording with cutaways that runs on a real account (transcription, the assistant's guidance, and the fixes its first whole run found), and a gallery of six examples made on a real account, with the fixes those runs found. No database migration.
+Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0.3.md)): dependency upgrades, the Next.js security fix first (task A22), the Quick Ad fix (task A26), new Router image models with a Seedance fix (task B31), a recording with cutaways that runs on a real account (transcription, the assistant's guidance, and the fixes its first whole run found), a gallery of six examples made on a real account, with the fixes those runs found, and a place for one hosted voice per character. No database migration.
 
 ## Security
 
@@ -30,6 +30,11 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 - Switching builds: a Nano Banana card admitted on a `develop` build from between B34 and its fix does not resubmit on this one ("already used for a different generation"). No released version is affected.
 - GPT Image 2 and later offer 9:16, 16:9, and 4:5.
 - Seedance 2.5 from a first frame sends an adaptive ratio, which is the only one Router accepts there. Before, every such request was one Router refuses.
+
+## One voice per character
+
+- A Library character can hold a hosted voice beside its voice sample: Fish Audio's id for the voice and the name you know it by, such as Sarah (task A39). The assistant, the app's tool routes, and MCP clients set or clear it with `set_character_voice`, which spends nothing and works without `MCP_ALLOW_SPEND`. Saving or restoring the bible, linking the character, starting a project from it, archiving and restoring it, and deleting its voice sample all keep it. Nothing reads it yet: voice-overs and recordings use the voice sample until tasks A40 and A41, and the picker in the app is task D21.
+- Switching builds: a character with a hosted voice set cannot be read by a build from before this change (0.3.0, or an earlier 0.3.1 build), which then fails to open the Library and every project the character is linked to. A character without one is saved exactly as before, so it still opens there. Clear the voice before going back to an older build.
 
 ## Gallery
 
