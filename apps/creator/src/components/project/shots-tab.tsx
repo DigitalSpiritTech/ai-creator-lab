@@ -27,7 +27,7 @@ import type { Asset, GenerationProposal } from "@/lib/client/types";
 import { type ContentPiece, PIECE_LABELS, type Shot, type ShortPath, type Slot } from "@creator-lab/core/domain/content";
 import type { ContentFormat } from "@creator-lab/core/domain/format";
 import { GROUP_SHOTS_ABOVE, PATH_HINTS, aspectClass, formatSeconds, groupBySection, pieceTotals } from "@/lib/client/video";
-import { MICRODRAMA_COPY, episodeLabel } from "@/lib/client/microdrama";
+import { MICRODRAMA_COPY, episodeLabel, episodeLength, episodeLengthWarning } from "@/lib/client/microdrama";
 import { beatVoiceOf, episodeBeatStatus, readsNeededText } from "@/lib/client/beat-voice";
 import { BeatVoiceSteps } from "@/components/microdrama/beat-voice-steps";
 import type { PanelHost, PanelProps } from "@creator-lab/core/registry";
@@ -94,6 +94,9 @@ export function ShotsTab({ host }: Partial<PanelProps>) {
   const focus = focusedBeat?.contentId === content.id ? focusedBeat : null;
   // An episode: how many talking beats still need a read.
   const reads = content.type === "episode" ? readsNeededText(view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices) : null;
+  // An episode: its length as made beside the planned one, and a warning past or near the limit (A51).
+  const episodeView = content.type === "episode" ? view.episodes?.find((entry) => entry.contentId === content.id) : undefined;
+  const lengthWarning = episodeView ? episodeLengthWarning(episodeView) : null;
   // Each beat's cast, when the server reports it for this script's current version.
   const casts = view.beatCasts?.find((entry) => entry.scriptId === content.scriptId && entry.version === script?.version)?.beats;
   const castOf = (beatIndex: number) => {
@@ -114,12 +117,25 @@ export function ShotsTab({ host }: Partial<PanelProps>) {
         ) : <h2 className="text-sm font-medium">{episodeLabel(content)}</h2>}
         <Badge variant="outline">{PIECE_LABELS[content.type]} · {formatLabel(content.format)}</Badge>
         <span className="text-xs text-muted-foreground">Script version {content.scriptVersion} · {totals.text}</span>
+        {episodeView && episodeLength(episodeView) !== formatSeconds(episodeView.plannedSeconds) ? (
+          // The planned length is the totals beside it; the made one follows once they differ.
+          <span className="text-xs text-muted-foreground" data-testid="episode-made-length">
+            · {formatSeconds(episodeView.madeSeconds)} as made
+          </span>
+        ) : null}
         {reads ? (
           <span className="text-xs text-muted-foreground" data-testid="reads-needed">
             · {reads}
           </span>
         ) : null}
       </div>
+      {lengthWarning ? (
+        lengthWarning.tone === "warn" ? (
+          <div data-testid="episode-length-warning"><Notice tone="warn">{lengthWarning.text}</Notice></div>
+        ) : (
+          <p className="text-xs text-muted-foreground" data-testid="episode-length-warning">{lengthWarning.text}</p>
+        )
+      ) : null}
       {script && script.version !== content.scriptVersion ? (
         <Notice tone="warn">The script has a newer version ({script.version}). Update the shots from the Script tab.</Notice>
       ) : null}
@@ -375,7 +391,7 @@ function ShotRow({
           {!stills.length && !stillPending.length && (readFirst || (!clips.length && !voices.length && !clipPending.length && !voicePending.length)) ? <p className="text-xs text-muted-foreground">No candidates yet.</p> : null}
         </div>
       </div>
-      {beatVoice ? <BeatVoiceSteps beat={beatVoice} shot={shot} content={content} assets={assets} host={host} line={beat?.spokenLine} /> : null}
+      {beatVoice ? <BeatVoiceSteps beat={beatVoice} shot={shot} content={content} assets={assets} host={host} /> : null}
     </div>
   );
 }

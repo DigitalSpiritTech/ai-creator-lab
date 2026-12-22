@@ -14,7 +14,8 @@ import { MICRODRAMA_PANELS } from "@creator-lab/content-microdrama";
 import { selectedContent, useProject } from "@/components/project/project-context";
 import { ExportTab } from "@/components/project/export-tab";
 import { Button } from "@creator-lab/ui/button";
-import { type EpisodeRow, episodeRows, nextEpisodeAfter, seriesOf } from "@/lib/client/microdrama";
+import { Notice } from "@/components/shell/page-header";
+import { type EpisodeRow, episodeExportNote, episodeRows, nextEpisodeAfter, seriesOf } from "@/lib/client/microdrama";
 
 export function EpisodeExportTab({ host }: Partial<PanelProps>) {
   const { view, selectedContentId, selectContent, focusDocument } = useProject();
@@ -24,6 +25,12 @@ export function EpisodeExportTab({ host }: Partial<PanelProps>) {
   const next = episode ? nextEpisodeAfter(episode.number, rows) : null;
   return (
     <div className="space-y-6">
+      {episode && episodeExportNote(episode) ? (
+        // Said before the export; the export still runs (the server does not refuse it).
+        <div data-testid="episode-export-length">
+          <Notice tone="warn">{episodeExportNote(episode)}</Notice>
+        </div>
+      ) : null}
       <ExportTab />
       {episode?.exportAssetId ? (
         <NextEpisode

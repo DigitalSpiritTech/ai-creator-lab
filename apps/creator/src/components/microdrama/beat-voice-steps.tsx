@@ -29,17 +29,16 @@ import {
   type BeatVoice,
   VOICE_FIX_COPY,
   type VoiceFix,
-  EARLIER_LINE,
-  EARLIER_READ_CLIP,
+  OUT_OF_DATE,
   approveBeatRead,
   beatClipCopy,
   beatReadCopy,
-  clipFromEarlierLine,
+  clipOutOfDate,
   hostedReader,
   plain,
   proposeBeatClip,
   proposeBeatRead,
-  readSaysLine,
+  readOutOfDate,
   readSource,
   speakerName,
 } from "@/lib/client/beat-voice";
@@ -67,8 +66,17 @@ export interface BeatReadStepProps {
   onApprove: (asset: Asset) => Promise<void>;
   /** Opens the Assets tab at the speaker (a series' panel host), when there is one. */
   onOpenAssets?: () => void;
-  /** The beat's line now: a read of an earlier line is marked and offers no Approve. */
-  line?: string;
+}
+
+/** The mark on a candidate the server says is out of date: a badge and its sentence. */
+function OutOfDate({ problem }: { problem: string | null }) {
+  if (!problem) return null;
+  return (
+    <div className="space-y-1" data-testid="candidate-out-of-date">
+      <Badge variant="outline">{OUT_OF_DATE}</Badge>
+      <p className="text-xs text-muted-foreground">{problem}</p>
+    </div>
+  );
 }
 
 /** The fix for a voice that cannot read here, or none at all: Settings (a Comfy key) and the Assets tab (a voice, a sample). */
@@ -93,7 +101,7 @@ function VoiceFixes({ fix, name, onOpenAssets, describedBy }: { fix: VoiceFix; n
 }
 
 /** Step 1: the read, the beat's line as written in its speaker's voice, approved before the clip. */
-export function BeatReadStep({ beat, copy, reads, pending, busy, error, onMake, onApprove, onOpenAssets, line }: BeatReadStepProps) {
+export function BeatReadStep({ beat, copy, reads, pending, busy, error, onMake, onApprove, onOpenAssets }: BeatReadStepProps) {
   const id = useId();
   const headingId = `${id}-heading`;
   const statusId = `${id}-status`;
@@ -134,15 +142,16 @@ export function BeatReadStep({ beat, copy, reads, pending, busy, error, onMake, 
       </div>
       <StepError id={errorId} message={error} />
       {reads.length || pending.length ? (
-        // An out-of-date read is refused at approval, so it offers no Approve: the way on is a new read.
+        // A read the server says was made for another line or speaker is refused at approval, so it is
+        // marked with the server's sentence and offers no Approve: the way on is a new read.
         <CandidateGrid
           assets={reads}
           pending={pending}
           approvedId={beat.read.assetId}
           approveLabel="Approve this read"
-          onApprove={beat.read.state === "stale" ? undefined : onApprove}
-          canApprove={line === undefined ? undefined : (asset) => readSaysLine(asset, line)}
-          extra={line === undefined ? undefined : (asset) => (readSaysLine(asset, line) ? null : <Badge variant="outline">{EARLIER_LINE}</Badge>)}
+          onApprove={onApprove}
+          canApprove={(asset) => readOutOfDate(beat, asset.id) === null}
+          extra={(asset) => <OutOfDate problem={readOutOfDate(beat, asset.id)} />}
           compact
           className="lg:grid-cols-3"
           approveDescribedBy={error ? errorId : undefined}
@@ -214,7 +223,7 @@ export function BeatClipStep({ beatIndex, copy, busy, error, onPrimary, onSecond
 }
 
 /** Both steps for one talking beat of an episode, with their requests. */
-export function BeatVoiceSteps({ beat, shot, content, assets, host, line }: { beat: BeatVoice; shot: Shot; content: ContentPiece; assets: Map<string, Asset>; host?: PanelHost; line?: string }) {
+export function BeatVoiceSteps({ beat, shot, content, assets, host }: { beat: BeatVoice; shot: Shot; content: ContentPiece; assets: Map<string, Asset>; host?: PanelHost }) {
   const { projectId, view, jobs, propose, refresh } = useProject();
   const [busy, setBusy] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
@@ -227,7 +236,7 @@ export function BeatVoiceSteps({ beat, shot, content, assets, host, line }: { be
   const pick = (ids: readonly string[]) => ids.map((assetId) => assets.get(assetId)).filter((asset): asset is Asset => !!asset);
   const reads = pick(beat.read.candidateIds);
   const clips = pick(shot.clip.state === "empty" ? [] : shot.clip.candidateIds);
-  // A hosted voice the view says cannot run here may still be read by a recipe named for the run (the mock, with MOCK_RECIPES=1).
+  // Only where the server still says a hosted voice cannot be read here: a recipe that fits it when named for the run (the mock, with MOCK_RECIPES=1).
   const unavailable = beat.voice.source === "unavailable" && !!beat.voice.hosted;
   const { view: readers } = useRecipeOptions(unavailable ? projectId : undefined, { capability: "text_to_speech", references: 0, voiceId: beat.voice.hosted?.id }, unavailable);
   const reader = unavailable && readers ? hostedReader(readers) : null;
@@ -288,7 +297,7 @@ export function BeatVoiceSteps({ beat, shot, content, assets, host, line }: { be
   return (
     <div className="mt-3 space-y-3" data-testid="beat-voice-steps">
       {showRead ? (
-        <BeatReadStep beat={beat} copy={readCopy} reads={reads} pending={readPending} busy={busy} error={readError} onMake={() => void makeRead()} onApprove={approveRead} onOpenAssets={openAssets} line={line} />
+        <BeatReadStep beat={beat} copy={readCopy} reads={reads} pending={readPending} busy={busy} error={readError} onMake={() => void makeRead()} onApprove={approveRead} onOpenAssets={openAssets} />
       ) : (
         <section className="space-y-2 rounded-lg border border-dashed p-3" aria-label={`Voice for beat ${beat.beatIndex}`} data-testid="beat-no-voice">
           <p className="text-xs text-muted-foreground">{readSource(beat).line}</p>
@@ -311,9 +320,9 @@ export function BeatVoiceSteps({ beat, shot, content, assets, host, line }: { be
               pending={clipPending}
               approvedId={shot.clip.state === "approved" ? shot.clip.assetId : null}
               onApprove={approveClip}
-              // A clip made from a read of an earlier line is refused at approval, so it offers no Approve.
-              canApprove={line === undefined ? undefined : (asset) => !clipFromEarlierLine(asset, assets, line)}
-              extra={line === undefined ? undefined : (asset) => (clipFromEarlierLine(asset, assets, line) ? <Badge variant="outline">{EARLIER_READ_CLIP}</Badge> : null)}
+              // A clip the server says was made from a read that no longer matches is refused at approval, so it offers no Approve.
+              canApprove={(asset) => clipOutOfDate(beat, asset.id) === null}
+              extra={(asset) => <OutOfDate problem={clipOutOfDate(beat, asset.id)} />}
               format={content.format}
               className="lg:grid-cols-4"
               approveDescribedBy={errorId}
