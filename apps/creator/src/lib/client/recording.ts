@@ -50,14 +50,15 @@ export type ReadStepState =
   | { kind: "empty"; voice: ProviderVoice | null }
   | { kind: "candidates"; voice: ProviderVoice | null }
   | { kind: "stale"; voice: ProviderVoice | null; staleBeats: number[] }
-  | { kind: "approved"; voice: ProviderVoice | null; readVoice: ProviderVoice | null };
+  /** `bypassed`: the approved recording was made without the read (in the video model's own voice, A42). */
+  | { kind: "approved"; voice: ProviderVoice | null; readVoice: ProviderVoice | null; bypassed: boolean };
 
 export function readStepState(recording: RecordingSummary | null | undefined): ReadStepState {
   if (!recording) return { kind: "none" };
   const { read, voice } = recording;
   if (!voice && read.state === "empty") return { kind: "none" };
   if (read.state !== "empty" && read.staleBeats.length) return { kind: "stale", voice, staleBeats: [...read.staleBeats] };
-  if (read.state === "approved") return { kind: "approved", voice, readVoice: read.voice };
+  if (read.state === "approved") return { kind: "approved", voice, readVoice: read.voice, bypassed: recording.take.state === "approved" && !recording.take.fromRead };
   if (read.state === "open" && read.candidateIds.length) return { kind: "candidates", voice };
   return { kind: "empty", voice };
 }
@@ -91,7 +92,8 @@ export function readStepCopy(state: ReadStepState): { status: string; action: st
         state.voice && state.readVoice && state.voice.id !== state.readVoice.id
           ? ` The character's voice is now ${state.voice.label}; make the read again to use it.`
           : "";
-      return { status: `Read approved${made}. The recording follows it.${moved}`, action: "Make another read" };
+      const follows = state.bypassed ? " The approved recording does not use it: it was made in the video model's own voice." : " The recording follows it.";
+      return { status: `Read approved${made}.${follows}${moved}`, action: "Make another read" };
     }
   }
 }
@@ -125,10 +127,14 @@ export function recordingStepCopy(recording: RecordingSummary | null | undefined
     return { status: NO_VOICE_LINE, approved, primary: another ? "Another recording" : "Make the talking recording", secondary: null };
   }
   if (state.kind === "approved") {
+    const carried = readVoice ? voiceOf(readVoice) : "the read's voice";
     return {
-      status: `The recording follows the approved read, so it carries ${readVoice ? voiceOf(readVoice) : "the read's voice"} from the first line to the last.`,
+      // An approved recording made without the read (A42) is not what the read step offers; say how to get back to it.
+      status: state.bypassed
+        ? `The approved recording was made without the read. A recording made from the read carries ${carried} from the first line to the last.`
+        : `The recording follows the approved read, so it carries ${carried} from the first line to the last.`,
       approved,
-      primary: another ? "Another recording from the read" : "Make the recording from the read",
+      primary: another && !state.bypassed ? "Another recording from the read" : "Make the recording from the read",
       secondary: "Make it in the model's own voice instead",
     };
   }

@@ -16,7 +16,10 @@ import { VOICE_ID_SLOT } from "@creator-lab/core/catalog";
 import { staleReadMessage } from "@creator-lab/core/domain/read";
 import type { ContentPiece } from "@creator-lab/core/domain/content";
 import type { ProviderVoice } from "@creator-lab/core/domain/library";
-import { recipeOptionsQuery } from "@/components/cards/proposal-card";
+import { promptNote, recipeOptionsQuery } from "@/components/cards/proposal-card";
+import { PromptStyleSchema } from "@creator-lab/core/catalog";
+import { readText } from "@creator-lab/core/domain/read";
+import { renderPrompt } from "@creator-lab/recipes/render";
 import { CutawaysPanel } from "@/components/project/cutaways-panel";
 import { ProjectContext } from "@/components/project/project-context";
 import { ReadStep } from "@/components/project/recording-steps";
@@ -194,6 +197,12 @@ describe("the panel's states", () => {
     const ownVoiceWhileRead = panel(recording(SARAH, { state: "approved", assetId: READ_A, candidateIds: [READ_A], voice: SARAH }, { state: "approved", assetId: TAKE, fromRead: false }), { takeApproved: true });
     assert.match(text(ownVoiceWhileRead), /Recording approved: it carries the video model's own voice, not a read in Sarah's voice\./, "A42: made without the read while one is approved");
     assert.match(text(ownVoiceWhileRead), /Read approved in Sarah's voice\./, "the read stays approved");
+    // D23: nothing on the panel says the approved recording follows the read when it does not.
+    assert.match(text(ownVoiceWhileRead), /Read approved in Sarah's voice\. The approved recording does not use it: it was made in the video model's own voice\./);
+    assert.match(text(ownVoiceWhileRead), /The approved recording was made without the read\. A recording made from the read carries Sarah's voice from the first line to the last\./);
+    assert.doesNotMatch(text(ownVoiceWhileRead), /The recording follows/);
+    assert.ok(button(ownVoiceWhileRead, "Make the recording from the read"));
+    assert.ok(button(ownVoiceWhileRead, "Make it in the model's own voice instead"));
     const noVoice = panel(recording(null, {}, { state: "approved", assetId: TAKE, fromRead: false }), { takeApproved: true });
     assert.match(text(noVoice), /Recording approved: it carries the video model's own voice, not a read\./);
   });
@@ -361,5 +370,27 @@ describe("the read's toast", () => {
     const subject = toastSubject({ kind: "take", contentId: CONTENT, slot: "read" }, project);
     assert.equal(toastTitle(subject, 2, "ok"), "2 reads of every line ready");
     assert.equal(toastTitle(subject, 1, "ok"), "Read of every line ready");
+  });
+});
+
+describe("D23: the read's card says it is sent as written", () => {
+  const lines = [
+    { beatIndex: 1, text: "It was still cold at five in the morning." },
+    { beatIndex: 2, text: "And it fits the cup holder in my car." },
+  ];
+
+  test("every model style renders the read as the script's lines, so no style is claimed", () => {
+    for (const style of PromptStyleSchema.options) {
+      const rendered = renderPrompt({ kind: "read", lines }, { id: "any-tts", kind: "router", capability: "text_to_speech", promptStyle: style });
+      assert.deepEqual(rendered.ok && rendered.prompt, readText(lines), style);
+      assert.equal(promptNote({ spec: { kind: "read", lines }, promptStyle: style } as never), "Sent as written", style);
+    }
+  });
+
+  test("a line, a hand-written prompt, and a transcript are sent as written; a still names its style", () => {
+    for (const spec of [{ kind: "speech", line: "Hi." }, { kind: "free", prompt: "A bottle." }, { kind: "transcript", vocabulary: "Ridgeline" }]) {
+      assert.equal(promptNote({ spec, promptStyle: "standard" } as never), "Sent as written", spec.kind);
+    }
+    assert.match(promptNote({ spec: { kind: "still" }, promptStyle: "gpt-image" } as never) ?? "", /^Written for /);
   });
 });

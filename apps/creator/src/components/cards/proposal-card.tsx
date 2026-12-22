@@ -96,6 +96,18 @@ export function recipeOptionsQuery(proposal: Pick<GenerationProposal, "capabilit
   };
 }
 
+/**
+ * Spec kinds sent unchanged to every model: a hand-written prompt, a line to speak, the read (the
+ * script's lines, each its own paragraph), and a transcription's vocabulary. No model's style can be
+ * claimed for them.
+ */
+const SENT_AS_WRITTEN = new Set(["free", "speech", "read", "transcript"]);
+
+/** The note beside the card's prompt: "Sent as written", or the model style it was written in. */
+export function promptNote(proposal: Pick<GenerationProposal, "spec" | "promptStyle">): string | null {
+  return proposal.spec && SENT_AS_WRITTEN.has(proposal.spec.kind) ? "Sent as written" : styleNote(proposal.promptStyle);
+}
+
 export function ProposalCard({ proposal: initialProposal, autoApprove = false, onSubmitted, initial, onDecided }: ProposalCardProps) {
   const project = useContext(ProjectContext);
   const [proposal, setProposal] = useState(initialProposal);
@@ -224,9 +236,7 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
 
   const summary = gate.state === "submitted" ? summarizeSubmit(gate.results) : null;
   const budgetNotice = gate.state === "submitted" ? describeSpendWarning(warning, null) : null;
-  // These kinds are sent unchanged to every model, so no model's style can be claimed for them.
-  const verbatim = proposal.spec?.kind === "free" || proposal.spec?.kind === "speech" || proposal.spec?.kind === "transcript";
-  const written = verbatim ? "Sent as written" : styleNote(proposal.promptStyle);
+  const written = promptNote(proposal);
   const canPick = pending && !!project && optionsWanted;
 
   return (
