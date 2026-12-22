@@ -802,3 +802,41 @@ describe("A46: a cut inside speech falls wherever a shorter run allows, and the 
     }
   });
 });
+
+describe("A45: a recording made for lines that changed is refused at approval", () => {
+  async function changeLine(s: Awaited<ReturnType<typeof studio>>, line = "And it fits every cup holder I own.") {
+    const script = s.store.scripts.getRequired(s.store.content.getRequired(s.contentId).scriptId);
+    await s.ok("save_script", { projectId: s.project.id, scriptId: script.id, baseVersion: script.version, title: script.title, beats: THREE.map((beat, index) => (index === 1 ? { ...beat, spokenLine: line } : beat)) });
+  }
+  const STALE = "The recording says the lines as they were before beat 2 changed, so it no longer matches the script. Make a new recording (generate_take) and approve it.";
+
+  test("a recording made without a read", async () => {
+    const s = await studio(THREE, { voice: false });
+    const [takeId] = await s.submit(await s.ok("generate_take", { contentId: s.contentId, recipeId: "mock-image-to-video" }));
+    await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId });
+    // A new visual keeps the lines, so the recording stays approvable.
+    const script = s.store.scripts.getRequired(s.store.content.getRequired(s.contentId).scriptId);
+    await s.ok("save_script", { projectId: s.project.id, scriptId: script.id, baseVersion: script.version, title: script.title, beats: THREE.map((beat, index) => (index === 1 ? { ...beat, visual: "The bottle on a desk." } : beat)) });
+    await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId, archiveSiblings: false });
+    await changeLine(s);
+    assert.equal(s.store.content.getRequired(s.contentId).take.state, "open", "the line change withdrew the approval");
+    const refused = await callTool(s.tools, "approve", { kind: "take", contentId: s.contentId, assetId: takeId });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.ok ? "" : refused.failure.code, "conflict");
+    assert.equal(refused.ok ? "" : refused.failure.message, STALE);
+    assert.equal(s.store.content.getRequired(s.contentId).take.state, "open");
+    // Changing the line back makes it the script's again.
+    await changeLine(s, THREE[1].spokenLine);
+    await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId });
+  });
+
+  test("a recording made from a read", async () => {
+    const s = await studio(THREE);
+    const [readId] = await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    await s.ok("approve", { kind: "read", contentId: s.contentId, assetId: readId });
+    const [takeId] = await s.submit(await s.ok("generate_take", { contentId: s.contentId }));
+    await changeLine(s);
+    const refused = await callTool(s.tools, "approve", { kind: "take", contentId: s.contentId, assetId: takeId });
+    assert.equal(refused.ok ? "" : refused.failure.message, STALE);
+  });
+});

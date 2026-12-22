@@ -56,6 +56,16 @@ export function staleReadMessage(read: readonly SpokenLine[], script: readonly S
 }
 
 /**
+ * Why a talking recording cannot be approved for the script now, in the read's words (A45); null when
+ * it says the script's lines as they are.
+ */
+export function staleRecordingMessage(recording: readonly SpokenLine[], script: readonly SpokenLine[]): string | null {
+  const changed = readMismatch(recording, script);
+  if (!changed.length) return null;
+  return `The recording says the lines as they were before ${beatList(changed)} changed, so it no longer matches the script. Make a new recording (generate_take) and approve it.`;
+}
+
+/**
  * Why a read or recording card made for the lines as they were cannot be submitted now, in words a
  * person can act on; null when its lines still match the script (A44). Checked at submit, before
  * anything is reserved or sent.
