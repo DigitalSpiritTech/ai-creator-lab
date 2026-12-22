@@ -95,6 +95,15 @@ export function nativeMaxSeconds(recipe: Recipe): number | undefined {
 }
 
 /**
+ * The most frames one run makes, when the recipe declares a frame limit (a workflow's
+ * `limits.length.max`: LTX 2.5 audio to video makes 121 frames, a little over its 5.04 s); undefined
+ * otherwise. A read within it is one run (A44).
+ */
+export function recipeMaxFrames(recipe: Recipe): number | undefined {
+  return recipe.kind === "workflow" ? recipe.sidecar.limits.length?.max : undefined;
+}
+
+/**
  * The most one run accepts at all, past the known-good length: a declared frame limit, the Router
  * durations, else the 15 s a beat can last. Used only for recipes that cannot chain (an ending
  * frame pins one run), which keep making a longer beat in one run as before.

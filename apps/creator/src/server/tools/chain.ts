@@ -19,6 +19,7 @@ import {
   nativeMaxSeconds,
   planReadCuts,
   recipeFps,
+  recipeMaxFrames,
   resolveLengthStrategy,
 } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
@@ -224,7 +225,7 @@ export async function readTake(
   const fps = recipeFps(args.recipe) ?? 24;
   const { readSeconds, pauses } = await readPauses(resolveMediaPath(context.store.dataDir, read.relativePath));
   if (readSeconds > MAX_TAKE_SECONDS) fail("invalid", `The read lasts ${readSeconds.toFixed(1)} s; a recording is at most ${MAX_TAKE_SECONDS} s. Shorten the lines and make a new read.`);
-  const planned = planReadCuts({ readSeconds, pauses, fps, maxSeconds });
+  const planned = planReadCuts({ readSeconds, pauses, fps, maxSeconds, maxFrames: recipeMaxFrames(args.recipe) });
   if (!planned.ok) fail("invalid", `${planned.reason} Pick a model that makes longer runs, or shorten the lines.`);
   const cuts = planned.plan;
   const plan: ChainPlan = {

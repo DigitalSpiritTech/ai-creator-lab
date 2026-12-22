@@ -33,6 +33,7 @@ import { runToCompletion, spendPolicy, startGeneration } from "@/server/generati
 import type { Store } from "@/server/store";
 import { BODY_REFERENCE, FACE_GARMENT, FACE_LOCK, inline } from "@creator-lab/recipes/prompts";
 import type { ChainedTake } from "@/server/tools/chain";
+import { assertCardMatchesScript } from "@/server/tools/read";
 import { buildProposal, candidateRequestId, estimateTake, nearestAspect, proposalChain, proposalRequest, runDeps } from "@/server/tools/proposals";
 import { type ToolContext, ownerOf } from "@/server/tools/registry";
 import { defineTool } from "@/server/tools/registry";
@@ -537,6 +538,8 @@ export const submitProposal = defineTool({
     }
     const deps = runDeps(context);
     if (input.cancel) return cancelChained(context, proposal);
+    // A read or recording card made before a line changed never reserves or sends anything (A44).
+    assertCardMatchesScript(context.store, proposal);
     const chained = await proposalChain(context, proposal);
     if (chained) return submitChained(context, proposal, chained, input);
     const request = await proposalRequest(context, proposal);

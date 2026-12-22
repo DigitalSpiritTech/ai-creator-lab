@@ -20,10 +20,10 @@ import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { type ReadPause, describeReadCuts, planReadCuts } from "@creator-lab/core/catalog";
+import { MAX_VOICE_ID_LENGTH, type ReadPause, VoiceIdSchema, coveringLength, describeReadCuts, planReadCuts, recipeMaxFrames } from "@creator-lab/core/catalog";
 import type { ContentPiece } from "@creator-lab/core/domain/content";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
-import type { ProviderVoice } from "@creator-lab/core/domain/library";
+import { type ProviderVoice, ProviderVoiceIdSchema } from "@creator-lab/core/domain/library";
 import type { BeatInput } from "@creator-lab/core/domain/script";
 import type { Recipe } from "@creator-lab/core/catalog";
 import type { Executor, ExecutorSet } from "@creator-lab/executors";
@@ -31,7 +31,7 @@ import { MockExecutor } from "@creator-lab/executors";
 import { failJob, jobError } from "@creator-lab/executors/jobs";
 import { EMPTY_OUTPUT_CODE, EMPTY_OUTPUT_MESSAGE, EMPTY_OUTPUT_NOTICE, ffmpegPath } from "@creator-lab/executors/media";
 import { currentSpendPolicy } from "@creator-lab/executors/spend";
-import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
+import { MOCK_RECIPES, defaultRecipes } from "@creator-lab/recipes/defaults";
 import { retryRequestId } from "@/server/generation/run";
 import { resolveMediaPath } from "@/server/media/paths";
 import { writeSecrets } from "@/server/secrets";
@@ -39,12 +39,14 @@ import { READ_LOUDNESS, READ_TRUE_PEAK, audioCodecOf, joinCuts, levelRead, measu
 import { type ToolContext, callTool, createGenerationContext } from "@/server/tools";
 import { OWN_VOICE_LEAD } from "@/server/tools/cutaways";
 import { runDeps } from "@/server/tools/proposals";
+import { readLimitNote } from "@/server/tools/voice";
 import type { PieceSummary } from "@/server/tools/project";
 import { averyBible, clock, generateAssets, seedProject, tempStore } from "./support/domain-fixtures";
 
 const run = promisify(execFile);
 const workflowsDir = fileURLToPath(new URL("../packages/recipes/workflows", import.meta.url));
 const SARAH: ProviderVoice = { provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" };
+const ADRIAN: ProviderVoice = { provider: "fishaudio", id: "bf322df2096a46f18c579d0baa36f41d", label: "Adrian" };
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -324,7 +326,7 @@ describe("generate_take from an approved read", () => {
     await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId });
     const view = (await s.summary()).recording!;
     assert.deepEqual(view.read, { state: "approved", assetId: readId, candidateIds: [readId], staleBeats: [], voice: SARAH });
-    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: true, readAssetId: readId });
+    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: true, readAssetId: readId, readVoice: SARAH });
     assert.deepEqual(view.voice, SARAH);
   });
 
@@ -361,7 +363,7 @@ describe("generate_take from an approved read", () => {
     assert.equal(JSON.parse(stored.data).join, undefined);
     await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId });
     const view = (await s.summary()).recording!;
-    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: false, readAssetId: null });
+    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: false, readAssetId: null, readVoice: null });
     assert.equal(view.read.state, "empty");
     assert.equal(view.voice, null);
   });
@@ -438,7 +440,7 @@ describe("a recording in the video model's own voice while a read is approved (A
     assert.equal(chain.spine, null);
     await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId });
     const view = (await s.summary()).recording!;
-    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: false, readAssetId: null });
+    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: false, readAssetId: null, readVoice: null });
     assert.equal(view.read.state, "approved");
     assert.equal(view.read.assetId, s.readId, "the read stays approved");
     assert.equal(s.store.content.getRequired(s.contentId).read.state, "approved");
@@ -548,7 +550,7 @@ describe("a recording made from a read on a model that takes a seed (A42)", () =
     const take = s.store.assets.getRequired(result.assetIds[0]);
     assert.equal(await audioCodecOf(resolveMediaPath(s.store.dataDir, take.relativePath)), "aac");
     await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: take.id });
-    assert.deepEqual((await s.summary()).recording!.take, { state: "approved", assetId: take.id, fromRead: true, readAssetId: s.readId });
+    assert.deepEqual((await s.summary()).recording!.take, { state: "approved", assetId: take.id, fromRead: true, readAssetId: s.readId, readVoice: SARAH });
   });
 
   test("the whole recording is reserved before segment 1: one that does not fit starts nothing", async () => {
@@ -580,5 +582,151 @@ describe("a recording made from a read on a model that takes a seed (A42)", () =
     assert.deepEqual(chain.segments.map((segment) => segment.reserveUsd), [1, 1, 1]);
     assert.ok(chain.segments[0].jobId && !chain.segments[1].jobId && !chain.segments[2].jobId, "only segment 1 is running");
     assert.equal(currentSpendPolicy(runDeps(s.tools)).reservedUsd, 3, "segment 1's job reserves $1 and segments 2 and 3 hold $2");
+  });
+});
+
+describe("A44: the run cap is part of the cut search, and a read within the recipe's frames is one run (pure)", () => {
+  const ltx = { fps: 24, maxSeconds: 5.04 };
+  /** A 0.3 s pause centred every `step` seconds, short of the read's last half second. */
+  const every = (seconds: number, step: number): ReadPause[] => {
+    const pauses: ReadPause[] = [];
+    for (let at = step; at < seconds - 0.5; at += step) pauses.push({ start: at - 0.15, end: at + 0.15 });
+    return pauses;
+  };
+
+  for (const maxFrames of [undefined, 121]) {
+    test(`a 59.9 s read with a pause every 2 s fits in 13 runs, in pauses where it can (${maxFrames ?? 120} frames a run)`, () => {
+      const result = planReadCuts({ readSeconds: 59.9, pauses: every(59.9, 2), ...ltx, maxFrames });
+      assert.ok(result.ok, result.ok ? "" : result.reason);
+      const { plan } = result;
+      assert.equal(plan.segments.length, 13, "within the cap, never refused while a plan fits");
+      for (const segment of plan.segments) assert.ok(segment.frames <= (maxFrames ?? 120) && segment.frames >= 24, `segment ${segment.index}: ${segment.frames} frames`);
+      assert.equal(plan.segments.reduce((sum, segment) => sum + segment.frames, 0), plan.totalFrames);
+      // Cutting only in pauses (every 4 s) would take 15 runs; four cuts at the limit is the fewest that fits.
+      const limits = plan.cuts.filter((cut) => cut.kind === "limit");
+      assert.equal(limits.length, 4);
+      assert.ok(limits.every((cut) => cut.pauseInReach));
+      for (const cut of plan.cuts.filter((entry) => entry.kind === "pause")) assert.ok(cut.pause && cut.seconds > cut.pause.start && cut.seconds < cut.pause.end);
+      const card = describeReadCuts(plan, 5.04);
+      assert.match(card, /^13 segments, cut at /);
+      assert.match(card, new RegExp(`The cuts at ${limits.map((cut) => cut.seconds.toFixed(2).replace(".", "\\.")).join(" s, ")} s are made at the model's limit, mid-sound, because cutting only in pauses would take more than 13 runs\\.$`));
+    });
+  }
+
+  test("a 40 s read with a pause every 3 s fits, every cut in a pause", () => {
+    const result = planReadCuts({ readSeconds: 40, pauses: every(40, 3), ...ltx, maxFrames: 121 });
+    assert.ok(result.ok, result.ok ? "" : result.reason);
+    assert.ok(result.plan.segments.length <= 13);
+    assert.ok(result.plan.cuts.every((cut) => cut.kind === "pause"));
+    assert.match(describeReadCuts(result.plan, 5.04), /^13 segments, cut in the read's pauses at /);
+  });
+
+  test("among plans that fit, cuts in pauses come first, then the fewest segments", () => {
+    // 14 s with a pause every 2 s: three runs would need cuts at the limit; four runs cut only in pauses.
+    const result = planReadCuts({ readSeconds: 14, pauses: every(14, 2), ...ltx, maxFrames: 121 });
+    assert.ok(result.ok);
+    assert.deepEqual(result.plan.cuts.map((cut) => cut.kind), ["pause", "pause", "pause"]);
+    assert.equal(result.plan.segments.length, 4);
+    // A read no plan within the cap can cover is still refused, naming the runs it needs.
+    const long = planReadCuts({ readSeconds: 59, pauses: every(59, 2), fps: 24, maxSeconds: 4 });
+    assert.equal(long.ok, false);
+    assert.match(!long.ok ? long.reason : "", /needs 15 runs of at most 4 s; a recording is at most 13 runs\./);
+  });
+
+  test("a read within the recipe's frames is one run at the boundary: 5.00 s, 5.04 s, and 10.08 s on 121 frames", async () => {
+    const ltxRecipe = (await defaultRecipes(workflowsDir)).find((recipe) => recipe.id === "ltx-2.5-a2v")!;
+    assert.equal(recipeMaxFrames(ltxRecipe), 121, "LTX 2.5 audio to video makes 121 frames a run");
+    const frames = (readSeconds: number) => {
+      const result = planReadCuts({ readSeconds, pauses: [], ...ltx, maxFrames: recipeMaxFrames(ltxRecipe) });
+      assert.ok(result.ok);
+      return result.plan.segments.map((segment) => segment.frames);
+    };
+    assert.deepEqual(frames(5), [120]);
+    assert.deepEqual(frames(5.04), [121]);
+    assert.deepEqual(frames(10.08), [121, 121]);
+    // A 121-frame segment's length in milliseconds (5.042 s) still asks the workflow for 121 frames, not 129.
+    assert.equal(coveringLength(Math.round((121 / 24) * 1000) / 1000, 24, "8n+1"), 121);
+    assert.equal(coveringLength(Math.round((65 / 24) * 1000) / 1000, 24, "8n+1"), 65);
+    assert.equal(coveringLength(5.05, 24, "8n+1"), 129, "past the frames is still past");
+  });
+});
+
+describe("A44: cards made before a line changed, the voice of a recording's read, the read's limit, one voice id rule", () => {
+  async function changeLine(s: Awaited<ReturnType<typeof studio>>) {
+    const script = s.store.scripts.getRequired(s.store.content.getRequired(s.contentId).scriptId);
+    await s.ok("save_script", { projectId: s.project.id, scriptId: script.id, baseVersion: script.version, title: script.title, beats: THREE.map((beat, index) => (index === 1 ? { ...beat, spokenLine: "And it fits every cup holder I own." } : beat)) });
+  }
+
+  test("a read card made before a line changed is refused at submit, before anything is reserved or sent", async () => {
+    const s = await studio(THREE);
+    const card = await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" });
+    await changeLine(s);
+    const jobs = s.store.jobs.listByProject(s.project.id).length;
+    const result = await callTool(s.tools, "submit_proposal", { proposal: card, wait: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.ok ? "" : result.failure.code, "conflict");
+    assert.equal(
+      result.ok ? "" : result.failure.message,
+      "This read card was made for the lines as they were before beat 2 changed, so it no longer matches the script. Propose the read again (generate_voice_over with read true); nothing was spent on this card.",
+    );
+    assert.equal(s.store.jobs.listByProject(s.project.id).length, jobs, "no job, so nothing reserved or sent");
+    assert.equal(currentSpendPolicy(runDeps(s.tools)).reservedUsd, 0);
+    // A card made after the change submits.
+    assert.equal((await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" }))).length, 1);
+  });
+
+  test("a recording card made without a read before a line changed is refused at submit too", async () => {
+    const s = await studio(THREE, { voice: false });
+    const card = await s.ok("generate_take", { contentId: s.contentId, recipeId: "mock-image-to-video" });
+    await changeLine(s);
+    // The line change withdrew beat 2's approvals, not beat 1's still the recording starts from.
+    const jobs = s.store.jobs.listByProject(s.project.id).length;
+    const result = await callTool(s.tools, "submit_proposal", { proposal: card, wait: true });
+    assert.equal(result.ok, false);
+    assert.equal(
+      result.ok ? "" : result.failure.message,
+      "This recording card was made for the lines as they were before beat 2 changed, so it no longer matches the script. Propose the recording again (generate_take); nothing was spent on this card.",
+    );
+    assert.equal(s.store.jobs.listByProject(s.project.id).length, jobs);
+    assert.equal(s.store.chains.listByProject(s.project.id).length, 0);
+  });
+
+  test("the project view names the voice of the read an approved recording was made from, after a later read in another voice is approved", async () => {
+    const s = await studio(THREE);
+    const [readA] = await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    await s.ok("approve", { kind: "read", contentId: s.contentId, assetId: readA });
+    const [takeId] = await s.submit(await s.ok("generate_take", { contentId: s.contentId }));
+    await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId });
+    await s.ok("set_character_voice", { characterId: s.character.id, voice: ADRIAN });
+    const [readB] = await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    await s.ok("approve", { kind: "read", contentId: s.contentId, assetId: readB });
+    const view = (await s.summary()).recording!;
+    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: true, readAssetId: readA, readVoice: SARAH });
+    assert.equal(view.read.assetId, readB);
+    assert.deepEqual(view.read.voice, ADRIAN);
+    assert.deepEqual(view.voice, ADRIAN);
+  });
+
+  test("the read's card says the recording's limit with the script's planned length", async () => {
+    const s = await studio(THREE);
+    assert.equal(readLimitNote(12), "A recording made from a read is at most 60 s; this script is planned at 12 s, and the read can run longer with its pauses between lines.");
+    const hosted = await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" });
+    assert.ok(hosted.estimate.note.includes(readLimitNote(12)), hosted.estimate.note);
+    // A single line's card says nothing about it.
+    const line = await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, beatIndex: 2, recipeId: "mock-text-to-speech" });
+    assert.ok(!line.estimate.note.includes("at most 60 s"));
+  });
+
+  test("one rule for a voice id's length: the character's voice, the Router body, and the recipe options use the same schema", async () => {
+    assert.equal(ProviderVoiceIdSchema, VoiceIdSchema);
+    assert.equal(MAX_VOICE_ID_LENGTH, 64);
+    assert.ok(VoiceIdSchema.safeParse("a".repeat(64)).success);
+    assert.ok(!VoiceIdSchema.safeParse("a".repeat(65)).success);
+    assert.equal(VoiceIdSchema.parse("  933563129e564b19a115bedd57b7406a "), SARAH.id);
+    const s = await studio(THREE, { voice: false });
+    const long = "a".repeat(65);
+    assert.equal((await callTool(s.tools, "set_character_voice", { characterId: s.character.id, voice: { ...SARAH, id: long } })).ok, false);
+    assert.equal((await callTool(s.tools, "recipe_options", { projectId: s.project.id, capability: "text_to_speech", voiceId: long })).ok, false);
+    assert.ok((await callTool(s.tools, "recipe_options", { projectId: s.project.id, capability: "text_to_speech", voiceId: "a".repeat(64) })).ok);
   });
 });

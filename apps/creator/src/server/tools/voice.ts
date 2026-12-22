@@ -203,14 +203,25 @@ function hostedCannotRun(context: ToolContext, character: CharacterItem, hosted:
   return `${hosted.label}, ${name}'s hosted voice, cannot be read here (${why}), and ${name} has no voice sample to clone instead. To read now, ${sample}.`;
 }
 
+/**
+ * What a read's card says about the recording's limit (A44), with the script's planned length: a read
+ * runs longer than the beats once spoken with pauses between lines, and a recording past the limit
+ * is refused after the read was paid for.
+ */
+export function readLimitNote(plannedSeconds: number): string {
+  const planned = Math.round(plannedSeconds * 10) / 10;
+  return `A recording made from a read is at most ${MAX_TAKE_SECONDS} s; this script is planned at ${planned} s, and the read can run longer with its pauses between lines.`;
+}
+
 /** The read's target and lines: every line of the piece in beat order (A40). */
-function readOf(store: Store, content: ContentPiece): { spec: ReadSpec; seconds: number } {
+function readOf(store: Store, content: ContentPiece): { spec: ReadSpec; seconds: number; note: string } {
   const script = scriptOf(store, content);
   // A read is the sound of one talking recording, so it covers what one recording covers.
   assertFitsRecording(content, script);
   const lines = scriptReadLines(script);
   if (!lines.length) fail("invalid", "No beat has a line to read. Add the lines to the script first.");
-  return { spec: { kind: "read", lines }, seconds: Math.min(MAX_TAKE_SECONDS, script.beats.reduce((sum, beat) => sum + beat.durationSeconds, 0)) };
+  const planned = script.beats.reduce((sum, beat) => sum + beat.durationSeconds, 0);
+  return { spec: { kind: "read", lines }, seconds: Math.min(MAX_TAKE_SECONDS, planned), note: readLimitNote(planned) };
 }
 
 export const generateVoiceOver = defineTool({
@@ -239,8 +250,10 @@ export const generateVoiceOver = defineTool({
     let shot: ProposalSpec["shot"];
     let target: GenerationTarget;
     let durationSeconds: number;
+    let limitNote: string | undefined;
     if (input.read) {
       const read = readOf(store, content);
+      limitNote = read.note;
       shot = read.spec;
       target = { kind: "take", contentId: content.id, slot: "read" };
       durationSeconds = read.seconds;
@@ -262,10 +275,11 @@ export const generateVoiceOver = defineTool({
         recipeId: choice.recipe.id,
         references: [],
         slots: { [VOICE_ID_SLOT]: choice.voice.id },
-        lead: `Read in ${choice.voice.label}, ${character.bible.name}'s hosted voice; no voice sample is used.${untried}`,
+        lead: [`Read in ${choice.voice.label}, ${character.bible.name}'s hosted voice; no voice sample is used.${untried}`, limitNote].filter(Boolean).join(" "),
       });
     }
     const { sample } = await ensureVoiceSample(context, input.projectId, character, choice.unsampled);
-    return buildProposal(context, { ...base, recipeId: choice.recipeId, references: [{ role: "voice", assetId: sample.id }], ...(choice.note ? { lead: choice.note } : {}) });
+    const lead = [choice.note, limitNote].filter(Boolean).join(" ");
+    return buildProposal(context, { ...base, recipeId: choice.recipeId, references: [{ role: "voice", assetId: sample.id }], ...(lead ? { lead } : {}) });
   },
 });
