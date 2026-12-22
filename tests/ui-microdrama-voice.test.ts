@@ -23,7 +23,7 @@ import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import type { CharacterItem, ProviderVoice } from "@creator-lab/core/domain/library";
 import type { BeatInput } from "@creator-lab/core/domain/script";
 import type { PanelHost } from "@creator-lab/core/registry";
-import type { ExecutorSet } from "@creator-lab/executors";
+import type { Executor, ExecutorSet } from "@creator-lab/executors";
 import { MockExecutor } from "@creator-lab/executors";
 import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
 import { promptNote } from "@/components/cards/proposal-card";
@@ -39,7 +39,9 @@ import {
   beatVoiceOf,
   clipRelation,
   episodeBeatStatus,
+  clipOutOfDate,
   hostedReader,
+  readOutOfDate,
   plain,
   proposeBeatClip,
   proposeBeatRead,
@@ -92,7 +94,10 @@ function harness() {
   const keyed = () => {
     writeSecrets(context.store.dataDir, { comfyApiKey: "comfy-placeholder-key-not-real" });
     const withKey = createGenerationContext(context.store, { workflowsDir });
-    const forRecipe: ExecutorSet["forRecipe"] = (recipe) => (recipe.kind === "mock" ? mock : withKey.executors.forRecipe(recipe));
+    // Nothing leaves the machine: a real executor may price a run (offline), never send one.
+    const offline = (executor: Executor | undefined): Executor | undefined =>
+      executor && { kind: executor.kind, estimate: (request) => executor.estimate(request), submit: async () => assert.fail(`an offline test would have sent a ${executor.kind} run`), poll: async () => assert.fail("no run was sent"), retrieve: async () => assert.fail("no run was sent") };
+    const forRecipe: ExecutorSet["forRecipe"] = (recipe) => (recipe.kind === "mock" ? mock : offline(withKey.executors.forRecipe(recipe)));
     tools = { ...tools, generation: { ...withKey, executors: { ...withKey.executors, mock, forRecipe }, allowanceUsd: () => 5, sleep: async () => undefined } };
   };
   /** The project page's view: `get_project_state` plus what the route adds. */
@@ -128,15 +133,17 @@ function episodeOne(avery: string, jonah: string, first = "This key is not mine.
 }
 
 /** "The Spare Key", episode 1 planned with every still approved but `unapproved`'s. */
-async function spareKey(options: { jonahVoice?: ProviderVoice | null; unapproved?: number } = {}) {
+async function spareKey(options: { jonahVoice?: ProviderVoice | null; unapproved?: number; runsClipsFromReads?: boolean } = {}) {
   const h = harness();
   const { project } = startProject(h.tools(), { name: "The Spare Key", appId: "microdrama" });
   const avery = await castCharacter(h, project.id, averyBible(), "Oatmeal knit sweater and jeans", SARAH);
   const jonah = await castCharacter(h, project.id, jonahBible(), "Faded green field jacket over a gray henley", options.jonahVoice === undefined ? ADRIAN : options.jonahVoice);
   const { script } = await h.ok<{ script: { id: string } }>("save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonah) });
   const content = await h.ok<ContentPiece>("plan_shots", { projectId: project.id, scriptId: script.id, episodeNumber: 1 });
-  // With a Comfy key set the purpose default is LTX 2.5 audio to video on Comfy Cloud; the mock stands in for it here.
-  await h.ok("set_recipe_preference", { projectId: project.id, capability: "speech_to_video", recipeId: "mock-speech-to-video" });
+  // A test that runs a clip from a read: with a Comfy key set, the purpose default is LTX 2.5 audio to
+  // video on Comfy Cloud, whose run would leave the machine, so the mock makes it instead. (Its
+  // estimate no longer needs the mock since A50; see "an approved read" below.)
+  if (options.runsClipsFromReads) await h.ok("set_recipe_preference", { projectId: project.id, capability: "speech_to_video", recipeId: "mock-speech-to-video" });
   for (const shot of content.shots) {
     const [stillId] = await h.submit(await h.ok("compose_still", { contentId: content.id, beatIndex: shot.beatIndex, count: 1 }));
     if (shot.beatIndex !== options.unapproved) await h.ok("approve", { kind: "still", contentId: content.id, beatIndex: shot.beatIndex, assetId: stillId });
@@ -213,7 +220,9 @@ describe("the read step of an episode's talking beat", () => {
     s.keyed();
     const beat = await s.beat(1);
     assert.equal(beat.voice.source, "hosted");
-    assert.deepEqual(readSource(beat), { badge: "Sarah · Fish Audio", line: "Read in Sarah, Avery Lane's hosted voice. The line is sent as written.", fix: null });
+    // The recipe the server judged the voice by (A51), named.
+    assert.deepEqual([beat.voice.recipeId, beat.voice.recipeTitle], ["router-fish-s3-pro", "Fish Audio S3 Pro voice on Comfy Router"]);
+    assert.deepEqual(readSource(beat), { badge: "Sarah · Fish Audio", line: "Read in Sarah, Avery Lane's hosted voice, by Fish Audio S3 Pro voice on Comfy Router. The line is sent as written.", fix: null });
     const copy = beatReadCopy(beat);
     assert.deepEqual(copy, {
       status: "Beat 1's line, read as written in Sarah, Avery Lane's hosted voice. Approve a read before the clip is made, so Avery Lane sounds the same in every beat.",
@@ -223,7 +232,7 @@ describe("the read step of an episode's talking beat", () => {
     const html = render(await s.view(s.project.id), createElement(ShotsTab));
     const one = row(html, 1);
     assert.match(one, /data-testid="beat-read-step" data-state="none" data-voice="hosted"/);
-    assert.match(text(one), /1\. The read of beat 1 Sarah · Fish Audio Read in Sarah, Avery Lane's hosted voice\. The line is sent as written\./);
+    assert.match(text(one), /1\. The read of beat 1 Sarah · Fish Audio Read in Sarah, Avery Lane's hosted voice, by Fish Audio S3 Pro voice on Comfy Router\. The line is sent as written\./);
     assert.ok(enabled(one, "Make the read"));
     assert.match(describedText(one, "Make the read"), /Approve a read before the clip is made/);
     assert.match(text(row(html, 2)), /Adrian · Fish Audio Read in Adrian, Jonah Pike's hosted voice/);
@@ -280,6 +289,25 @@ describe("the read step of an episode's talking beat", () => {
     assert.equal(beatReadCopy(await s.beat(1), null).action, null);
   });
 
+  test("the server judges the voice by its recipe: with the mock as the project's reader there is no key to ask for and no recipe to name", async () => {
+    const s = await spareKey();
+    assert.equal((await s.beat(1)).voice.source, "unavailable", "no key, no preference: still unavailable, and the offer stays");
+    await s.ok("set_recipe_preference", { projectId: s.project.id, capability: "text_to_speech", recipeId: TTS });
+    const beat = await s.beat(1);
+    assert.equal(beat.voice.source, "hosted");
+    assert.equal(beat.voice.recipeId, TTS);
+    const title = beat.voice.recipeTitle!;
+    assert.deepEqual(readSource(beat), { badge: "Sarah · Fish Audio", line: `Read in Sarah, Avery Lane's hosted voice, by ${title}. The line is sent as written.`, fix: null });
+    assert.equal(beatReadCopy(beat).action, "Make the read", "the plain offer: no recipe is named for the run");
+    const html = row(render(await s.view(s.project.id), createElement(ShotsTab)), 1);
+    assert.ok(enabled(html, "Make the read"));
+    assert.doesNotMatch(html, /Open Settings/);
+    assert.equal(buttons(html).some((entry) => / with /.test(entry.label)), false);
+    // The request names no recipe; the server reads with its own choice.
+    const card = await proposeBeatRead(s.project.id, s.content.id, 1, null, s.call);
+    assert.equal(card.recipeId, TTS);
+  });
+
   test("candidates: listen, approve one, make another; the row says to choose a read", async () => {
     const s = await spareKey();
     s.keyed();
@@ -308,7 +336,7 @@ describe("the read step of an episode's talking beat", () => {
   });
 
   test("out of date after the line changed: the server's reason without the tool call, and Make the read again; approving the old read is refused in its words", async () => {
-    const s = await spareKey();
+    const s = await spareKey({ runsClipsFromReads: true });
     s.keyed();
     const readId = await s.read(1);
     await s.approveRead(1, readId);
@@ -329,7 +357,11 @@ describe("the read step of an episode's talking beat", () => {
     assert.match(text(html), /Out of date/);
     assert.ok(enabled(html, "Make the read again"));
     assert.equal(buttons(html).some((entry) => entry.label === "Approve this read"), false, "an out-of-date read offers no Approve the server would refuse");
-    assert.match(text(html), /Made from a read of an earlier line/);
+    // The clip made from it, marked from the server's own fields (A51) with the server's sentence.
+    const clipCandidate = beat.clip.candidates[0];
+    assert.deepEqual([clipCandidate.fromRead, clipCandidate.readAssetId, clipCandidate.readMatches], [true, readId, false]);
+    assert.equal(clipOutOfDate(beat, clipCandidate.assetId), plain(clipCandidate.problem!));
+    assert.equal([...html.matchAll(/data-testid="candidate-out-of-date"/g)].length, 2, "the read and the clip are both marked");
     assert.equal(buttons(html).some((entry) => entry.label === "Approve"), false, "nor does a clip made from it");
     const oldClip = s.piece().shots[0].clip;
     assert.ok(oldClip.state !== "empty");
@@ -339,7 +371,11 @@ describe("the read step of an episode's talking beat", () => {
     const again = row(render(await s.view(s.project.id), createElement(ShotsTab)), 1);
     assert.equal((await s.beat(1)).read.state, "candidates");
     assert.equal(buttons(again).filter((entry) => entry.label === "Approve this read").length, 1);
-    assert.match(text(again), /“This key is not mine\.” .*Says an earlier line/);
+    const after = await s.beat(1);
+    assert.deepEqual(after.read.candidates.map((entry) => [entry.line, entry.matches]), [["This key is not mine.", false], ["This key was never mine.", true]], "oldest first, what each was made for");
+    assert.equal(readOutOfDate(after, readId), plain(after.read.candidates[0].problem!));
+    assert.equal(readOutOfDate(after, after.read.candidates[1].assetId), null);
+    assert.match(text(again), /“This key is not mine\.” .*Out of date Beat 1's read says "This key is not mine\."/);
     const refused = await approveBeatRead(s.project.id, s.content.id, 1, readId, s.call);
     assert.deepEqual(refused, { ok: false, message: copy.status });
   });
@@ -352,6 +388,29 @@ describe("the read step of an episode's talking beat", () => {
     const beat = await s.beat(3);
     assert.equal(beatReadCopy(beat).status, "Beat 3's read is in Avery Lane's voice, and beat 3 is now spoken by Jonah Pike. Make a new read of beat 3 and approve it.");
     assert.equal(readSource(beat).badge, "Adrian · Fish Audio", "the next read is in Jonah's voice");
+  });
+
+  test("a changed speaker marks the old read and a clip made from it, as a changed line does: no Approve on either", async () => {
+    const s = await spareKey({ runsClipsFromReads: true });
+    s.keyed();
+    const readId = await s.read(3);
+    await s.approveRead(3, readId);
+    await s.submit(await s.ok("generate_clip", { contentId: s.content.id, beatIndex: 3 }));
+    await s.revise((beats) => beats.map((beat, index) => (index === 2 ? { ...beat, speakerId: s.jonah } : beat)));
+    await s.read(3);
+    const beat = await s.beat(3);
+    // The line is the same; the speaker is not. The transcript alone could not tell this read apart.
+    assert.deepEqual(beat.read.candidates.map((entry) => [entry.line, entry.speaker?.name, entry.matches]), [
+      ["Then whose door does it open?", "Avery Lane", false],
+      ["Then whose door does it open?", "Jonah Pike", true],
+    ]);
+    assert.equal(readOutOfDate(beat, readId), "Beat 3's read is in Avery Lane's voice, and beat 3 is now spoken by Jonah Pike. Make a new read of beat 3 and approve it.");
+    assert.equal(clipOutOfDate(beat, beat.clip.candidates[0].assetId), readOutOfDate(beat, readId));
+    const html = row(render(await s.view(s.project.id), createElement(ShotsTab)), 3);
+    assert.equal(buttons(html).filter((entry) => entry.label === "Approve this read").length, 1, "only the read in Jonah's voice");
+    assert.equal(buttons(html).some((entry) => entry.label === "Approve"), false, "the clip in Avery's read offers none");
+    assert.match(text(html), /Out of date Beat 3's read is in Avery Lane's voice, and beat 3 is now spoken by Jonah Pike\./);
+    assert.match(await s.refused("approve", { kind: "voice", contentId: s.content.id, beatIndex: 3, assetId: readId }), /now spoken by Jonah Pike/, "which the server would refuse");
   });
 
   test("the speaker's voice changed since the read was approved: the step says so", async () => {
@@ -404,7 +463,8 @@ describe("the read step of an episode's talking beat", () => {
     const beat = await s.beat(2);
     assert.equal(beat.voice.source, "sample");
     assert.equal(readSource(beat).badge, "Voice sample");
-    assert.match(readSource(beat).line, /^Read in Jonah Pike's cloned voice, from Jonah Pike's voice sample\. The line is sent as written\./);
+    assert.match(readSource(beat).line, /^Read in Jonah Pike's cloned voice, from Jonah Pike's voice sample, by .+\. The line is sent as written\./);
+    assert.ok(beat.voice.recipeTitle, "the cloning recipe is named");
     assert.equal(beatReadCopy(beat).status, "Beat 2's line, read as written in Jonah Pike's cloned voice. Approve a read before the clip is made, so Jonah Pike sounds the same in every beat.");
   });
 });
@@ -465,13 +525,16 @@ describe("the clip step of an episode's talking beat", () => {
     const sent: unknown[] = [];
     await proposeBeatClip(s.project.id, s.content, 1, false, { call: (async (name: string, input: unknown) => (sent.push({ name, input }), {})) as never });
     assert.deepEqual(sent, [{ name: "generate_clip", input: { contentId: s.content.id, beatIndex: 1 } }]);
+    // With no mock preference: the purpose default, LTX 2.5 audio to video on Comfy Cloud, is priced
+    // offline from the read (A50); before A50 its estimate was refused, and these tests set the mock.
     const card = await proposeBeatClip(s.project.id, s.content, 1, false, { call: s.call });
+    assert.equal(card.recipeId, "ltx-2.5-a2v");
     assert.match(card.estimate.note, /Clip from beat 1's approved read/);
     assert.match(card.estimate.note, /^Beat 1 is planned at 4 s and its read lasts/, "the planned-versus-read sentence, as written");
   });
 
   test("an approved clip made from the read says in whose voice; the read step says the clip follows it; the row is ready", async () => {
-    const s = await spareKey();
+    const s = await spareKey({ runsClipsFromReads: true });
     s.keyed();
     await s.approveRead(1, await s.read(1));
     await s.clip(1);
@@ -486,7 +549,7 @@ describe("the clip step of an episode's talking beat", () => {
   });
 
   test("an approved clip made from an earlier read names that read's voice and offers the clip again from the approved one", async () => {
-    const s = await spareKey();
+    const s = await spareKey({ runsClipsFromReads: true });
     s.keyed();
     await s.approveRead(1, await s.read(1));
     await s.clip(1);
@@ -593,7 +656,7 @@ describe("an Ad's, a Video's, and a Short's shots board unchanged", () => {
     const view = await h.view(project.id);
     assert.equal(view.summaries[0].beatVoices, undefined);
     const html = render(view, createElement(ShotsTab));
-    assert.doesNotMatch(html, /data-testid="(beat-voice-steps|beat-read-step|beat-clip-step|beat-no-voice|reads-needed|read-slot)"/);
+    assert.doesNotMatch(html, /data-testid="(beat-voice-steps|beat-read-step|beat-clip-step|beat-no-voice|reads-needed|read-slot|candidate-out-of-date|episode-made-length|episode-length-warning)"/);
     const rows = rowButtons(html);
     assert.deepEqual(rows[0].slice(0, 3), ["More stills", "Lip-sync clip", "Another recording"], "beat 1: its approved recording lip-syncs the clip, as before");
     for (const [index, labels] of rows.entries()) {
@@ -619,7 +682,7 @@ describe("an Ad's, a Video's, and a Short's shots board unchanged", () => {
     for (const contentId of [video.id, short.id]) {
       assert.equal(view.summaries.find((entry) => entry.contentId === contentId)!.beatVoices, undefined);
       const html = render(view, createElement(ShotsTab), { selectedContentId: contentId });
-      assert.doesNotMatch(html, /data-testid="(beat-voice-steps|beat-read-step|beat-clip-step|beat-no-voice|reads-needed|read-slot)"/);
+      assert.doesNotMatch(html, /data-testid="(beat-voice-steps|beat-read-step|beat-clip-step|beat-no-voice|reads-needed|read-slot|candidate-out-of-date|episode-made-length|episode-length-warning)"/);
       for (const labels of rowButtons(html)) assert.ok(labels.some((label) => label === "Make clip" || label === "Another clip"), `${contentId === video.id ? "Video" : "Short"}: ${labels.join(", ")}`);
     }
   });

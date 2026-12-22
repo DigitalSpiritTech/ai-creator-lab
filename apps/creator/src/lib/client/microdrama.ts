@@ -295,7 +295,55 @@ export function scriptChoiceLabel(entry: ScriptEpisode, outline: readonly Outlin
 /** "4 beats · 8 s · stills 4 of 4 approved · clips 2 of 4 approved". */
 export function episodeProgress(episode: EpisodeView): string {
   const beats = `${episode.beatCount} beat${episode.beatCount === 1 ? "" : "s"}`;
-  return `${beats} · ${formatSeconds(episode.totalSeconds)} · stills ${episode.stillsApproved} of ${episode.beatCount} approved · clips ${episode.clipsApproved} of ${episode.beatCount} approved`;
+  return `${beats} · ${episodeLength(episode)} · stills ${episode.stillsApproved} of ${episode.beatCount} approved · clips ${episode.clipsApproved} of ${episode.beatCount} approved`;
+}
+
+/** How close to the limit an episode's made length counts as near it: within this many seconds. */
+export const NEAR_LIMIT_SECONDS = 15;
+
+type EpisodeLength = Pick<EpisodeView, "plannedSeconds" | "madeSeconds" | "limitSeconds" | "overLimit">;
+
+/** Whether the made length differs from the planned one enough to say both (a tenth of a second). */
+function madeDiffers(episode: EpisodeLength): boolean {
+  return Math.abs(episode.madeSeconds - episode.plannedSeconds) >= 0.05;
+}
+
+/**
+ * The episode's length (A51): "12 s" while what is made runs as planned, else "12 s planned · 14.2 s
+ * as made", the made length taking each beat's approved clip, else its approved read, else its
+ * planned seconds, as the server counts it.
+ */
+export function episodeLength(episode: EpisodeLength): string {
+  return madeDiffers(episode) ? `${formatSeconds(episode.plannedSeconds)} planned · ${formatSeconds(episode.madeSeconds)} as made` : formatSeconds(episode.plannedSeconds);
+}
+
+/** What brings an episode back under its limit, in the warnings. */
+const BRING_BACK = "To bring it back under, shorten lines or remove beats on the Script tab, then make those beats' reads and clips again.";
+
+/**
+ * The warning for an episode's made length (A51): past the limit (the server's `overLimit`), or
+ * within `NEAR_LIMIT_SECONDS` of it; null otherwise. Both say what brings it back.
+ */
+export function episodeLengthWarning(episode: EpisodeLength & { number: number }): { tone: "warn" | "muted"; text: string } | null {
+  const made = formatSeconds(episode.madeSeconds);
+  const limit = formatSeconds(episode.limitSeconds);
+  if (episode.overLimit) {
+    return { tone: "warn", text: `Episode ${episode.number} runs ${made} as made, ${formatSeconds(episode.madeSeconds - episode.limitSeconds)} past the ${limit} an episode allows. ${BRING_BACK}` };
+  }
+  const left = episode.limitSeconds - episode.madeSeconds;
+  if (left <= NEAR_LIMIT_SECONDS) {
+    return { tone: "muted", text: `Episode ${episode.number} runs ${made} as made, ${formatSeconds(left)} under the ${limit} an episode allows. Longer reads or more beats would pass it; shorter lines keep it under.` };
+  }
+  return null;
+}
+
+/**
+ * What the Export tab says before an episode that runs past its limit is exported: it will run as
+ * long as its clips, and it is not refused. Null when the episode is within the limit.
+ */
+export function episodeExportNote(episode: EpisodeLength & { number: number }): string | null {
+  if (!episode.overLimit) return null;
+  return `This export will run ${formatSeconds(episode.madeSeconds)}, past the ${formatSeconds(episode.limitSeconds)} an episode allows: it runs as long as its clips. You can export it as it is. ${BRING_BACK}`;
 }
 
 /** The number the next episode takes: one more than any outlined or planned (as `nextEpisodeNumber` does on the server). */

@@ -39,6 +39,7 @@ import {
   type SeriesDraft,
   type SeriesField,
   castChoices,
+  episodeLengthWarning,
   episodeProgress,
   episodeRows,
   linkChoices,
@@ -234,6 +235,17 @@ export function EpisodeList({ series, navigation }: { series: Series | null; nav
   );
 }
 
+/** The made length past or near the limit (A51), in plain words, with what brings it back. */
+function LengthWarning({ episode }: { episode: Parameters<typeof episodeLengthWarning>[0] }) {
+  const warning = episodeLengthWarning(episode);
+  if (!warning) return null;
+  return (
+    <p className={warning.tone === "warn" ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground"} data-testid="episode-length-warning">
+      {warning.text}
+    </p>
+  );
+}
+
 function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesNavigation }) {
   const { view } = useProject();
   // A planned episode: how many of its talking beats still need a read (A48).
@@ -250,6 +262,7 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
           )}
         </div>
         {row.state === "planned" ? <p className="text-muted-foreground">{episodeProgress(row.episode)}</p> : null}
+        {row.state === "planned" ? <LengthWarning episode={row.episode} /> : null}
         {reads ? (
           <p className="text-muted-foreground" data-testid="episode-reads">
             {reads}

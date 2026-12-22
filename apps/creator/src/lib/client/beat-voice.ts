@@ -59,6 +59,11 @@ export function voiceNow(beat: BeatVoice): string {
   return hosted ? `${hosted.label}'s voice` : `${speakerName(beat)}'s cloned voice`;
 }
 
+/** ", by Fish Audio S3 Pro voice on Comfy Router": the recipe the server would read the line with (A51), or "" when it names none. */
+export function readBy(beat: BeatVoice): string {
+  return beat.voice.recipeTitle ? `, by ${beat.voice.recipeTitle}` : "";
+}
+
 /** What the steps offer to fix a missing or unusable voice. */
 export type VoiceFix = "settings_or_assets" | "assets" | null;
 
@@ -71,9 +76,9 @@ export function readSource(beat: BeatVoice): { badge: string | null; line: strin
   const { source, hosted, note } = beat.voice;
   switch (source) {
     case "hosted":
-      return { badge: hosted ? voiceName(hosted) : null, line: `Read in ${hosted?.label ?? "the hosted voice"}, ${name}'s hosted voice. The line is sent as written.`, fix: null };
+      return { badge: hosted ? voiceName(hosted) : null, line: `Read in ${hosted?.label ?? "the hosted voice"}, ${name}'s hosted voice${readBy(beat)}. The line is sent as written.`, fix: null };
     case "sample":
-      return { badge: "Voice sample", line: [`Read in ${name}'s cloned voice, from ${name}'s voice sample. The line is sent as written.`, note ? plain(note) : ""].filter(Boolean).join(" "), fix: null };
+      return { badge: "Voice sample", line: [`Read in ${name}'s cloned voice, from ${name}'s voice sample${readBy(beat)}. The line is sent as written.`, note ? plain(note) : ""].filter(Boolean).join(" "), fix: null };
     case "unavailable":
       return { badge: hosted ? voiceName(hosted) : null, line: plain(note ?? `${name}'s voice cannot be read here.`), fix: "settings_or_assets" };
     case "none":
@@ -114,8 +119,11 @@ export interface BeatReadCopy {
 }
 
 /**
- * What the read step says, word for word. `reader` is a recipe that can read the hosted voice here
- * when the view says the voice is unavailable (only the mock, with `MOCK_RECIPES=1`, today).
+ * What the read step says, word for word. The server judges the voice by its recipe (A51), so a
+ * voice it can read is `hosted` or `sample` with the recipe named. `reader` is asked for only where
+ * the server still says `unavailable` (a hosted voice and no recipe the project, the hosted-voice
+ * route, or Settings offers for it): a recipe that fits it when named for the run (the mock, with
+ * `MOCK_RECIPES=1`, and no preference set).
  */
 export function beatReadCopy(beat: BeatVoice, reader: { title: string } | null = null): BeatReadCopy {
   const n = beat.beatIndex;
@@ -209,34 +217,27 @@ export function beatClipCopy(beat: BeatVoice, options: { stillApproved: boolean;
 }
 
 /**
- * Whether a read candidate still says the beat's line: its words (the text it was made from, kept as
- * the audio's transcript) against the line now, spacing aside. Unknown words count as current; the
- * server still checks the line and the speaker at approval. The view marks only the approved or
- * newest read stale, so an older read of an earlier line is told apart here.
+ * Why a read candidate is no longer the beat's (A51): the server's `problem` when the read was made
+ * for another line or another speaker than the beat has now (`matches` false), else null. A read
+ * the view does not list is not judged here; the server still checks it at approval.
  */
-export function readSaysLine(asset: { audio?: { transcript?: string } | null }, line: string): boolean {
-  const words = asset.audio?.transcript;
-  if (!words) return true;
-  const normal = (text: string) => text.replace(/\s+/g, " ").trim();
-  return normal(words) === normal(line);
+export function readOutOfDate(beat: BeatVoice, assetId: string): string | null {
+  const candidate = beat.read.candidates.find((entry) => entry.assetId === assetId);
+  return candidate && !candidate.matches ? plain(candidate.problem ?? `This read is not of beat ${beat.beatIndex}'s line as it is now.`) : null;
 }
-
-/** The mark on a read candidate that says an earlier line. */
-export const EARLIER_LINE = "Says an earlier line";
-
-/** The mark on a clip candidate made from a read of an earlier line. */
-export const EARLIER_READ_CLIP = "Made from a read of an earlier line";
 
 /**
- * Whether a clip candidate was made from a read that says another line than the beat's now (its
- * inputs name the read; the read's words are its transcript). The server refuses to approve such a
- * clip; a clip with no read among its inputs, or whose read is not in the view, is not judged here.
+ * Why a clip candidate is no longer the beat's (A51): the server's `problem` when it was made from a
+ * read that no longer matches the beat's line or speaker (`readMatches` false), else null. A clip
+ * not made from a read, or not in the view, is not judged here.
  */
-export function clipFromEarlierLine(asset: { provenance: { source: string; inputs?: { assetId: string }[] } }, assets: ReadonlyMap<string, { kind: string; audio?: { transcript?: string } | null }>, line: string): boolean {
-  if (asset.provenance.source !== "generated") return false;
-  const read = (asset.provenance.inputs ?? []).map((input) => assets.get(input.assetId)).find((input) => input?.kind === "audio");
-  return !!read && !readSaysLine(read, line);
+export function clipOutOfDate(beat: BeatVoice, assetId: string): string | null {
+  const candidate = beat.clip.candidates.find((entry) => entry.assetId === assetId);
+  return candidate && candidate.readMatches === false ? plain(candidate.problem ?? `This clip was made from a read that is not of beat ${beat.beatIndex}'s line as it is now.`) : null;
 }
+
+/** The badge on an out-of-date read or clip candidate; the server's sentence is shown under it. */
+export const OUT_OF_DATE = "Out of date";
 
 /** What the beat's row says in its status, for an episode's talking beat. */
 export function episodeBeatStatus(beat: BeatVoice, stillApproved: boolean, fallback: string): string {
