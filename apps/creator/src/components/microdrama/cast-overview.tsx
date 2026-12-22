@@ -9,11 +9,12 @@
 "use client";
 
 import { Unlink } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { useProject } from "@/components/project/project-context";
 import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
 import { callTool, errorMessage } from "@/lib/client/api";
+import { busyProps } from "@/lib/client/focus";
 import { castVoiceText, characterAnchorId, seriesOf, sheetStateText } from "@/lib/client/microdrama";
 
 export function CastOverview() {
@@ -35,18 +36,17 @@ function CastMember({ member, role }: { member: NonNullable<ReturnType<typeof us
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errorId = useId();
-  const button = useRef<HTMLButtonElement>(null);
 
   async function unlink() {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
       await callTool("unlink_library_item", { projectId, itemId: member.characterId }, projectId);
       await refresh();
     } catch (cause) {
+      // The button stays focusable while the request runs (D29), so the refusal is read next to it.
       setError(errorMessage(cause));
-      // The button was disabled while the request ran; give focus back so the refusal is read next to it.
-      requestAnimationFrame(() => button.current?.focus());
     } finally {
       setBusy(false);
     }
@@ -67,7 +67,7 @@ function CastMember({ member, role }: { member: NonNullable<ReturnType<typeof us
         {member.wardrobe ? <p className="text-muted-foreground">Wardrobe: {member.wardrobe}</p> : null}
         {error ? <p id={errorId} className="text-destructive" role="alert">{error}</p> : null}
       </div>
-      <Button ref={button} size="sm" variant="ghost" disabled={busy} onClick={() => void unlink()} aria-describedby={error ? errorId : undefined}>
+      <Button size="sm" variant="ghost" {...busyProps(busy)} onClick={() => void unlink()} aria-describedby={error ? errorId : undefined}>
         <Unlink /> Unlink {member.name}
       </Button>
     </li>

@@ -254,6 +254,10 @@ function ShotRow({
   host?: PanelHost;
 }) {
   const row = useRef<HTMLDivElement>(null);
+  // Where focus goes after an approval removes the pressed Approve (D29): the beat's next action.
+  const clipButton = useRef<HTMLButtonElement>(null);
+  const voiceButton = useRef<HTMLButtonElement>(null);
+  const voiceOverLineRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (focusNonce === undefined) return;
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -343,7 +347,8 @@ function ShotRow({
           {cast?.problem ? <p className="mt-1 text-xs text-destructive">{cast.problem}</p> : null}
           {voiceOverView ? (
             <div className="mt-1 space-y-1" data-testid="voice-over-status" data-state={voiceOverView.state}>
-              <p id={`voice-over-${contentId}-${shot.beatIndex}`} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              {/* Focus lands here after a voice-over approval (D29); not in the tab order. */}
+              <p ref={voiceOverLineRef} tabIndex={-1} id={`voice-over-${contentId}-${shot.beatIndex}`} className="flex flex-wrap items-center gap-2 rounded-sm text-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
                 {voiceOverProblem ? <Badge variant="outline">Out of date</Badge> : null}
                 {voiceOverLine(voiceOverView)}
               </p>
@@ -372,6 +377,7 @@ function ShotRow({
           </Button>
           {readFirst ? null : (
           <Button
+            ref={clipButton}
             size="sm"
             variant={approvedStill && !approvedClip && !clips.length && !clipPending.length ? "default" : "outline"}
             disabled={busy || !approvedStill}
@@ -383,6 +389,7 @@ function ShotRow({
           )}
           {!readFirst && (voiceOver || talkingTake) ? (
             <Button
+              ref={voiceButton}
               size="sm"
               variant={(voiceOver && approvedClip && !approvedVoice && !voices.length && !voicePending.length) || voiceOverProblem ? "default" : "outline"}
               disabled={busy || noReader}
@@ -420,13 +427,31 @@ function ShotRow({
           {stills.length || stillPending.length ? (
             <div>
               <div className="mb-1 text-xs text-muted-foreground">{slotStatus(shot.still, "still")}</div>
-              <CandidateGrid assets={stills} pending={stillPending} approvedId={approvedStill} onApprove={(asset) => approve("still", asset)} format={format} className="lg:grid-cols-3" />
+              <CandidateGrid
+                assets={stills}
+                pending={stillPending}
+                approvedId={approvedStill}
+                onApprove={(asset) => approve("still", asset)}
+                format={format}
+                className="lg:grid-cols-3"
+                // Next: the clip (an episode's talking beat: its clip step, else its read).
+                focusAfterApprove={readFirst ? [() => row.current?.querySelector<HTMLButtonElement>('[data-testid="beat-clip-step"] button') ?? null, () => row.current?.querySelector<HTMLButtonElement>('[data-testid="beat-read-step"] button') ?? null] : [() => clipButton.current]}
+              />
             </div>
           ) : null}
           {!readFirst && (clips.length || clipPending.length) ? (
             <div>
               <div className="mb-1 text-xs text-muted-foreground">{slotStatus(shot.clip, "clip")}</div>
-              <CandidateGrid assets={clips} pending={clipPending} approvedId={approvedClip} onApprove={(asset) => approve("clip", asset)} format={format} className="lg:grid-cols-3" />
+              <CandidateGrid
+                assets={clips}
+                pending={clipPending}
+                approvedId={approvedClip}
+                onApprove={(asset) => approve("clip", asset)}
+                format={format}
+                className="lg:grid-cols-3"
+                // Next on a beat with a voice-over line: the voice-over.
+                focusAfterApprove={voiceOver ? [() => voiceButton.current] : undefined}
+              />
             </div>
           ) : null}
           {!readFirst && (voices.length || voicePending.length) ? (
@@ -442,6 +467,8 @@ function ShotRow({
                 extra={voiceOverView ? (asset) => <OutOfDate problem={voiceOverCandidateOutOfDate(voiceOverView, asset.id)} /> : undefined}
                 compact
                 className="lg:grid-cols-2"
+                // An episode's voice-over: its line, which now says the approved voice-over's voice.
+                focusAfterApprove={voiceOverView ? [() => voiceOverLineRef.current] : undefined}
               />
             </div>
           ) : null}

@@ -8,7 +8,7 @@
 "use client";
 
 import { AlertTriangle, Archive, Check, Loader2, Maximize2, RefreshCw, Wand2 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { RecipePicker, useRecipeOptions } from "@/components/cards/recipe-picker";
 import { AssetMedia } from "@/components/media/asset-media";
 import { type PendingTile, useProject } from "@/components/project/project-context";
@@ -17,6 +17,7 @@ import { Button } from "@creator-lab/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@creator-lab/ui/dialog";
 import { Input } from "@creator-lab/ui/input";
 import { callTool, errorMessage } from "@/lib/client/api";
+import { type FocusTarget, busyProps, focusedControl, keepFocus } from "@/lib/client/focus";
 import type { Asset, GenerationProposal } from "@/lib/client/types";
 import { cn } from "@creator-lab/ui/utils";
 import type { ContentFormat } from "@creator-lab/core/domain/format";
@@ -41,19 +42,27 @@ export interface CandidateGridProps {
   approveDescribedBy?: string;
   /** Whether a candidate can be approved (default: every one); one that cannot shows no Approve. */
   canApprove?: (asset: Asset) => boolean;
+  /**
+   * Where keyboard focus goes after an approval removes the pressed Approve (D29), first that can take
+   * it: for example the step's next action. Then the approved card's Select, then the grid's first button.
+   */
+  focusAfterApprove?: FocusTarget[];
 }
 
 function tileClass(format: ContentFormat): string {
   return format === "16:9" ? "aspect-video" : "aspect-[9/16] max-h-64";
 }
 
-export function CandidateGrid({ assets, approvedId, approveLabel = "Approve", onApprove, inspection, pending = [], extra, compact = false, format = "9:16", className, approveDescribedBy, canApprove }: CandidateGridProps) {
+export function CandidateGrid({ assets, approvedId, approveLabel = "Approve", onApprove, inspection, pending = [], extra, compact = false, format = "9:16", className, approveDescribedBy, canApprove, focusAfterApprove }: CandidateGridProps) {
   const [selected, setSelected] = useState<string | null>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  // The grid's first button, when the card that held focus is gone (archived, or approved out of the grid).
+  const firstButton = () => grid.current?.querySelector<HTMLButtonElement>("button") ?? null;
   const [viewing, setViewing] = useState<Asset | null>(null);
   if (assets.length === 0 && pending.length === 0) return null;
   return (
     <>
-      <div className={cn("grid grid-cols-2 gap-3 lg:grid-cols-4", className)}>
+      <div ref={grid} className={cn("grid grid-cols-2 gap-3 lg:grid-cols-4", className)}>
         {pending.map((tile) => <PendingCard key={tile.id} tile={tile} compact={compact} format={format} />)}
         {assets.map((asset) => (
           <CandidateCard
@@ -68,6 +77,8 @@ export function CandidateGrid({ assets, approvedId, approveLabel = "Approve", on
             extra={extra?.(asset)}
             format={format}
             approveDescribedBy={approveDescribedBy}
+            focusAfterApprove={focusAfterApprove}
+            firstButton={firstButton}
           />
         ))}
       </div>
@@ -117,6 +128,8 @@ function CandidateCard({
   extra,
   format,
   approveDescribedBy,
+  focusAfterApprove = [],
+  firstButton,
 }: {
   asset: Asset;
   approved: boolean;
@@ -128,12 +141,15 @@ function CandidateCard({
   extra?: React.ReactNode;
   format: ContentFormat;
   approveDescribedBy?: string;
+  focusAfterApprove?: FocusTarget[];
+  firstButton: () => HTMLButtonElement | null;
 }) {
   const { refresh, propose, notify } = useProject();
   const [busy, setBusy] = useState<string | null>(null);
   const [refining, setRefining] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [swapping, setSwapping] = useState(false);
+  const selectButton = useRef<HTMLButtonElement>(null);
   const madeBy = asset.provenance.source === "generated" ? asset.provenance.recipeId : null;
   const { view: options } = useRecipeOptions(asset.projectId ?? undefined, { assetId: asset.id }, swapping);
   const recipe = asset.provenance.source === "generated" ? asset.provenance.recipeId : asset.provenance.source;
@@ -141,6 +157,10 @@ function CandidateCard({
   const audio = asset.kind === "audio";
 
   async function act(label: string, work: () => Promise<void>) {
+    if (busy !== null) return;
+    // The pressed button stays focusable while the request runs (aria-disabled), so a refusal leaves
+    // focus on it; an approval or an archive removes it, and focus goes to what replaced it.
+    const origin = focusedControl();
     setBusy(label);
     try {
       await work();
@@ -150,6 +170,8 @@ function CandidateCard({
     } finally {
       setBusy(null);
     }
+    if (label === "approve") void keepFocus(origin, [...focusAfterApprove, () => selectButton.current, firstButton]);
+    if (label === "archive") void keepFocus(origin, [firstButton]);
   }
 
   return (
@@ -178,11 +200,11 @@ function CandidateCard({
           {asset.provenance.source === "generated" && asset.provenance.mock ? <Badge variant="outline">Mock</Badge> : null}
         </div>
         <div className="flex flex-wrap gap-1">
-          <Button size="xs" variant={selected ? "secondary" : "outline"} onClick={onSelect} aria-pressed={selected}>
+          <Button ref={selectButton} size="xs" variant={selected ? "secondary" : "outline"} onClick={onSelect} aria-pressed={selected}>
             {selected ? "Selected" : "Select"}
           </Button>
           {onApprove && !approved ? (
-            <Button size="xs" disabled={busy !== null} aria-describedby={approveDescribedBy} onClick={() => void act("approve", () => onApprove(asset))}>
+            <Button size="xs" {...busyProps(busy !== null)} aria-describedby={approveDescribedBy} onClick={() => void act("approve", () => onApprove(asset))}>
               <Check /> {approveLabel}
             </Button>
           ) : null}
@@ -190,7 +212,7 @@ function CandidateCard({
             <Button
               size="xs"
               variant="ghost"
-              disabled={busy !== null}
+              {...busyProps(busy !== null)}
               onClick={() => void act("archive", async () => void (await callTool("archive_asset", { assetId: asset.id }, asset.projectId ?? undefined)))}
             >
               <Archive /> Archive

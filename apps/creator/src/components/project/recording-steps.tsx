@@ -8,7 +8,7 @@
 "use client";
 
 import { Clapperboard, Mic } from "lucide-react";
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { CandidateGrid } from "@/components/cards/candidate-grid";
 import type { PendingTile } from "@/components/project/project-context";
 import { Notice } from "@/components/shell/page-header";
@@ -47,8 +47,11 @@ export function ReadStep({ state, reads, pending, approvedId, busy, error, onMak
   const copy = readStepCopy(state);
   const voice = state.kind === "approved" ? (state.readVoice ?? state.voice) : state.voice;
   const leads = state.kind === "empty" || state.kind === "stale";
+  const section = useRef<HTMLElement>(null);
+  // After "Approve this read" (D29): the recording step's main button, the next action.
+  const nextAction = () => section.current?.parentElement?.querySelector<HTMLButtonElement>('[data-testid="recording-step"] button') ?? null;
   return (
-    <section className="space-y-2 rounded-lg border bg-card p-3" aria-labelledby={headingId} data-testid="read-step">
+    <section ref={section} className="space-y-2 rounded-lg border bg-card p-3" aria-labelledby={headingId} data-testid="read-step">
       <div className="flex flex-wrap items-center gap-2">
         <h3 id={headingId} className="text-sm font-medium">
           1. The read
@@ -69,7 +72,7 @@ export function ReadStep({ state, reads, pending, approvedId, busy, error, onMak
         </Button>
       </div>
       <StepError id={errorId} message={error} />
-      <CandidateGrid assets={reads} pending={pending} approvedId={approvedId} approveLabel="Approve this read" onApprove={onApprove} compact className="lg:grid-cols-3" approveDescribedBy={error ? errorId : undefined} />
+      <CandidateGrid assets={reads} pending={pending} approvedId={approvedId} approveLabel="Approve this read" onApprove={onApprove} compact className="lg:grid-cols-3" approveDescribedBy={error ? errorId : undefined} focusAfterApprove={[nextAction]} />
     </section>
   );
 }
