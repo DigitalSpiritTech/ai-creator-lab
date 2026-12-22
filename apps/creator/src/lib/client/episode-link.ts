@@ -10,6 +10,7 @@ import { MICRODRAMA_TOOLS } from "@creator-lab/content-microdrama";
 import type { Script } from "@creator-lab/core/domain/script";
 import { callTool, errorMessage } from "@/lib/client/api";
 import { MICRODRAMA_COPY } from "@/lib/client/microdrama";
+import { plain } from "@/lib/client/plain";
 
 type Call = typeof callTool;
 
@@ -30,7 +31,7 @@ export async function tieAfterFirstSave(projectId: string, episodeNumber: number
     await tieScript(projectId, episodeNumber, script.id, call);
     return { ok: true, text: MICRODRAMA_COPY.linked(episodeNumber) };
   } catch (cause) {
-    return { ok: false, text: `Not tied to episode ${episodeNumber}: ${errorMessage(cause)}` };
+    return { ok: false, text: `Not tied to episode ${episodeNumber}: ${plain(errorMessage(cause))}` };
   }
 }
 

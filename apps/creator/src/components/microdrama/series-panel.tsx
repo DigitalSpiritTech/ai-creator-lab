@@ -16,7 +16,8 @@ import { FilePlus2, FileText, Link2, Plus, Save, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 import type { PanelProps } from "@creator-lab/core/registry";
 import { MICRODRAMA_PANELS, MICRODRAMA_TOOLS } from "@creator-lab/content-microdrama";
-import { readsNeededText } from "@/lib/client/beat-voice";
+import { outOfDateClips, readsNeededText } from "@/lib/client/beat-voice";
+import { plain } from "@/lib/client/plain";
 import type { Series } from "@creator-lab/content-microdrama/series";
 import { VersionHistory } from "@/components/project/documents-tab";
 import { useProject } from "@/components/project/project-context";
@@ -247,9 +248,27 @@ function LengthWarning({ episode }: { episode: Parameters<typeof episodeLengthWa
 }
 
 function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesNavigation }) {
-  const { view } = useProject();
-  // A planned episode: how many of its talking beats still need a read (A48).
-  const reads = row.state === "planned" ? readsNeededText(view.summaries.find((entry) => entry.contentId === row.episode.contentId)?.beatVoices) : null;
+  const { view, projectId, refresh } = useProject();
+  // A planned episode: how many of its talking beats still need a read (A48), and its out-of-date clips (A53).
+  const voices = row.state === "planned" ? view.summaries.find((entry) => entry.contentId === row.episode.contentId)?.beatVoices : undefined;
+  const reads = row.state === "planned" ? readsNeededText(voices) : null;
+  const [untieError, setUntieError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const errorId = useId();
+
+  /** Unties an outlined episode's script (`microdrama_link_script` with scriptId null); the script is kept. */
+  async function untie() {
+    setBusy(true);
+    setUntieError(null);
+    try {
+      await tieScript(projectId, row.number, null);
+      await refresh();
+    } catch (cause) {
+      setUntieError(plain(errorMessage(cause)));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <li className="flex flex-wrap items-start gap-3 rounded-lg border p-3 text-xs" data-testid="episode-row" data-state={row.state}>
       <div className="min-w-0 flex-1 space-y-1">
@@ -261,7 +280,7 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
             <Badge variant="outline">{row.state === "script" ? COPY.scriptNotPlanned : COPY.noScript}</Badge>
           )}
         </div>
-        {row.state === "planned" ? <p className="text-muted-foreground">{episodeProgress(row.episode)}</p> : null}
+        {row.state === "planned" ? <p className="text-muted-foreground">{episodeProgress(row.episode, outOfDateClips(voices).length)}</p> : null}
         {row.state === "planned" ? <LengthWarning episode={row.episode} /> : null}
         {reads ? (
           <p className="text-muted-foreground" data-testid="episode-reads">
@@ -279,15 +298,26 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
             </Button>
           </>
         ) : row.state === "script" ? (
-          <Button size="sm" variant="outline" onClick={() => navigation.openScript({ scriptId: row.scriptId })}>
-            <FileText /> {COPY.openScript(row.number)}
-          </Button>
+          <>
+            <Button size="sm" variant="outline" onClick={() => navigation.openScript({ scriptId: row.scriptId })}>
+              <FileText /> {COPY.openScript(row.number)}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void untie()} title={COPY.untieHint(row.number)} aria-describedby={untieError ? errorId : undefined}>
+              {COPY.untie}
+              <span className="sr-only">{` episode ${row.number}'s script`}</span>
+            </Button>
+          </>
         ) : (
           <Button size="sm" variant="outline" onClick={() => navigation.openScript({ newEpisode: { number: row.number, title: row.title } })}>
             <FilePlus2 /> {COPY.writeScript(row.number)}
           </Button>
         )}
       </div>
+      {untieError ? (
+        <p id={errorId} className="basis-full text-destructive" role="alert">
+          {untieError}
+        </p>
+      ) : null}
     </li>
   );
 }
@@ -327,8 +357,8 @@ function LooseScript({ entry, navigation }: { entry: ScriptEpisode; navigation: 
       await tieScript(projectId, chosen, entry.scriptId);
       await refresh();
     } catch (cause) {
-      // The server's sentence, where the choice was made.
-      setError(errorMessage(cause));
+      // The server's sentence, where the choice was made, in the UI's words.
+      setError(plain(errorMessage(cause)));
     } finally {
       setBusy(false);
     }
@@ -372,7 +402,7 @@ export function AddEpisode({ series, revision }: { series: Series | null; revisi
   const { projectId, view, refresh } = useProject();
   const [draft, setDraft] = useState({ title: "", hook: "", cliffhanger: "", synopsis: "", scriptId: "" });
   const [busy, setBusy] = useState(false);
-  const [errors, setErrors] = useState<PlacedErrors<AddEpisodeField> | null>(null);
+  const [errors, setErrors] = useState<(PlacedErrors<AddEpisodeField> & { lead: string | null }) | null>(null);
   const statusId = useId();
   const number = nextNumber(series, view.episodes ?? []);
   const loose = looseScripts(view.scriptEpisodes ?? []);
@@ -433,7 +463,7 @@ export function AddEpisode({ series, revision }: { series: Series | null; revisi
         <Button type="submit" size="sm" variant="outline" disabled={busy || blocked !== null} aria-describedby={statusId}>
           <Plus /> {COPY.addButton(number)}
         </Button>
-        <GeneralErrors id={statusId} errors={errors?.general ?? []} fallback={blocked ?? (errors && Object.keys(errors.fields).length ? COPY.notAdded : "")} />
+        <GeneralErrors id={statusId} errors={errors?.general ?? []} fallback={blocked ?? (errors && Object.keys(errors.fields).length ? (errors.lead ?? COPY.notAdded) : "")} />
       </div>
     </form>
   );

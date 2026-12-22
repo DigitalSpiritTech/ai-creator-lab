@@ -16,6 +16,7 @@ import { EmptyState, Notice } from "@/components/shell/page-header";
 import { Button } from "@creator-lab/ui/button";
 import { Input } from "@creator-lab/ui/input";
 import { Textarea } from "@creator-lab/ui/textarea";
+import { plain } from "@/lib/client/plain";
 import { callTool, errorMessage } from "@/lib/client/api";
 import { bibleFields } from "@/lib/client/library";
 import type { CharacterItem } from "@/lib/client/types";
@@ -270,6 +271,8 @@ export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind
   const { projectId, refresh, notify } = useProject();
   const [listing, setListing] = useState<{ current: number | null; versions: DocumentVersion[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** A refused restore: the server's sentence, by the Restore that was pressed. */
+  const [refused, setRefused] = useState<{ version: number; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -285,6 +288,7 @@ export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind
   async function restore(version: number) {
     if (!window.confirm(`Restore version ${version}? It is saved as the newest version; nothing is deleted.`)) return;
     setBusy(true);
+    setRefused(null);
     try {
       const result = await callTool<{ document: DocumentVersion; skippedAssetIds: string[] }>("restore_document_version", { kind, subjectId, version }, projectId);
       notify(
@@ -293,7 +297,7 @@ export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind
       );
       await refresh();
     } catch (cause) {
-      setError(errorMessage(cause));
+      setRefused({ version, text: plain(errorMessage(cause)) });
     } finally {
       setBusy(false);
     }
@@ -308,7 +312,7 @@ export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind
       {listing && listing.versions.length === 0 ? <p className="text-muted-foreground">Nothing saved yet.</p> : null}
       <ul className="space-y-1.5">
         {[...(listing?.versions ?? [])].reverse().map((version) => (
-          <li key={version.version} className={cn("flex items-start gap-2", version.version === listing?.current && "font-medium")}>
+          <li key={version.version} className={cn("flex flex-wrap items-start gap-2", version.version === listing?.current && "font-medium")}>
             <span className="shrink-0 tabular-nums">v{version.version}</span>
             <span className="min-w-0 flex-1">
               <span className="text-muted-foreground">
@@ -320,10 +324,21 @@ export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind
             {version.version === listing?.current ? (
               <span className="shrink-0 text-muted-foreground">current</span>
             ) : (
-              <Button size="xs" variant="ghost" disabled={busy} onClick={() => void restore(version.version)}>
-                <RotateCcw /> Restore
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void restore(version.version)}
+                aria-describedby={refused?.version === version.version ? `restore-refused-${subjectId}-${version.version}` : undefined}
+              >
+                <RotateCcw /> Restore<span className="sr-only"> version {version.version}</span>
               </Button>
             )}
+            {refused?.version === version.version ? (
+              <p id={`restore-refused-${subjectId}-${version.version}`} className="basis-full text-destructive" role="alert">
+                {refused.text}
+              </p>
+            ) : null}
           </li>
         ))}
       </ul>

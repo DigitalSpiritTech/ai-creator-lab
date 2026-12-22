@@ -28,7 +28,7 @@ import { type ContentPiece, PIECE_LABELS, type Shot, type ShortPath, type Slot }
 import type { ContentFormat } from "@creator-lab/core/domain/format";
 import { GROUP_SHOTS_ABOVE, PATH_HINTS, aspectClass, formatSeconds, groupBySection, pieceTotals } from "@/lib/client/video";
 import { MICRODRAMA_COPY, episodeLabel, episodeLength, episodeLengthWarning } from "@/lib/client/microdrama";
-import { beatVoiceOf, episodeBeatStatus, readsNeededText } from "@/lib/client/beat-voice";
+import { beatVoiceOf, episodeBeatStatus, outOfDateClips, readsNeededText } from "@/lib/client/beat-voice";
 import { BeatVoiceSteps } from "@/components/microdrama/beat-voice-steps";
 import type { PanelHost, PanelProps } from "@creator-lab/core/registry";
 import type { ProjectView } from "@/lib/client/types";
@@ -93,7 +93,10 @@ export function ShotsTab({ host }: Partial<PanelProps>) {
   const totals = pieceTotals(content.type, content.shots.map((shot) => ({ durationSeconds: beats[shot.beatIndex - 1]?.durationSeconds ?? 0 })));
   const focus = focusedBeat?.contentId === content.id ? focusedBeat : null;
   // An episode: how many talking beats still need a read.
-  const reads = content.type === "episode" ? readsNeededText(view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices) : null;
+  const beatVoices = content.type === "episode" ? view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices : undefined;
+  const reads = content.type === "episode" ? readsNeededText(beatVoices) : null;
+  // An episode's approved clips the server says are out of date (A53): not counted as done.
+  const staleClips = new Set(outOfDateClips(beatVoices).map((beat) => beat.beatIndex));
   // An episode: its length as made beside the planned one, and a warning past or near the limit (A51).
   const episodeView = content.type === "episode" ? view.episodes?.find((entry) => entry.contentId === content.id) : undefined;
   const lengthWarning = episodeView ? episodeLengthWarning(episodeView) : null;
@@ -139,7 +142,7 @@ export function ShotsTab({ host }: Partial<PanelProps>) {
       {script && script.version !== content.scriptVersion ? (
         <Notice tone="warn">The script has a newer version ({script.version}). Update the shots from the Script tab.</Notice>
       ) : null}
-      {content.shots.length > GROUP_SHOTS_ABOVE ? <SectionGroups key={content.id} content={content} beats={beats} render={rows} focusBeat={focus?.beatIndex} /> : rows(content.shots)}
+      {content.shots.length > GROUP_SHOTS_ABOVE ? <SectionGroups key={content.id} content={content} beats={beats} render={rows} focusBeat={focus?.beatIndex} staleClips={staleClips} /> : rows(content.shots)}
     </div>
   );
 }
@@ -160,7 +163,10 @@ function SectionGroups({
   beats,
   render,
   focusBeat,
+  staleClips,
 }: {
+  /** Beats whose approved clip is out of date (an episode's, A53): not counted as approved. */
+  staleClips?: ReadonlySet<number>;
   content: ContentPiece;
   beats: readonly { section?: string; durationSeconds: number }[];
   render: (shots: Shot[]) => React.ReactNode;
@@ -190,7 +196,7 @@ function SectionGroups({
       </div>
       {groups.map((group) => {
         const expanded = open.has(group.first);
-        const ready = group.items.filter((shot) => shot.clip.state === "approved").length;
+        const ready = group.items.filter((shot) => shot.clip.state === "approved" && !staleClips?.has(shot.beatIndex)).length;
         return (
           <section key={group.first} className="rounded-xl border" data-testid="section-group">
             <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm" onClick={() => toggle(group.first)} aria-expanded={expanded}>
