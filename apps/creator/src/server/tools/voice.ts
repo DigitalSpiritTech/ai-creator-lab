@@ -357,7 +357,11 @@ export const generateVoiceOver = defineTool({
     }
     const { sample } = await ensureVoiceSample(context, input.projectId, character, choice.unsampled);
     const lead = [beatLead, choice.note, limitNote].filter(Boolean).join(" ");
-    const sampled = recordsVoice && shot?.kind === "speech" ? { shot: { ...shot, voice: { kind: "sample" as const, assetId: sample.id } } } : {};
+    // A clone made while the speaker has a hosted voice stands in for it (A58): it matches while that
+    // hosted voice is the speaker's, and a clone made before a hosted voice was set does not.
+    const hosted = character.bible.references.providerVoice;
+    const standsInFor = hosted ? { standsInFor: { provider: hosted.provider, id: hosted.id, label: hosted.label } } : {};
+    const sampled = recordsVoice && shot?.kind === "speech" ? { shot: { ...shot, voice: { kind: "sample" as const, assetId: sample.id, ...standsInFor } } } : {};
     return buildProposal(context, { ...base, ...sampled, recipeId: choice.recipeId, references: [{ role: "voice", assetId: sample.id }], ...(lead ? { lead } : {}) });
   },
 });

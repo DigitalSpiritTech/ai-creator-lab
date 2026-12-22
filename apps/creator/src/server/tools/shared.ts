@@ -53,8 +53,10 @@ export function archiveUnselected(store: Store, assetIds: string[], now: number)
   return archived;
 }
 
-export function requireActiveAsset(store: Store, assetId: string, kinds: Asset["kind"][]): Asset {
+export function requireActiveAsset(store: Store, assetId: string, kinds: Asset["kind"][], ownerId?: string): Asset {
   const asset = store.assets.getRequired(assetId);
+  // Another owner's asset is not found, as if it did not exist (A36).
+  if (ownerId !== undefined && asset.ownerId !== ownerId) fail("not_found", "This asset could not be found.");
   if (asset.state.state !== "active") fail("invalid", "Restore this asset before using it.");
   if (!kinds.includes(asset.kind)) fail("invalid", `Choose a ${kinds.join(" or ")} asset.`);
   return asset;

@@ -28,6 +28,7 @@ import type { Store } from "@/server/store";
 import type { ToolContext } from "@/server/tools/registry";
 import { ownerOf, requireGeneration } from "@/server/tools/registry";
 import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput, readTake, speechClipLength } from "@/server/tools/chain";
+import { assertEpisodeSlotDoor } from "@/server/tools/beat-read";
 import { linkedReferenceIds, referenceableIn } from "@/server/tools/shared";
 import { sampleRefusal, sampleSkipNote, slotsFor, voiceSampleOf } from "@/server/tools/voice-sample";
 
@@ -431,6 +432,7 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
     if (!piece.slots[spec.target.slot]) fail("invalid", `This ${piece.type} has no ${spec.target.slot} slot. Its slots: ${Object.keys(piece.slots).join(", ")}.`);
   }
   const assets = referenceAssets(context, spec.projectId, spec.references, spec.capability);
+  episodeSlotDoor(context.store, spec, assets);
   const voice = await voiceSampleOf(context, assets, spec.capability, spec.slots);
   const images = imageAssets(assets, spec.capability).length;
   const picked = await proposalRecipe(context, spec, images, voice);
@@ -479,6 +481,21 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
     target: spec.target,
     estimate,
   });
+}
+
+/**
+ * An episode's sound comes only from the tools made for it (A58): a card for a beat's `voice` slot
+ * or a talking beat's audio-driven `clip` that was not built by `generate_voice_over` or
+ * `generate_clip` is refused here, naming the tool to use. Every other piece passes unchanged.
+ */
+function episodeSlotDoor(store: Store, spec: ProposalSpec, assets: Asset[]): void {
+  const { target } = spec;
+  if (target.kind !== "shot" || (target.slot !== "voice" && target.slot !== "clip")) return;
+  const content = store.content.get(target.contentId);
+  if (!content || content.type !== "episode") return;
+  const beat = store.scripts.get(content.scriptId, content.scriptVersion)?.beats[target.beatIndex - 1];
+  if (!beat) return;
+  assertEpisodeSlotDoor(content, beat, { slot: target.slot, capability: spec.capability, specKind: shotOf(spec).kind, drivenByAudio: assets.some((asset) => asset.kind === "audio") });
 }
 
 /** Every segment of a chained recording priced by the executor, as one estimate for the card. */

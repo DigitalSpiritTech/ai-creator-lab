@@ -219,6 +219,22 @@ describe("delete everywhere", () => {
     return { still, clip, content, record, character, graph: { libraryItems: [character], links: [], contents: [content], exports: [record], assets: [still, clip] } };
   }
 
+  test("an approved voice leaves its slot and is named broken on the shot (A58); a voice candidate leaves the list", () => {
+    const { content, graph } = graphWithExport();
+    const read = asset({ projectId: content.projectId, kind: "audio", mime: "audio/wav", relativePath: "media/read.wav", audio: { durationSeconds: 2, codec: "pcm_s16le" }, width: 0, height: 0 });
+    const other = asset({ projectId: content.projectId, kind: "audio", mime: "audio/wav", relativePath: "media/other.wav", audio: { durationSeconds: 2, codec: "pcm_s16le" }, width: 0, height: 0 });
+    let voiced = addCandidates(content, 1, "voice", [read.id, other.id], NOW);
+    voiced = approveCandidate(voiced, 1, "voice", read.id, NOW).content;
+    const withVoice = { ...graph, contents: [voiced], assets: [...graph.assets, read, other] };
+    const plan = planDeleteEverywhere(withVoice, read, { force: false, now: NOW });
+    assert.deepEqual(plan.contents[0].shots[0].voice, { state: "open", candidateIds: [other.id], selectedId: null });
+    assert.deepEqual(plan.contents[0].shots[0].brokenAssetIds, [read.id]);
+    assert.equal(plan.contents[0].shots[0].clip.state, "approved", "the clip is left for the tools layer to judge");
+    const candidate = planDeleteEverywhere(withVoice, other, { force: false, now: NOW });
+    assert.deepEqual(candidate.contents[0].shots[0].voice, { state: "approved", candidateIds: [read.id], assetId: read.id, approvedAt: NOW });
+    assert.deepEqual(candidate.contents[0].shots[0].brokenAssetIds, []);
+  });
+
   test("refuses when an export depends on the asset unless forced, then marks dependents broken", () => {
     const { clip, graph } = graphWithExport();
     assert.throws(() => planDeleteEverywhere(graph, clip, { force: false, now: NOW }), (e) => code(e) === "conflict");

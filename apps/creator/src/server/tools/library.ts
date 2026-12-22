@@ -111,7 +111,7 @@ export const selectReference = defineTool({
       const { store, now } = context;
       const time = now();
       const current = requireCharacter(context, input.characterId);
-      const asset = requireActiveAsset(store, input.assetId, input.slot === "voice" ? ["audio"] : ["image"]);
+      const asset = requireActiveAsset(store, input.assetId, input.slot === "voice" ? ["audio"] : ["image"], ownerOf(context));
       const character = store.library.update(setCharacterReference(current, input.slot, asset, time)) as CharacterItem;
       const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, jobSiblings(store, asset), time) : [];
       return { character, archivedAssetIds };
@@ -158,7 +158,7 @@ export const saveProduct = defineTool({
     context.store.transaction(() => {
       const { store, now, newId } = context;
       const time = now();
-      for (const assetId of input.product.imageAssetIds ?? []) requireActiveAsset(store, assetId, ["image"]);
+      for (const assetId of input.product.imageAssetIds ?? []) requireActiveAsset(store, assetId, ["image"], ownerOf(context));
       let product: ProductItem;
       if (input.productId) {
         const current = requireProduct(context, input.productId);
@@ -305,7 +305,7 @@ export const createSetTool = defineTool({
     context.store.transaction(() => {
       const { store, now, newId } = context;
       const time = now();
-      for (const assetId of input.set.imageAssetIds ?? []) requireActiveAsset(store, assetId, ["image"]);
+      for (const assetId of input.set.imageAssetIds ?? []) requireActiveAsset(store, assetId, ["image"], ownerOf(context));
       const set = store.library.create(createSet(newId(), input.set, time, ownerOf(context))) as SetItem;
       if (!input.projectId) return { set, link: null };
       store.projects.getRequired(input.projectId);

@@ -130,7 +130,21 @@ describe("a read records its voice, and a clip follows the beat's approved read 
     assert.match(beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: hosted }, now({ hosted: ADRIAN, sampleAssetId: null }), nameOf)!, /is now Adrian/);
     assert.match(beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: hosted }, now({ hosted: null, sampleAssetId: "s1" }), nameOf)!, /no longer has a hosted voice/);
     const sample = { kind: "sample" as const, assetId: "s1" };
-    assert.equal(beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: sample }, now({ hosted: SARAH, sampleAssetId: "s1" }), nameOf), null, "a sample read stays while the sample is the speaker's");
+    // A58: one voice per character. A clone made before a hosted voice was set is out of date once it is;
+    // a clone made in place of the hosted voice the speaker has now (a stand-in) is not.
+    assert.equal(beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: sample }, now({ hosted: null, sampleAssetId: "s1" }), nameOf), null, "a sample read stays while the sample is the speaker's only voice");
+    assert.equal(
+      beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: sample }, now({ hosted: SARAH, sampleAssetId: "s1" }), nameOf),
+      "Beat 1's read was cloned from Avery Lane's voice sample, and Avery Lane's voice is now Sarah, so the read no longer matches Avery Lane's voice. Make a new read of beat 1 (generate_voice_over with beatIndex 1) and approve it.",
+    );
+    const standIn = { ...sample, standsInFor: { provider: SARAH.provider, id: SARAH.id, label: "Sarah" } };
+    assert.equal(beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: standIn }, now({ hosted: SARAH, sampleAssetId: "s1" }), nameOf), null, "a stand-in for the hosted voice the speaker has");
+    assert.equal(beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: standIn }, now({ hosted: null, sampleAssetId: "s1" }), nameOf), null, "a stand-in once the hosted voice is cleared: the sample is the voice");
+    assert.equal(
+      beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: standIn }, now({ hosted: ADRIAN, sampleAssetId: "s1" }), nameOf),
+      "Beat 1's read was cloned from Avery Lane's voice sample in place of Sarah, and Avery Lane's voice is now Adrian, so the read no longer matches Avery Lane's voice. Make a new read of beat 1 (generate_voice_over with beatIndex 1) and approve it.",
+    );
+    assert.match(beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: standIn }, now({ hosted: SARAH, sampleAssetId: "s2" }), nameOf)!, /earlier voice sample of Avery Lane's/);
     assert.equal(
       beatReadProblem({ beatIndex: 1, line: "Hi.", speakerId: "a", voice: sample }, now({ hosted: null, sampleAssetId: "s2" }), nameOf),
       "Beat 1's read was cloned from an earlier voice sample of Avery Lane's, and Avery Lane's voice sample has changed since, so the read no longer matches Avery Lane's voice. Make a new read of beat 1 (generate_voice_over with beatIndex 1) and approve it.",
