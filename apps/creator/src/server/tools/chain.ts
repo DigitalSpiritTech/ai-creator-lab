@@ -9,6 +9,7 @@
 import {
   type ChainPlan,
   LENGTH_LABELS,
+  LENGTH_TOLERANCE_SECONDS,
   type LengthStrategy,
   type ReadCutPlan,
   type ReadPause,
@@ -132,6 +133,39 @@ function chainableSpec(shot: ShotSpec): ClipSpec | undefined {
   return undefined;
 }
 
+/** The pause left after the voice in a lip-synced clip (generate_clip mode speech). */
+export const SPEECH_BREATH_SECONDS = 0.4;
+
+/**
+ * A lip-synced clip's length on the recipe that makes it (A52). generate_clip in mode speech asks for
+ * the voice plus a breath ({@link SPEECH_BREATH_SECONDS}, within the beat); when the voice alone is
+ * one run of this recipe but the breath would push it into a second, the breath is shortened to what
+ * fits, so a 4.5 s line in a 5 s beat is one run of Wan 2.2 S2V (4.813 s) rather than two chained
+ * segments. A length asked for past the breath is kept, and a voice longer than one run still chains.
+ * Returns the length and a sentence for the card, or undefined when the length stands.
+ */
+export function speechClipLength(
+  context: ToolContext,
+  args: { recipe: Recipe; shot: ShotSpec; durationSeconds: number | undefined; assets: Asset[] },
+): { durationSeconds: number; note: string } | undefined {
+  const { recipe, shot, durationSeconds } = args;
+  if (shot.kind !== "clip" || shot.mode !== "speech" || recipe.capability !== "speech_to_video" || durationSeconds === undefined) return undefined;
+  const voice = args.assets.find((asset) => asset.kind === "audio")?.audio?.durationSeconds;
+  if (voice === undefined || durationSeconds <= voice || durationSeconds - voice > SPEECH_BREATH_SECONDS + 0.01) return undefined;
+  const graphs = { customGraphs: customGraphs(context, recipe) };
+  if (resolveLengthStrategy(recipe, durationSeconds, graphs).kind !== "chained") return undefined;
+  const one = resolveLengthStrategy(recipe, voice, graphs);
+  if (one.kind !== "native") return undefined;
+  // One run's stated length, to the millisecond (Wan 2.2 S2V: 77 frames at 16 fps, 4.813 s, still 77 frames).
+  const fitted = Math.max(voice, Math.floor(one.maxSeconds * 1000) / 1000);
+  if (resolveLengthStrategy(recipe, fitted, graphs).kind !== "native") return undefined;
+  const pause = fitted - voice;
+  return {
+    durationSeconds: fitted,
+    note: `The voice lasts ${voice.toFixed(2)} s; the pause after it is ${pause >= 0.005 ? `shortened to ${pause.toFixed(2)} s` : "left out"} so the clip is one run (${fitted.toFixed(2)} s).`,
+  };
+}
+
 /**
  * Refuses a video proposal longer than one run of its recipe that is not a clip or talking-recording
  * spec (a hand-written prompt through propose_candidates): only those know the line to split into segments.
@@ -156,7 +190,7 @@ export function chainedTake(
   const spec = chainableSpec(args.shot);
   if (!spec) return undefined;
   const seconds = args.durationSeconds ?? spec.durationSeconds;
-  const strategy = resolveLengthStrategy(args.recipe, seconds, { customGraphs: customGraphs(context, args.recipe) });
+  let strategy = resolveLengthStrategy(args.recipe, seconds, { customGraphs: customGraphs(context, args.recipe) });
   if (strategy.kind === "unsupported") fail("invalid", args.shot.kind === "take" ? `${strategy.reason} This talking recording is ${seconds} s.` : strategy.reason);
   if (strategy.kind !== "chained") return undefined;
   // The mock always makes a real recording for a talking-recording target, so it chains without MOCK_VIDEO.
@@ -168,8 +202,16 @@ export function chainedTake(
   // Speech to video follows the recording it was given; image to video uses the beat's approved voice-over as its audio.
   const spine = spec.mode === "speech" ? voiceReference : spec.beat.type === "talking" ? approvedVoice(context, args.target) : null;
   if (strategy.drive === "audio" && !spine) fail("invalid", "A speech to video clip follows a voice recording; approve one for this beat first.");
+  // A52: a chain driven by the voice is stitched at its planned length, so the plan must reach the
+  // end of the voice. A plan may come out up to half a second short of the length asked; when the
+  // length asked covers the voice but the plan does not, it is planned again to cover the voice.
+  const voiceSeconds = spine?.audio?.durationSeconds;
+  if (strategy.drive === "audio" && voiceSeconds !== undefined && voiceSeconds > strategy.plan.totalSeconds && voiceSeconds <= seconds + 1e-9) {
+    const covering = resolveLengthStrategy(args.recipe, Math.min(MAX_TAKE_SECONDS, voiceSeconds + LENGTH_TOLERANCE_SECONDS), { customGraphs: customGraphs(context, args.recipe) });
+    if (covering.kind === "chained" && covering.plan.totalSeconds >= voiceSeconds) strategy = covering;
+  }
   if (spine?.audio && spine.audio.durationSeconds > strategy.plan.totalSeconds + 0.05) {
-    fail("invalid", `The beat's voice recording lasts ${spine.audio.durationSeconds.toFixed(1)} s; a ${strategy.plan.totalSeconds.toFixed(1)} s clip would cut it. Make the clip at least ${Math.ceil(spine.audio.durationSeconds + 0.4)} s.`);
+    fail("invalid", `The beat's voice recording lasts ${spine.audio.durationSeconds.toFixed(1)} s; a ${strategy.plan.totalSeconds.toFixed(1)} s clip would cut it. Make the clip at least ${Math.ceil(spine.audio.durationSeconds + SPEECH_BREATH_SECONDS)} s.`);
   }
   const identity = maxImages(args.recipe) >= 2 && spec.beat.type === "talking" ? identityReference(context, args.projectId) : null;
   const rendered = renderChain(spec, strategy.plan, args.recipe, serverPlugins.renderers());

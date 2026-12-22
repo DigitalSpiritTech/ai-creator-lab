@@ -316,9 +316,22 @@ async function writtenRef(deps: RunDeps, relativePath: string): Promise<{ relati
   return { relativePath, sha256: sha256(await readFile(resolveMediaPath(deps.store.dataDir, relativePath))) };
 }
 
-/** The frames a segment of a hard-cut join keeps: its slice of the read at the clip's frame rate. */
+/**
+ * The frames a segment keeps when it follows a slice of a recording: its slice at the clip's frame
+ * rate. A hard-cut join (a read) and an audio-driven crossfade chain (A52) both keep exactly this
+ * many; a recipe that covers its slice makes a few more, and those are never shown.
+ */
 function keptFrames(segment: Pick<ChainSegment, "durationSeconds">, fps: number): number {
   return Math.max(1, Math.round(segment.durationSeconds * fps));
+}
+
+/**
+ * Whether a chain's segments are trimmed to their planned length: a recording made from a read (hard
+ * cuts) and any chain driven by a voice recording (A52), since each segment's picture must stay on
+ * its slice of the voice. A chain driven by the previous frame keeps every frame the model made.
+ */
+function trimsToSlice(chain: Pick<Chain, "join" | "drive">): boolean {
+  return chain.join === "cut" || chain.drive === "audio";
 }
 
 /** Writes what a segment starts from: the previous segment's handover frame, and its slice of the voice recording. */
@@ -328,8 +341,9 @@ async function prepareSegment(deps: RunDeps, chain: Chain, segment: ChainSegment
     const previous = current.segments[segment.index - 2];
     const asset = liveAsset(deps, previous.assetId, `Segment ${previous.index}`);
     const relativePath = `media/${chain.id}-segment-${segment.index}-start.png`;
-    // A hard-cut join starts from the last frame the previous segment keeps (its slice), not its last frame.
-    const frames = chain.join === "cut" ? Math.min(asset.video!.frameCount, keptFrames(previous, asset.video!.frameRate)) : asset.video!.frameCount;
+    // A segment that follows a slice starts from the previous segment's kept frames (its slice), not
+    // its last frame: the frame before the crossfade begins, or the last kept frame at a hard cut.
+    const frames = trimsToSlice(chain) ? Math.min(asset.video!.frameCount, keptFrames(previous, asset.video!.frameRate)) : asset.video!.frameCount;
     await extractHandoverFrame(resolveMediaPath(deps.store.dataDir, asset.relativePath), { frames, fps: asset.video!.frameRate }, chain.overlapSeconds, resolveMediaPath(deps.store.dataDir, relativePath));
     current = saveSegment(deps, current, segment.index, { startFrame: await writtenRef(deps, relativePath) });
   }
@@ -455,6 +469,36 @@ export function seamNotice(seams: SeamReport[]): string | null {
   return `Seam check: ${parts.join("; ")}. Look at those moments before approving; generating again makes every segment anew.`.slice(0, 600);
 }
 
+/**
+ * The lengths a chain driven by the voice is stitched at (A52), so that each segment's picture starts
+ * on its slice of the voice: by its slice, never by what the model made. A recipe that covers its
+ * slice (LTX 2.5 audio to video, Wan 2.2 S2V) returns up to a few frames more, and placing segments
+ * by that length pushed every later segment after its sound, more with each seam.
+ *
+ * The crossfade is already in the slices: the plan starts slice k+1 at slice k's start plus its
+ * length less the crossfade, so the two segments share that stretch of voice and both follow it
+ * while one fades into the other. Each crossfade therefore begins where the next slice does, and
+ * the stitch ends at the plan's total, the end of the last slice, so the voice is never cut; the
+ * frames a segment has past its slice are dropped by the crossfade (and the last one's by the
+ * stitch's length).
+ *
+ * The stitch takes lengths, and the crossfade offsets are their running sums less the crossfades, so
+ * the lengths are chosen to put each offset on the frame nearest its slice's start: an offset between
+ * two frames is resampled onto the frame grid, and the bundled FFmpeg's xfade then showed the
+ * incoming segment up to a frame and a half late. On a whole frame it starts there, within half a
+ * frame of its slice.
+ */
+function sliceLengths(chain: Pick<Chain, "segments" | "overlapSeconds">, fps: number): number[] {
+  const { segments, overlapSeconds: overlap } = chain;
+  const last = segments[segments.length - 1];
+  const total = last.startSeconds + last.durationSeconds;
+  const offsets = segments.slice(1).map((segment) => Math.round(segment.startSeconds * fps) / fps);
+  return segments.map((_, position) => {
+    if (position === segments.length - 1) return total - offsets[position - 1];
+    return offsets[position] - (position === 0 ? 0 : offsets[position - 1]) + overlap;
+  });
+}
+
 /** Stitches every segment, checks the seams, and commits the recording as one candidate where the proposal aimed it. */
 async function stitchChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
   if (chain.join === "cut") return joinChain(deps, chain);
@@ -470,16 +514,18 @@ async function stitchChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
   const relativePath = `media/${assetId}.mp4`;
   const posterPath = `media/${assetId}-poster.png`;
   const absolute = resolveMediaPath(deps.store.dataDir, relativePath);
+  const fps = Math.round(first.video!.frameRate);
+  const lengths = chain.drive === "audio" ? sliceLengths(chain, fps) : segments.map((asset) => asset.video!.durationSeconds);
   let stitched;
   let seams: SeamReport[];
   try {
     stitched = await stitchTake({
-      segments: segments.map((asset) => ({ path: resolveMediaPath(deps.store.dataDir, asset.relativePath), durationSeconds: asset.video!.durationSeconds, hasAudio: asset.video!.hasAudio })),
+      segments: segments.map((asset, position) => ({ path: resolveMediaPath(deps.store.dataDir, asset.relativePath), durationSeconds: lengths[position], hasAudio: asset.video!.hasAudio })),
       overlapSeconds: chain.overlapSeconds,
       ...(chain.spine ? { spine: { path: resolveMediaPath(deps.store.dataDir, chain.spine.relativePath) } } : {}),
       width: first.width,
       height: first.height,
-      fps: Math.round(first.video!.frameRate),
+      fps,
       out: absolute,
     });
     seams = await checkSeams(absolute, stitched.seams, stitched.info.durationSeconds);
