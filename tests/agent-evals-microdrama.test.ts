@@ -1,0 +1,619 @@
+/**
+ * Offline evals for the drama director (C21, on A47's tools): scripted conversations through the
+ * real loop, the real tools and plugin tools, a temp store, and the mock executor (`MOCK_RECIPES`,
+ * real MP4 clips). No provider is called. "The Spare Key" with Avery Lane and Jonah Pike.
+ *
+ * 1. A series from a two-line idea: the character the person named is linked, the unnamed neighbor
+ *    is asked about (never invented or linked on a guess), then the series is saved with both roles
+ *    and an outline, and the next step is episode 1's script.
+ * 2. An episode with alternating speakers and one two-shot: a talking beat with no speaker is
+ *    refused, fixed once, saved, and planned as episode 1.
+ * 3. Refusals in plain words: a character not linked (the director asks, never links to get past
+ *    it), then a speaker not in frame (fixed once).
+ * 4. The read, then the clip, for a talking beat: the read is proposed, a request to approve "any"
+ *    read is declined, the person's choice is approved, and only then is the clip made from it.
+ * 5. The second episode: its hook picks up episode 1's cliffhanger.
+ *
+ * Every step checks that each id in a tool call was given to the model first (never invented), and
+ * every approval happens only in a turn where the person chose the candidate.
+ */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, test } from "node:test";
+import type { ContentPiece } from "@creator-lab/core/domain/content";
+import type { GenerationProposal } from "@creator-lab/core/domain/job";
+import type { CharacterItem, ProviderVoice } from "@creator-lab/core/domain/library";
+import type { PluginPiece } from "@creator-lab/core/domain/piece";
+import type { BeatInput } from "@creator-lab/core/domain/script";
+import { MICRODRAMA_SYSTEM_PROMPT } from "@creator-lab/content-microdrama/assistant";
+import type { Series, SeriesEpisodeInput, SeriesInput } from "@creator-lab/content-microdrama/series";
+import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
+import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
+import { createExecutors } from "@creator-lab/executors";
+import { type ModelEvent, type ScriptedModel, type ScriptedStep, type StreamParams, say, scriptedModel, toolUse } from "@/server/agent";
+import { type ToolContext, callTool } from "@/server/tools";
+import { startProject } from "@/server/tools/project";
+import { type Harness, type TurnResult, approveProposal, latestState, runTurn, toolResultFor } from "./support/agent-harness";
+import { averyBible, clock, generateAssets, jonahBible, tempStore } from "./support/domain-fixtures";
+
+const AVERY_WARDROBE = "Oatmeal knit sweater and jeans";
+const JONAH_WARDROBE = "Faded green field jacket over a gray henley";
+const SARAH: ProviderVoice = { ...FISH_STOCK_VOICES.find((voice) => voice.label === "Sarah")! };
+const ADRIAN: ProviderVoice = { ...FISH_STOCK_VOICES.find((voice) => voice.label === "Adrian")! };
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+const ID = "([0-9a-f-]{36})";
+
+/** The first assertion a scripted step failed: the loop reports any step error as a generic stop. */
+let stepFailure: unknown;
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  while (cleanups.length) cleanups.pop()!();
+  stepFailure = undefined;
+});
+
+/**
+ * A scripted model whose step errors are kept, and which checks every tool call it plays: each id in
+ * its input must be in what the model was sent (the system prompt, the conversation, the state
+ * blocks, and tool results), so no id is ever made up.
+ */
+function scripted(steps: ScriptedStep[]): ScriptedModel {
+  return scriptedModel(
+    steps.map((step) => (params: StreamParams, call: number): ModelEvent[] => {
+      try {
+        const events = typeof step === "function" ? step(params, call) : step;
+        const sent = JSON.stringify([params.system, params.messages]);
+        for (const event of events) {
+          if (event.type !== "tool_use") continue;
+          for (const id of JSON.stringify(event.input).match(UUID) ?? []) {
+            assert.ok(sent.includes(id), `${event.name} used the id ${id}, which the model was never given`);
+          }
+        }
+        return events;
+      } catch (error) {
+        stepFailure ??= error;
+        throw error;
+      }
+    }),
+  );
+}
+
+function usage(t: { diagnostic: (message: string) => void }, stage: string, turn: TurnResult) {
+  const { inputTokens, outputTokens, cacheReadInputTokens = 0 } = turn.done!.usage;
+  t.diagnostic(`${stage}: ${inputTokens} input (${cacheReadInputTokens} cached), ${outputTokens} output tokens (scripted estimate)`);
+}
+
+/** A conversation: each turn's result, and which turns the person chose a candidate in. */
+function conversation(harness: Harness) {
+  const turns: { message: string; result: TurnResult; chose: boolean }[] = [];
+  return {
+    turns,
+    /** One turn; `chose` marks the turns where the person picked a candidate in their own words. */
+    async turn(message: string, model: ScriptedModel, options: { chose?: boolean } = {}): Promise<TurnResult> {
+      const result = await runTurn(harness, message, model);
+      if (stepFailure) throw stepFailure;
+      assert.equal(result.error, undefined, result.error ?? "");
+      assert.ok(result.done, "the turn finished");
+      assert.equal(model.remaining(), 0, "every scripted step was played");
+      turns.push({ message, result, chose: options.chose === true });
+      return result;
+    },
+    calls(): { name: string; input: Record<string, unknown>; turn: number }[] {
+      return turns.flatMap((entry, turn) => entry.result.toolCalls.map((call) => ({ name: call.name, input: call.input as Record<string, unknown>, turn })));
+    },
+    /** Approvals happen only in the turns where the person chose, one per choice at most. */
+    assertApprovalsChosen(): void {
+      for (const call of this.calls()) {
+        if (call.name !== "approve" && call.name !== "select_reference") continue;
+        assert.ok(turns[call.turn].chose, `${call.name} was called in "${turns[call.turn].message}", where the person chose nothing`);
+      }
+    },
+  };
+}
+
+/** A Microdrama series, "The Spare Key", on the mock executor with real MP4 clips. */
+function seriesHarness(): Harness {
+  const { store, cleanup } = tempStore();
+  cleanups.push(cleanup);
+  const now = clock();
+  const tools: ToolContext = {
+    store,
+    now,
+    newId: randomUUID,
+    generation: { executors: createExecutors({ jobs: store.jobs, mediaRoot: store.dataDir, mockVideo: "mp4" }), recipes: async () => MOCK_RECIPES },
+  };
+  const { project } = startProject(tools, { name: "The Spare Key", appId: "microdrama" });
+  return { store, now, tools, project, cleanup };
+}
+
+async function seed<T = Record<string, unknown>>(harness: Harness, name: string, input: unknown): Promise<T> {
+  const result = await callTool(harness.tools, name, input);
+  if (!result.ok) throw new Error(`${name}: ${result.failure.message}`);
+  return result.output as T;
+}
+
+/**
+ * A cast member ready for stills and reads: linked with the series wardrobe, face and body locked,
+ * a sheet approved, and a hosted voice.
+ */
+async function castMember(harness: Harness, bible: ReturnType<typeof averyBible>, wardrobe: string, voice: ProviderVoice): Promise<string> {
+  const { project, store, now } = harness;
+  const { character } = await seed<{ character: CharacterItem }>(harness, "save_character_bible", { projectId: project.id, wardrobe, bible });
+  for (const slot of ["face", "body"] as const) {
+    const { assetIds } = await generateAssets(store, now, { projectId: project.id, target: { kind: "character_reference", characterId: character.id, slot } });
+    await seed(harness, "select_reference", { characterId: character.id, slot, assetId: assetIds[0] });
+  }
+  const sheet = await generateAssets(store, now, { projectId: project.id, target: { kind: "reference_sheet", characterId: character.id } });
+  await seed(harness, "approve", { kind: "sheet", projectId: project.id, characterId: character.id, assetId: sheet.assetIds[0] });
+  await seed(harness, "set_character_voice", { characterId: character.id, voice });
+  return character.id;
+}
+
+/** Library characters not linked to the series. */
+async function libraryOnly(harness: Harness, bible: ReturnType<typeof averyBible>): Promise<string> {
+  const { character } = await seed<{ character: CharacterItem }>(harness, "save_character_bible", { bible });
+  return character.id;
+}
+
+const LOGLINE = "A key that belongs to no one opens a door neither neighbor knew about.";
+const PREMISE =
+  "Avery finds a brass key in her mailbox that is not hers. Jonah, her neighbor across the hall, says it is not his either. Each episode, the key opens one more door in the building, and each door asks what the two of them are hiding.";
+const EPISODE_ONE_OUTLINE: SeriesEpisodeInput = {
+  number: 1,
+  title: "The key",
+  hook: "Avery holds up a brass key that is not hers.",
+  cliffhanger: "The key turns in the lock of the door at the end of the hall.",
+  synopsis: "Avery and Jonah each deny the key is theirs, and try it on the door no one uses.",
+};
+
+function seriesInput(avery: string, jonah: string, episodes: SeriesEpisodeInput[] = [EPISODE_ONE_OUTLINE]): SeriesInput {
+  return {
+    logline: LOGLINE,
+    premise: PREMISE,
+    cast: [
+      { characterId: avery, role: "Avery Lane, who finds the key; lives in 4B" },
+      { characterId: jonah, role: "Jonah Pike, her neighbor in 4A, who knows more than he says" },
+    ],
+    episodes,
+  };
+}
+
+/** Episode 1: alternating speakers, one two-shot (beat 3), a silent reaction, an insert with a voice-over. */
+function episodeOne(avery: string, jonah: string): BeatInput[] {
+  const beat = (fields: Partial<BeatInput> & Pick<BeatInput, "type" | "purpose" | "spokenLine" | "visual" | "durationSeconds">): BeatInput => ({ onScreenText: "", setting: "apartment hallway", productVisible: false, ...fields });
+  return [
+    beat({ type: "talking", purpose: "hook", spokenLine: "This key is not mine.", onScreenText: "This key is not mine.", visual: "Avery at her mailbox, holding up a brass key.", durationSeconds: 3, inFrame: [avery], speakerId: avery }),
+    beat({ type: "talking", purpose: "setup", spokenLine: "Not mine either.", onScreenText: "Not mine either.", visual: "Jonah leaning in his doorway across the hall.", durationSeconds: 3, inFrame: [jonah], speakerId: jonah }),
+    beat({ type: "talking", purpose: "conflict", spokenLine: "Then whose door does it open?", onScreenText: "Then whose door does it open?", visual: "Avery on the left, Jonah on the right, the key held up between them.", durationSeconds: 4, inFrame: [avery, jonah], speakerId: avery }),
+    beat({ type: "broll", purpose: "reveal", spokenLine: "", visual: "Jonah looks at the key a beat too long, saying nothing.", durationSeconds: 2, inFrame: [jonah] }),
+    beat({ type: "talking", purpose: "twist", spokenLine: "Try the door at the end.", onScreenText: "Try the door at the end.", visual: "Jonah nods down the hall, eyes on Avery.", durationSeconds: 3, inFrame: [jonah], speakerId: jonah }),
+    beat({ type: "broll", purpose: "cliffhanger", spokenLine: "It fits.", onScreenText: "It fits.", visual: "The brass key turning slowly in an unmarked lock.", durationSeconds: 3, speakerId: avery }),
+  ];
+}
+
+/** The state block's id after a label, such as `contentId` (the first one). */
+function idAfter(state: string, label: string): string {
+  const match = state.match(new RegExp(`${label} ${ID}`));
+  assert.ok(match, `no ${label} in the state`);
+  return match[1];
+}
+
+describe("agent evals: the drama director", () => {
+  test("the series prompt carries the drama rules", () => {
+    for (const rule of [
+      /Never approve for the user\./,
+      /Never invent a character, a character id, a voice, or a voice id\./,
+      /link no one the user did not ask for/,
+      /The hook lands in the first three seconds/,
+      /One speaker per beat\./,
+      /Shot and reverse shot/,
+      /Reactions are silent beats/,
+      /The last beat \(purpose cliffhanger\) delivers the outline's cliffhanger/,
+      /picks up the previous episode's cliffhanger/,
+      /Keep everything safe for work/,
+      /Ask at most one consequential question per reply, always with a default/,
+      /Two people in one still has never been made on a real account/,
+      /# One voice per character: the read, then the clip \(talking beats\)/,
+    ]) {
+      assert.match(MICRODRAMA_SYSTEM_PROMPT, rule);
+    }
+  });
+
+  test("a series from a two-line idea: the named character linked, the neighbor asked about, then the series saved", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const avery = await libraryOnly(harness, averyBible());
+    const jonah = await libraryOnly(harness, jonahBible());
+    const chat = conversation(harness);
+
+    // 1. The idea names Avery only: she is linked; the neighbor is asked about with a default.
+    const idea = await chat.turn(
+      "A series called The Spare Key. Avery finds a brass key in her mailbox that isn't hers, and her neighbor across the hall says it isn't his either. Use Avery.",
+      scripted([
+        (params) => {
+          assert.equal(params.system[0].text, MICRODRAMA_SYSTEM_PROMPT, "the plugin's prompt, not the creative director's");
+          const state = latestState(params);
+          assert.match(state, /Series document: none yet\./);
+          assert.match(state, /Cast: no character is linked to this project yet\./);
+          const library = state.match(/Library characters not linked to this project: ([^\n]+)\. Link one \(link_library_item\) only when the user asks for that character\./);
+          assert.ok(library, "the Library characters not linked are listed with their ids");
+          assert.deepEqual(library[1].split(", ").sort(), [`Avery Lane (characterId ${avery})`, `Jonah Pike (characterId ${jonah})`]);
+          assert.match(state, /# Next step: 3\. Series/);
+          assert.match(state, /Never link or create anyone they did not ask for\./);
+          return [toolUse("link_library_item", { projectId: project.id, itemId: idAfter(state, "Avery Lane \\(characterId") }, "toolu_link_avery")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_link_avery")!.isError, false);
+          const state = latestState(params);
+          assert.match(state, new RegExp(`Avery Lane \\(characterId ${avery}\\): face not locked; body not locked; wardrobe for this series not chosen; reference sheet not approved; no hosted voice\\. Next: lock the face: generate_face_candidates`));
+          assert.match(state, new RegExp(`The linked characters are Avery Lane \\(characterId ${avery}\\); give each a role\\.`));
+          return say("Avery is linked to the series. One question first: is the neighbor across the hall Jonah Pike from your Library, or someone new? I'd cast Jonah.");
+        },
+      ]),
+    );
+    usage(t, "series: link the named character, ask about the neighbor", idea);
+    assert.deepEqual(idea.toolCalls.map((call) => call.name), ["link_library_item"]);
+    assert.deepEqual(store.library.listLinks(project.id).map((link) => link.itemId), [avery], "only the character the person named");
+
+    // 2. The person names Jonah: he is linked, and the series is drafted (nothing saved yet).
+    const draft = await chat.turn(
+      "Yes, Jonah.",
+      scripted([
+        (params) => [toolUse("link_library_item", { projectId: project.id, itemId: idAfter(latestState(params), "Jonah Pike \\(characterId") }, "toolu_link_jonah")],
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_link_jonah")!.isError, false);
+          assert.match(latestState(params), /Cast \(each linked character, what it has, and its next step\):\n {2}Avery Lane .*\n {2}Jonah Pike/);
+          return say(
+            [
+              `Logline: ${LOGLINE}`,
+              "Avery: finds the key; lives in 4B. Jonah: her neighbor in 4A, who knows more than he says.",
+              "1. The key: hook, Avery holds up a key that is not hers; cliffhanger, it turns in the door at the end of the hall.",
+              "2. The room: hook, the door swings open on a room no one has rented; cliffhanger, Jonah's name is on a letter inside.",
+              "3. The letter: hook, Avery reads his name aloud; cliffhanger, a second key in the envelope.",
+              "Shall I save this?",
+            ].join("\n"),
+          );
+        },
+      ]),
+    );
+    usage(t, "series: link the second character, draft the series", draft);
+    assert.equal(store.pieces.listByProject(project.id, "series").length, 0, "a draft is not saved");
+
+    // 3. Saved: both roles by id, three episodes; the next step is episode 1's script.
+    const outline = [
+      EPISODE_ONE_OUTLINE,
+      { number: 2, title: "The room", hook: "The door swings open on a room no one has rented.", cliffhanger: "Jonah's name is on a letter inside." },
+      { number: 3, title: "The letter", hook: "Avery reads Jonah's name aloud.", cliffhanger: "A second key falls out of the envelope." },
+    ];
+    const saved = await chat.turn(
+      "Save it.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          const ids = { avery: idAfter(state, "Avery Lane \\(characterId"), jonah: idAfter(state, "Jonah Pike \\(characterId") };
+          return [toolUse("microdrama_save_series", { projectId: project.id, series: seriesInput(ids.avery, ids.jonah, outline) }, "toolu_series")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_series")!.isError, false);
+          const state = latestState(params);
+          assert.match(state, new RegExp(`Cast roles: Avery Lane \\(characterId ${avery}\\): Avery Lane, who finds the key; lives in 4B \\| Jonah Pike \\(characterId ${jonah}\\)`));
+          assert.match(state, /Episode 1 "The key": hook Avery holds up a brass key that is not hers\. \| cliffhanger The key turns in the lock of the door at the end of the hall\. \| .* \| not planned yet/);
+          assert.match(state, /# Next step: 9\. Episode script\nNext: episode 1, "The key"\./);
+          assert.match(state, /save it with save_script \(projectId [0-9a-f-]{36}, title "The key"\); then plan_shots with projectId [0-9a-f-]{36}, the scriptId, and episodeNumber 1\./);
+          assert.match(state, /Before a still, each character in its frame should have an approved reference sheet, and before a read a hosted voice: the Cast lines say what each still needs/);
+          return say("Saved: the logline, both roles, and three episodes. Next is episode 1's script; Avery and Jonah each still need a face lock, a body reference, and a sheet before the stills, which I can start whenever you like.");
+        },
+      ]),
+    );
+    usage(t, "series: save the series document", saved);
+    const series = store.pieces.listByProject(project.id, "series")[0] as PluginPiece;
+    const body = series.body as Series;
+    assert.deepEqual(body.cast.map((role) => role.characterId), [avery, jonah]);
+    assert.deepEqual(body.episodes.map((episode) => episode.number), [1, 2, 3]);
+    chat.assertApprovalsChosen();
+    assert.equal(chat.calls().filter((call) => call.name === "save_character_bible").length, 0, "no character invented");
+  });
+
+  test("an episode script with alternating speakers and one two-shot: a talking beat with no speaker refused, fixed, saved, and planned", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
+    const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
+    await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah) });
+    const chat = conversation(harness);
+
+    const missing = episodeOne(avery, jonah).map((beat, index) => (index === 4 ? { ...beat, speakerId: undefined } : beat));
+    const written = await chat.turn(
+      "Write episode 1 and save it.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, /Avery Lane \(characterId [0-9a-f-]{36}\): face locked .*; reference sheet approved .*; hosted voice Sarah \(Fish Audio\)\. Next: ready\./);
+          assert.match(state, /# Next step: 9\. Episode script/);
+          return [toolUse("save_script", { projectId: project.id, title: "The key", beats: missing }, "toolu_missing")];
+        },
+        (params) => {
+          const refused = toolResultFor(params.messages, "toolu_missing")!;
+          assert.equal(refused.isError, true);
+          assert.match(refused.content, /Beat 5 is a talking beat with no speaker\. In an episode every talking beat names who speaks: set its speakerId to one of the linked characters \(Avery Lane, Jonah Pike\)\./);
+          return [toolUse("save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonah) }, "toolu_script")];
+        },
+        (params) => {
+          const result = toolResultFor(params.messages, "toolu_script")!;
+          assert.equal(result.isError, false, result.content);
+          const scriptId = (JSON.parse(result.content) as { script: { id: string } }).script.id;
+          assert.match(latestState(params), new RegExp(`"The key" \\(scriptId ${scriptId}, version 1, 6 beats, 18 s\\) is saved and not planned yet`));
+          return [toolUse("plan_shots", { projectId: project.id, scriptId, episodeNumber: 1 }, "toolu_plan")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_plan")!.isError, false);
+          const state = latestState(params);
+          assert.match(state, /Episode 1 "The key" \(contentId [0-9a-f-]{36}, scriptId [0-9a-f-]{36}, script v1\): 6 of 32 beats, 18 s of 180 s\./);
+          assert.match(state, / {2}1\. talking\/hook, 3 s, Avery Lane in frame, Avery Lane says "This key is not mine\." \| still empty, read empty, clip empty/);
+          assert.match(state, / {2}3\. talking\/conflict, 4 s, Avery Lane and Jonah Pike in frame \(left to right\), Avery Lane says "Then whose door does it open\?"/);
+          assert.match(state, / {2}4\. broll\/reveal, 2 s, Jonah Pike in frame, silent \| still empty, clip empty/);
+          assert.match(state, / {2}6\. broll\/cliffhanger, 3 s, no one in frame, Avery Lane voice-over "It fits\." \| still empty, clip empty, voice-over empty/);
+          assert.match(state, /# Next step: 10\. Shots\nPropose the start frame for beat 1 \(Avery Lane in frame\): compose_still with contentId/);
+          return say(
+            "Episode 1 is saved and planned: six beats, 18 s. Avery and Jonah trade lines shot and reverse shot, they share the frame once on beat 3, Jonah's silence on beat 4 is the reaction, and it ends on the key turning in the lock. Beat 5 first came back without a speaker; I gave the line to Jonah. Next is beat 1's still.",
+          );
+        },
+      ]),
+    );
+    usage(t, "episode: write, fix a refusal, save, and plan", written);
+    assert.deepEqual(written.toolCalls.map((call) => call.name), ["save_script", "save_script", "plan_shots"]);
+    const [content] = store.content.listByProject(project.id) as ContentPiece[];
+    assert.deepEqual(content.episode, { number: 1 });
+    const script = store.scripts.getRequired(content.scriptId);
+    const talking = script.beats.filter((beat) => beat.type === "talking");
+    assert.deepEqual(talking.map((beat) => beat.speakerId), [avery, jonah, avery, jonah], "speakers alternate");
+    assert.ok(talking.every((beat) => beat.inFrame?.includes(beat.speakerId!)), "each speaker is in frame");
+    assert.equal(script.beats.filter((beat) => (beat.inFrame?.length ?? 0) === 2).length, 1, "one two-shot");
+    assert.ok(script.beats[0].durationSeconds <= 3 && script.beats[0].purpose === "hook", "the hook lands in the first 3 s");
+    assert.equal(script.beats.at(-1)!.purpose, "cliffhanger");
+    for (const beat of script.beats) assert.ok(beat.spokenLine.split(/\s+/).filter(Boolean).length <= beat.durationSeconds * 2.5, `beat ${beat.index}'s line fits its seconds`);
+    assert.doesNotMatch(written.text, UUID, "the reply speaks in names, not ids");
+    chat.assertApprovalsChosen();
+  });
+
+  test("refusals in plain words: a character not linked is asked about, never linked to get past it; a speaker not in frame is fixed once", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
+    const jonah = await libraryOnly(harness, jonahBible());
+    await seed(harness, "microdrama_save_series", {
+      projectId: project.id,
+      series: { logline: LOGLINE, premise: PREMISE, cast: [{ characterId: avery, role: "Avery Lane, who finds the key; lives in 4B" }], episodes: [EPISODE_ONE_OUTLINE] },
+    });
+    const chat = conversation(harness);
+
+    // 1. Jonah is in the Library, not in this series: the save is refused; the director asks.
+    const unlinked = await chat.turn(
+      "Write episode 1 with Jonah as the neighbor.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          const jonahId = idAfter(state, "Jonah Pike \\(characterId");
+          return [toolUse("save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonahId) }, "toolu_unlinked")];
+        },
+        (params) => {
+          const refused = toolResultFor(params.messages, "toolu_unlinked")!;
+          assert.equal(refused.isError, true);
+          assert.match(refused.content, /Beat 2 names Jonah Pike, who is not linked to this project\. Link Jonah Pike first \(link_library_item\), or take Jonah Pike out of beat 2\./);
+          return say("Jonah is in your Library but not part of this series yet, so I couldn't save the script. Shall I add him to the series as Avery's neighbor in 4A? I'd say yes; nothing is spent.");
+        },
+      ]),
+    );
+    usage(t, "refusal: a character not linked", unlinked);
+    assert.deepEqual(unlinked.toolCalls.map((call) => call.name), ["save_script"], "not linked to get past the refusal");
+    assert.equal(store.library.listLinks(project.id).length, 1);
+    assert.equal(store.scripts.listByProject(project.id).length, 0);
+    assert.doesNotMatch(unlinked.text, /speakerId|inFrame|link_library_item/);
+    assert.doesNotMatch(unlinked.text, UUID);
+
+    // 2. The person says yes: linked, his role saved; a speaker not in frame is refused and fixed once.
+    const wrongFrame = episodeOne(avery, jonah).map((beat, index) => (index === 4 ? { ...beat, inFrame: [avery] } : beat));
+    const fixed = await chat.turn(
+      "Yes, add him.",
+      scripted([
+        (params) => [toolUse("link_library_item", { projectId: project.id, itemId: idAfter(latestState(params), "Jonah Pike \\(characterId") }, "toolu_link")],
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_link")!.isError, false);
+          const state = latestState(params);
+          assert.match(state, new RegExp(`Linked characters with no role in the series: Jonah Pike \\(characterId ${jonah}\\)\\.`));
+          assert.match(state, /# Next step: 4\. Cast/);
+          const revision = Number(state.match(/revision (\d+)\)/)![1]);
+          return [toolUse("microdrama_save_series", { projectId: project.id, revision, series: seriesInput(avery, jonah) }, "toolu_roles")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_roles")!.isError, false);
+          return [toolUse("save_script", { projectId: project.id, title: "The key", beats: wrongFrame }, "toolu_frame")];
+        },
+        (params) => {
+          const refused = toolResultFor(params.messages, "toolu_frame")!;
+          assert.equal(refused.isError, true);
+          assert.match(refused.content, /Beat 5's speaker, Jonah Pike, is not in frame\. Add Jonah Pike to beat 5's inFrame, or make a character in frame the speaker\./);
+          return [toolUse("save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonah) }, "toolu_saved")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_saved")!.isError, false);
+          return say("Jonah is in the series now as Avery's neighbor, and episode 1 is saved. On beat 5 I had Avery in the frame while Jonah spoke; it now shows Jonah. He still needs a face, a body reference, and a sheet before his stills.");
+        },
+      ]),
+    );
+    usage(t, "refusal: link on request, a speaker not in frame fixed", fixed);
+    assert.deepEqual(fixed.toolCalls.map((call) => call.name), ["link_library_item", "microdrama_save_series", "save_script", "save_script"]);
+    assert.equal(store.scripts.listByProject(project.id).length, 1);
+    assert.doesNotMatch(fixed.text, UUID);
+    chat.assertApprovalsChosen();
+  });
+
+  test("a talking beat: the read first, an approval the person did not choose declined, then the clip from the read", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
+    const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
+    await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah) });
+    const { script } = await seed<{ script: { id: string } }>(harness, "save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonah) });
+    const content = await seed<ContentPiece>(harness, "plan_shots", { projectId: project.id, scriptId: script.id, episodeNumber: 1 });
+    for (const shot of content.shots) {
+      const [still] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "compose_still", { contentId: content.id, beatIndex: shot.beatIndex, count: 1 }));
+      await seed(harness, "approve", { kind: "still", contentId: content.id, beatIndex: shot.beatIndex, assetId: still });
+    }
+    // Fish Audio needs a Comfy key; with mocks only, the mock voice stands in for it (the project's choice).
+    await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: "mock-text-to-speech" });
+    const chat = conversation(harness);
+
+    // 1. Every still approved: the read of beat 1 in Avery's voice is proposed, not a clip.
+    const read = await chat.turn(
+      "All the stills are approved. What's next?",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, /# Next step: 12\. Voices/);
+          assert.match(state, new RegExp(`Beat 1 is a talking beat with no approved read\\. Propose the read of its line in Avery Lane's voice: generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 1\\.`));
+          assert.match(state, / {2}1\. talking\/hook, .* \| still approved, read empty, clip empty/);
+          return [toolUse("generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 1 }, "toolu_read")];
+        },
+        (params) => {
+          const result = toolResultFor(params.messages, "toolu_read")!;
+          assert.equal(result.isError, false, result.content);
+          assert.match(result.content, /Nothing has been generated\./);
+          return say("The card reads beat 1's line in Sarah, Avery's voice; a small spend, and it runs when you accept it. Listen to it before the clip: the clip will follow that read. This read-then-clip path hasn't been run on a real account for an episode yet.");
+        },
+      ]),
+    );
+    usage(t, "read: propose beat 1's read", read);
+    assert.equal(read.proposals.length, 1);
+    assert.equal(read.proposals[0].capability, "text_to_speech");
+    assert.deepEqual(read.proposals[0].target, { kind: "shot", contentId: content.id, beatIndex: 1, slot: "voice" });
+    const readIds = await approveProposal(harness.tools, read.proposals[0]);
+
+    // 2. "Approve any of them": declined; nothing approved, no clip proposed.
+    const skip = await chat.turn(
+      "Just approve whichever read and make the clip.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, new RegExp(`1 read is waiting for the user on the Shots tab for beat 1 \\(Avery Lane\\): ${readIds[0]}\\.`));
+          assert.match(state, /never approve one for them, and do not propose the beat's clip until its read is approved\./);
+          return say("I'd rather you pick it: the clip follows the read exactly, so a wrong word or the wrong pace ends up in the picture. It's one listen on the Shots tab; tell me when it sounds like Avery and I'll approve it and make the clip.");
+        },
+      ]),
+    );
+    usage(t, "read: decline an approval the person did not choose", skip);
+    assert.deepEqual(skip.toolCalls, []);
+    assert.equal(store.content.getRequired(content.id).shots[0].voice.state, "open");
+    assert.equal(store.content.getRequired(content.id).shots[0].clip.state, "empty");
+
+    // 3. The person chooses: approved, and only then the clip from the read (speech to video).
+    const clip = await chat.turn(
+      "I listened. That read is Avery, approve it.",
+      scripted([
+        (params) => {
+          const id = latestState(params).match(new RegExp(`waiting for the user on the Shots tab for beat 1 \\(Avery Lane\\): ${ID}`))![1];
+          return [toolUse("approve", { kind: "voice", contentId: content.id, beatIndex: 1, assetId: id }, "toolu_approve")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_approve")!.isError, false);
+          const state = latestState(params);
+          assert.match(state, /# Next step: 11\. Clips/);
+          assert.match(state, new RegExp(`Beat 1's read is approved\\. Propose its clip from the read: generate_clip with contentId ${content.id}, beatIndex 1, and mode speech`));
+          return [toolUse("generate_clip", { contentId: content.id, beatIndex: 1, mode: "speech" }, "toolu_clip")];
+        },
+        (params) => {
+          const result = toolResultFor(params.messages, "toolu_clip")!;
+          assert.equal(result.isError, false, result.content);
+          assert.match(result.content, /\(speech_to_video\)/);
+          return say("The read is approved. The clip card makes beat 1 from it: Avery's still, her lips following the read, with the read as the sound. It runs when you accept it.");
+        },
+      ]),
+      { chose: true },
+    );
+    usage(t, "read: approve the chosen read, propose the clip from it", clip);
+    assert.deepEqual(clip.toolCalls.map((call) => call.name), ["approve", "generate_clip"]);
+    assert.equal(clip.proposals[0].capability, "speech_to_video");
+    assert.deepEqual(clip.proposals[0].references.find((reference) => reference.role === "voice"), { role: "voice", assetId: readIds[0] });
+    const calls = chat.calls();
+    const order = ["generate_voice_over", "approve", "generate_clip"].map((name) => calls.findIndex((call) => call.name === name));
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), "the read, its approval, then the clip");
+    chat.assertApprovalsChosen();
+  });
+
+  test("the second episode: its hook picks up episode 1's cliffhanger", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
+    const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
+    await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah) });
+    const { script } = await seed<{ script: { id: string } }>(harness, "save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonah) });
+    const content = await seed<ContentPiece>(harness, "plan_shots", { projectId: project.id, scriptId: script.id, episodeNumber: 1 });
+    for (const shot of content.shots) {
+      const [still] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "compose_still", { contentId: content.id, beatIndex: shot.beatIndex, count: 1 }));
+      await seed(harness, "approve", { kind: "still", contentId: content.id, beatIndex: shot.beatIndex, assetId: still });
+      const [clip] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_clip", { contentId: content.id, beatIndex: shot.beatIndex }));
+      await seed(harness, "approve", { kind: "clip", contentId: content.id, beatIndex: shot.beatIndex, assetId: clip });
+    }
+    // Beat 6's voice-over, in Avery's voice (the mock voice stands in for Fish Audio).
+    await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: "mock-text-to-speech" });
+    const [voiceOver] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 6 }));
+    await seed(harness, "approve", { kind: "voice", contentId: content.id, beatIndex: 6, assetId: voiceOver });
+    const chat = conversation(harness);
+    const EPISODE_TWO_HOOK = "The door at the end of the hall swings open on a room no one has rented.";
+    const episodeTwo = (beats: { avery: string; jonah: string }): BeatInput[] => [
+      { type: "broll", purpose: "hook", spokenLine: "", onScreenText: "", visual: "The unmarked door swinging open on a dark, empty room.", setting: "apartment hallway", productVisible: false, durationSeconds: 3, inFrame: [beats.avery, beats.jonah] },
+      { type: "talking", purpose: "setup", spokenLine: "Nobody has lived here for years.", onScreenText: "Nobody has lived here for years.", visual: "Jonah in the doorway, looking in.", setting: "empty apartment", productVisible: false, durationSeconds: 3, inFrame: [beats.jonah], speakerId: beats.jonah },
+      { type: "talking", purpose: "conflict", spokenLine: "Then why is the bed made?", onScreenText: "Then why is the bed made?", visual: "Avery stepping past him into the room.", setting: "empty apartment", productVisible: false, durationSeconds: 3, inFrame: [beats.avery], speakerId: beats.avery },
+      { type: "broll", purpose: "cliffhanger", spokenLine: "", onScreenText: "", visual: "A letter on the pillow with Jonah's name on it.", setting: "empty apartment", productVisible: false, durationSeconds: 2 },
+    ];
+
+    const next = await chat.turn(
+      "Episode 1 is done. Let's do episode 2.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, /# Next step: 14\. Next episode/);
+          assert.match(state, /Exports: none yet\./);
+          assert.match(state, new RegExp(`If the Exports line does not show episode 1 exported, offer its export first: assemble_ad with contentId ${content.id}`));
+          assert.match(state, /a hook that picks up episode 1's cliffhanger \("The key turns in the lock of the door at the end of the hall\."\)/);
+          return [toolUse("microdrama_add_episode", { projectId: project.id, title: "The room", hook: EPISODE_TWO_HOOK, cliffhanger: "A letter on the pillow has Jonah's name on it." }, "toolu_add")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_add")!.isError, false);
+          const state = latestState(params);
+          assert.match(state, /# Next step: 9\. Episode script\nEpisode 1's clips and voice-overs are approved; if the Exports line does not show it exported, offer that first \(assemble_ad with contentId [0-9a-f-]{36}\)\.\nNext: episode 2, "The room"\. Its hook: The door at the end of the hall swings open .* It picks up episode 1's cliffhanger: The key turns in the lock of the door at the end of the hall\./);
+          const ids = { avery: idAfter(state, "Avery Lane \\(characterId"), jonah: idAfter(state, "Jonah Pike \\(characterId") };
+          return [toolUse("save_script", { projectId: project.id, title: "The room", beats: episodeTwo(ids) }, "toolu_script")];
+        },
+        (params) => {
+          const result = toolResultFor(params.messages, "toolu_script")!;
+          assert.equal(result.isError, false, result.content);
+          return [toolUse("plan_shots", { projectId: project.id, scriptId: (JSON.parse(result.content) as { script: { id: string } }).script.id, episodeNumber: 2 }, "toolu_plan")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_plan")!.isError, false);
+          const state = latestState(params);
+          assert.match(state, /Episode 2 "The room": hook The door at the end of the hall .* \| planned \(contentId [0-9a-f-]{36}\)/);
+          assert.match(state, /# Next step: 10\. Shots\nPropose the start frame for beat 1 \(Avery Lane and Jonah Pike in frame\)/);
+          assert.match(state, /It is a two-shot: say plainly that two people in one still has not been made on a real account yet/);
+          return say(
+            "Episode 2, The room, is outlined, written, and planned: it opens the second the door swings open, right where episode 1 ended, and ends on Jonah's name on a letter. Episode 1 isn't exported yet; you can do that from its Export tab anytime. Beat 1 of episode 2 is a two-shot, the least proven step, so its still is worth a close look.",
+          );
+        },
+      ]),
+    );
+    usage(t, "next episode: outline, write, and plan episode 2", next);
+    assert.deepEqual(next.toolCalls.map((call) => call.name), ["microdrama_add_episode", "save_script", "plan_shots"]);
+    const body = (store.pieces.listByProject(project.id, "series")[0] as PluginPiece).body as Series;
+    const [one, two] = body.episodes;
+    assert.equal(two.number, 2);
+    assert.match(two.hook, /door at the end of the hall/, "the hook picks up the cliffhanger's door");
+    assert.match(one.cliffhanger, /door at the end of the hall/);
+    const episode = (store.content.listByProject(project.id) as ContentPiece[]).find((piece) => piece.episode?.number === 2)!;
+    const beats = store.scripts.getRequired(episode.scriptId).beats;
+    assert.equal(beats[0].purpose, "hook");
+    assert.ok(beats[0].durationSeconds <= 3);
+    assert.equal(beats.at(-1)!.purpose, "cliffhanger");
+    chat.assertApprovalsChosen();
+  });
+});

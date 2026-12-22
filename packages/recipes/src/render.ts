@@ -23,6 +23,7 @@ import type { PromptRendererContribution, RendererTable, ShotRenderers } from "@
 import { geminiBodyPrompt, geminiFacePrompt, geminiProductPhotoPrompt, geminiRefinePrompt, geminiSheetPrompt, geminiStillPrompt } from "./prompts-gemini-image";
 import { gptBodyPrompt, gptFacePrompt, gptProductPhotoPrompt, gptRefinePrompt, gptSheetPrompt, gptStillPrompt } from "./prompts-gpt-image";
 import { H3_HORIZONTAL_STYLE, H3_PROMPT_LIMIT, type H3ShotSpecInput, renderH3SingleShot } from "./prompts-minimax-h3";
+import { castShapesPrompt, onCameraSpeaker, otherOf } from "./cast-roles";
 import {
   PROMPT_LIMIT,
   bodyPrompt,
@@ -54,9 +55,10 @@ const STANDARD: Required<ShotRenderers> = {
       set: spec.set,
       format: spec.format,
       recompose: spec.recompose,
+      ...(spec.cast ? { cast: spec.cast } : {}),
     }),
   refine: (spec) => refinePrompt(spec.instruction, spec.subject),
-  clip: (spec) => clipPrompt(spec.beat, { product: spec.product, speech: spec.mode === "speech", format: spec.format }),
+  clip: (spec) => clipPrompt(spec.beat, { product: spec.product, speech: spec.mode === "speech", format: spec.format, ...(spec.cast ? { cast: spec.cast } : {}) }),
   speech: (spec) => spec.line,
   // The recording's read: each line its own sentence and paragraph, so the voice pauses between lines.
   read: (spec) => readText(spec.lines),
@@ -162,6 +164,7 @@ function speakerId(name: string): string {
  * horizontal one is a steady eye-level camera, and the talking creator looks into the lens of either.
  */
 export function h3ClipSpec(spec: ClipSpec): H3ShotSpecInput {
+  if (castShapesPrompt(spec.cast, spec.beat.type)) return h3CastClipSpec(spec, spec.cast!);
   const { beat, character, product } = spec;
   const horizontal = spec.format === "16:9";
   const talking = beat.type === "talking" && !!character;
@@ -204,6 +207,77 @@ export function h3ClipSpec(spec: ClipSpec): H3ShotSpecInput {
       },
     ],
     dialogue: talking && beat.spokenLine ? [{ speaker: id, shot: 1, text: plain(beat.spokenLine).replace(/\.\.\.|…/g, ","), ...(character.voice ? {} : { tone: "in a relaxed, natural voice" }) }] : [],
+    ...(product ? { product: { name: product.name, ...(product.appearance ? { appearance: product.appearance } : {}) } } : {}),
+    soundscape: `Quiet ambient sound of ${setting.replace(/^the setting shown in <Picture 1>$/, "the room")}.`,
+    music: "N/A",
+  };
+}
+
+/**
+ * The H3 shot spec for a beat whose named cast shapes it (`./cast-roles`): every person in frame is
+ * a subject <Picture 1> shows (so the base mode points at the image instead of restating them). On a
+ * talking beat with two in frame the speaker turns to the listener and only the speaker has a line;
+ * the renderer keeps every subject without a line silent ("lips remain closed").
+ */
+function h3CastClipSpec(spec: ClipSpec, cast: NonNullable<ClipSpec["cast"]>): H3ShotSpecInput {
+  const { beat, product } = spec;
+  const horizontal = spec.format === "16:9";
+  const two = cast.length > 1;
+  const ids: string[] = [];
+  for (const member of cast) {
+    const base = speakerId(member.name);
+    ids.push(ids.includes(base) ? `${base.slice(0, 37)}-${ids.length + 1}` : base);
+  }
+  const names = cast.map((member) => clampWords(member.name.trim().split(/\s+/)[0], H3_LIMITS.name));
+  const speaker = two ? onCameraSpeaker(cast, beat.type) : -1;
+  const lead = Math.max(0, speaker);
+  const visual = clampWords(plain(product ? withoutProductName(beat.visual, product) : beat.visual), H3_LIMITS.shows);
+  const setting = clampWords(plain(beat.setting), H3_LIMITS.setting) || "the setting shown in <Picture 1>";
+  const shown = { subject: ids[lead], ...(two ? { subjects: ids } : {}) };
+  const talker = speaker >= 0 ? cast[speaker] : undefined;
+  return {
+    ...(horizontal ? { style: H3_HORIZONTAL_STYLE } : {}),
+    durationSeconds: spec.durationSeconds,
+    subjects: cast.map((member, index) => ({
+      id: ids[index],
+      name: names[index],
+      description: clampWords(plain(member.visualCore), H3_LIMITS.description),
+      wardrobe: clampWords(plain(member.wardrobe), H3_LIMITS.wardrobe),
+      ...(index === speaker && member.voice ? { voice: clampWords(plain(member.voice), H3_LIMITS.voice) } : {}),
+    })),
+    pictures: [
+      { index: 1, role: "first_frame", shot: 1, ...shown, shows: visual },
+      ...(spec.mode === "first_last" ? [{ index: 2, role: "last_frame" as const, shot: 1, ...shown, shows: "the same shot a few seconds later" }] : []),
+    ],
+    shots: [
+      {
+        startSeconds: 0,
+        endSeconds: spec.durationSeconds,
+        framing: two ? "medium two-shot" : beat.type === "textcard" ? "medium shot" : "close-up",
+        setting,
+        lighting: "the light shown in <Picture 1>",
+        subjects: ids,
+        action:
+          speaker >= 0
+            ? `${names[speaker]} turns to ${names[otherOf(speaker)]} and talks with small natural head movement while ${names[otherOf(speaker)]} listens, eyes on ${names[speaker]}`
+            : beat.type === "textcard"
+              ? "The scene stays almost still with very subtle natural motion"
+              : `The moment shown in <Picture 1> continues in one simple, smooth motion, ${two ? "both people reacting in silence" : `${names[0]} reacting in silence`}`,
+        camera:
+          speaker >= 0 || beat.type === "talking"
+            ? horizontal
+              ? { move: "static", detail: "at eye level, keeping the framing of <Picture 1>" }
+              : { move: "shake_slightly", amplitude: "small" }
+            : beat.type === "broll"
+              ? { move: "push_in", amplitude: "small", speed: "slow" }
+              : { move: "static" },
+        ...(product && beat.productVisible ? { product: "facing the camera" } : {}),
+      },
+    ],
+    dialogue:
+      talker && beat.spokenLine
+        ? [{ speaker: ids[speaker], shot: 1, text: plain(beat.spokenLine).replace(/\.\.\.|…/g, ","), ...(talker.voice ? {} : { tone: "in a natural, conversational voice" }) }]
+        : [],
     ...(product ? { product: { name: product.name, ...(product.appearance ? { appearance: product.appearance } : {}) } } : {}),
     soundscape: `Quiet ambient sound of ${setting.replace(/^the setting shown in <Picture 1>$/, "the room")}.`,
     music: "N/A",

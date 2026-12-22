@@ -12,8 +12,8 @@
  * `plan_shots` with `episodeNumber`, and its stills, clips, voices, approvals, and export are the
  * Ad's tools, each following the beat's cast.
  *
- * The assistant (task C21) goes in `MICRODRAMA_ASSISTANTS`: its stage reads the project, the series
- * document (`view.documents`), and the episodes with their scripts (`view.contents`).
+ * The assistant (task C21, `./assistant`) is in `MICRODRAMA_ASSISTANTS`: its stage reads the project,
+ * the series document (`view.documents`), and the episodes with their scripts (`view.contents`).
  * @packageDocumentation
  */
 import { z } from "zod";
@@ -22,6 +22,7 @@ import { MAX_EPISODES } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
 import { type PluginPiece, PluginPieceSchema, createPiece, revisePiece } from "@creator-lab/core/domain/piece";
 import { type ContentAssistantDefinition, type PluginToolPort, definePlugin, definePluginTool } from "@creator-lab/core/registry";
+import { microdramaAssistant } from "./assistant";
 import { MICRODRAMA_APP, MICRODRAMA_CONTENT_TYPE, MICRODRAMA_TOOLS, SERIES_PIECE_TYPE, microdramaPlugin } from "./index";
 import { type Series, SeriesEpisodeSchema, SeriesInputSchema, SeriesSchema, addEpisode, castIds, normalizeSeries } from "./series";
 
@@ -137,11 +138,10 @@ export const addEpisodeTool = definePluginTool({
 export const MICRODRAMA_TOOL_DEFINITIONS = [saveSeries, addEpisodeTool];
 
 /**
- * The Microdrama assistant: its system prompt and stage logic are task C21 (creative-prompts). Until
- * it is added here, a Microdrama project's chat uses the app's built-in assistant with the tools
- * `agentToolsFor("episode")` offers.
+ * The Microdrama assistant (C21, `./assistant`): the drama director's system prompt and its stage. A
+ * Microdrama project's chat uses it, with the tools `agentToolsFor("episode")` offers.
  */
-export const MICRODRAMA_ASSISTANTS: ContentAssistantDefinition[] = [];
+export const MICRODRAMA_ASSISTANTS: ContentAssistantDefinition[] = [microdramaAssistant];
 
 export const microdramaServerPlugin = definePlugin({
   ...microdramaPlugin,
