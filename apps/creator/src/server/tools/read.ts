@@ -4,12 +4,14 @@
  * hosted voice it was read in, and what the project view shows about a piece's read and recording.
  * @packageDocumentation
  */
+import { z } from "zod";
 import { inputVoiceId } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
+import { IdSchema } from "@creator-lab/core/domain/common";
 import type { ContentPiece } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
-import type { CharacterItem, ProviderVoice } from "@creator-lab/core/domain/library";
-import { scriptReadLines, staleReadMessage } from "@creator-lab/core/domain/read";
+import { type CharacterItem, type ProviderVoice, ProviderVoiceSchema } from "@creator-lab/core/domain/library";
+import { readMismatch, scriptReadLines, staleReadMessage } from "@creator-lab/core/domain/read";
 import type { Script } from "@creator-lab/core/domain/script";
 import type { SpokenLine } from "@creator-lab/core/domain/shot-spec";
 import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
@@ -68,4 +70,66 @@ export function projectCharacter(store: Store, projectId: string): CharacterItem
     if (item && item.kind === "character" && !item.archived) return item;
   }
   return null;
+}
+
+/** What the project view says about a piece's read and talking recording (D22). */
+export const RecordingViewSchema = z.object({
+  /** The read: every line in one voice (`content.read`), with what the UI needs to show its card. */
+  read: z.object({
+    state: z.enum(["empty", "open", "approved"]),
+    /** The approved read, or null. */
+    assetId: IdSchema.nullable(),
+    candidateIds: z.array(IdSchema),
+    /**
+     * Beats whose line changed since the approved read (or, with none approved, the newest one) was
+     * made; empty when it says the script's lines as they are.
+     */
+    staleBeats: z.array(z.number().int().positive()),
+    /** The hosted voice the approved (or newest) read was made in; null for a cloned read or no read. */
+    voice: ProviderVoiceSchema.nullable(),
+  }),
+  /** The talking recording (`content.take`) and whether it was made from a read. */
+  take: z.object({
+    state: z.enum(["empty", "open", "approved"]),
+    assetId: IdSchema.nullable(),
+    /** The approved recording's sound is a read (A41), not the video model's own voice. */
+    fromRead: z.boolean(),
+    /** The read it was made from, when it was. */
+    readAssetId: IdSchema.nullable(),
+  }),
+  /** The project character's hosted voice (set_character_voice), or null. */
+  voice: ProviderVoiceSchema.nullable(),
+});
+export type RecordingView = z.infer<typeof RecordingViewSchema>;
+
+/** The read a recording asset was made from (a chain driven by a read, A41), or null. */
+export function recordingReadId(store: Store, asset: Asset): string | null {
+  if (asset.provenance.source !== "generated") return null;
+  const job = store.jobs.get(asset.provenance.jobId);
+  const chain = job ? store.chains.forJob(job)?.chain : undefined;
+  return chain && chain.join === "cut" && chain.spine ? chain.spine.assetId : null;
+}
+
+/** A piece's read and recording as the project view carries them. */
+export function recordingView(store: Store, content: ContentPiece, script: Script | undefined): RecordingView {
+  const character = projectCharacter(store, content.projectId);
+  const read = content.read;
+  const shownId = read.state === "approved" ? read.assetId : read.state === "open" ? read.candidateIds[read.candidateIds.length - 1] : undefined;
+  const shown = shownId ? store.assets.get(shownId) : undefined;
+  const lines = shown ? readLinesOf(store, shown) : undefined;
+  const voiceId = shown ? readVoiceIdOf(store, shown) : undefined;
+  const take = content.take;
+  const takeAsset = take.state === "approved" ? store.assets.get(take.assetId) : undefined;
+  const readAssetId = takeAsset ? recordingReadId(store, takeAsset) : null;
+  return {
+    read: {
+      state: read.state,
+      assetId: read.state === "approved" ? read.assetId : null,
+      candidateIds: read.state === "empty" ? [] : read.candidateIds,
+      staleBeats: lines && script ? readMismatch(lines, scriptReadLines(script)) : [],
+      voice: voiceId ? voiceById(voiceId, character) : null,
+    },
+    take: { state: take.state, assetId: take.state === "approved" ? take.assetId : null, fromRead: readAssetId !== null, readAssetId },
+    voice: character?.bible.references.providerVoice ?? null,
+  };
 }

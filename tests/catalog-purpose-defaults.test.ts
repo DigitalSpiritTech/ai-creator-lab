@@ -84,7 +84,8 @@ describe("recipe tags", () => {
   });
 
   test("today no purpose default is set and Krea 2 is not tagged character_start (the spike's runs decide)", async () => {
-    assert.deepEqual(DEFAULT_PURPOSE_RECIPE_IDS, {});
+    // A41 sets the read recording's default; the face lock's stays unset.
+    assert.deepEqual(DEFAULT_PURPOSE_RECIPE_IDS, { read_recording: "ltx-2.5-a2v" });
     assert.equal(purposeRecipeId("character_start"), undefined);
     const recipes = await defaultRecipes(workflowsDir, { mocks: false });
     assert.equal(recipes.find((recipe) => recipe.id === KREA)?.tags, undefined);

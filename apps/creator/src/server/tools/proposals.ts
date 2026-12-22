@@ -27,7 +27,7 @@ import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
 import type { ToolContext } from "@/server/tools/registry";
 import { requireGeneration } from "@/server/tools/registry";
-import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput } from "@/server/tools/chain";
+import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput, readTake } from "@/server/tools/chain";
 import { linkedReferenceIds, referenceableIn } from "@/server/tools/shared";
 import { sampleRefusal, sampleSkipNote, slotsFor, voiceSampleOf } from "@/server/tools/voice-sample";
 
@@ -293,6 +293,11 @@ export function isFaceLock(spec: Pick<ProposalSpec, "capability" | "target">): b
   return spec.capability === "text_to_image" && spec.target.kind === "character_reference" && spec.target.slot === "face";
 }
 
+/** A talking recording made from an approved read (A41): the step whose purpose default is `read_recording`. */
+export function isReadRecording(spec: Pick<ProposalSpec, "capability" | "target">): boolean {
+  return spec.capability === "speech_to_video" && spec.target.kind === "take" && spec.target.slot === "clip";
+}
+
 /** The default recipe of the mode the target's content piece was made in, with the mode's label, as its plugin declares it. */
 function modeDefault(store: Store, spec: Pick<ProposalSpec, "capability" | "target">): { id: string; label: string } | undefined {
   const { target, capability } = spec;
@@ -345,7 +350,7 @@ export async function proposalRecipe(
       spec.projectId ? context.store.preferences.get(spec.projectId).recipes[spec.capability] : undefined,
       context.store.workspace.get().defaultRecipes[spec.capability],
       requiredDefault(context, spec) ?? modeDefault(context.store, spec)?.id,
-      isFaceLock(spec) ? purposeRecipe(recipes, "character_start")?.id : undefined,
+      isFaceLock(spec) ? purposeRecipe(recipes, "character_start")?.id : isReadRecording(spec) ? purposeRecipe(recipes, "read_recording")?.id : undefined,
     ],
     generation.routing?.(),
     spec.aspectRatio,
@@ -411,7 +416,9 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
   // A clip longer than the recipe makes in one run is a chained recording: one prompt per segment,
   // priced as a whole. Any other video proposal must fit one run.
   assertOneRunLength(context, recipe, shot, spec.durationSeconds);
-  const take = chainedTake(context, { projectId: spec.projectId, recipe, shot, durationSeconds: spec.durationSeconds, target: spec.target, assets });
+  const take =
+    (await readTake(context, { projectId: spec.projectId, recipe, shot, assets, target: spec.target })) ??
+    chainedTake(context, { projectId: spec.projectId, recipe, shot, durationSeconds: spec.durationSeconds, target: spec.target, assets });
   const { prompt, style } = take ? { prompt: chainPromptSummary(take.plan, take.prompts), style: inferPromptStyle(recipe) } : renderFor(recipe, shot);
   const id = context.newId();
   const executor = generation.executors.forRecipe(recipe) ?? fail("invalid", `${placed.title} cannot run with the keys and backends configured now.`);
@@ -420,7 +427,8 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
     ? await estimateTake(executor, { requestId: id, projectId: spec.projectId, recipe, take, base: { aspectRatio: spec.aspectRatio, seed: spec.seed, slots } })
     : summarizeEstimate(await executor.estimate({ requestId: id, projectId: spec.projectId, recipe, input: generationInput({ ...spec, prompt, slots }, assets), spec: shot }));
   // The card's selector does not list an unverified recipe, so a mode default without a logged run says so here.
-  const untried = !recipe.verified && recipe.id === modeDefault(context.store, spec)?.id ? "Not verified on a real account yet." : "";
+  const purposeDefault = isReadRecording(spec) && !!recipe.tags?.includes("read_recording");
+  const untried = !recipe.verified && (recipe.id === modeDefault(context.store, spec)?.id || purposeDefault) ? "Not verified on a real account yet." : "";
   // Where it runs comes first, so a fallback to Comfy Cloud is never silent.
   const lead = [spec.lead, skipped, placed.note, untried].filter(Boolean).join(" ");
   const estimate = lead ? { ...estimated, note: withLead(lead, estimated.note) } : estimated;
@@ -469,7 +477,9 @@ export async function proposalChain(context: ToolContext, proposal: GenerationPr
   if (listed.capability !== proposal.capability) fail("invalid", "The proposal's recipe does not match its capability.");
   const recipe = boundForSubmit(generation.routing?.(), listed, proposal.backendId);
   const assets = referenceAssets(context, proposal.projectId, proposal.references, proposal.capability);
-  const take = chainedTake(context, { projectId: proposal.projectId, recipe, shot: proposal.spec, durationSeconds: proposal.durationSeconds, target: proposal.target, assets });
+  const take =
+    (await readTake(context, { projectId: proposal.projectId, recipe, shot: proposal.spec, assets, target: proposal.target })) ??
+    chainedTake(context, { projectId: proposal.projectId, recipe, shot: proposal.spec, durationSeconds: proposal.durationSeconds, target: proposal.target, assets });
   return take ? { recipe, take } : undefined;
 }
 

@@ -1,0 +1,398 @@
+/**
+ * A41: a recording made from one read. The cut plan (pure): fewest segments within the per-run
+ * limit, every cut in the middle of a pause when one is in reach, a cut at the limit said plainly,
+ * no useless short segment, one run when the read fits. The media (real ffmpeg on fixture audio of
+ * speech-like bursts and silences): the pauses found, the read leveled to the export's voice level
+ * with one gain (a limiter only for the peaks), AAC, and the join with hard cuts. End to end with
+ * the mock voice and the mock speech to video model: the proposal, the chain, the finished
+ * recording (every cut in a silence of the read, AAC sound matching the read, at the target level),
+ * the project view, and the old path without a read. No provider is called.
+ */
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { type ReadPause, describeReadCuts, planReadCuts } from "@creator-lab/core/catalog";
+import type { ContentPiece } from "@creator-lab/core/domain/content";
+import type { GenerationProposal } from "@creator-lab/core/domain/job";
+import type { ProviderVoice } from "@creator-lab/core/domain/library";
+import type { BeatInput } from "@creator-lab/core/domain/script";
+import { ffmpegPath } from "@creator-lab/executors/media";
+import { resolveMediaPath } from "@/server/media/paths";
+import { writeSecrets } from "@/server/secrets";
+import { READ_LOUDNESS, READ_TRUE_PEAK, audioCodecOf, joinCuts, levelRead, measureLoudness, readPauses } from "@/server/media/read";
+import { type ToolContext, callTool, createGenerationContext } from "@/server/tools";
+import type { PieceSummary } from "@/server/tools/project";
+import { averyBible, clock, generateAssets, seedProject, tempStore } from "./support/domain-fixtures";
+
+const run = promisify(execFile);
+const workflowsDir = fileURLToPath(new URL("../packages/recipes/workflows", import.meta.url));
+const SARAH: ProviderVoice = { provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" };
+
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+});
+
+async function scratch(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), "acl-read-recording-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+/**
+ * Speech-like audio: bursts of a few harmonics with a syllable-rate wobble, separated by silences,
+ * at `amplitude`, encoded by the file's extension. Returns the file and where the silences are.
+ */
+async function speechFixture(path: string, bursts: number[], gaps: number[], amplitude = 0.25, extra: string[] = [], spiky = false): Promise<{ path: string; pauses: ReadPause[]; seconds: number }> {
+  const spans: string[] = [];
+  const pauses: ReadPause[] = [];
+  let at = 0;
+  bursts.forEach((burst, index) => {
+    spans.push(`between(t,${at.toFixed(3)},${(at + burst).toFixed(3)})`);
+    at += burst;
+    if (index < gaps.length) {
+      pauses.push({ start: at, end: at + gaps[index] });
+      at += gaps[index];
+    }
+  });
+  const envelope = `(${spans.join("+")})`;
+  const voice = `(sin(2*PI*180*t)+0.5*sin(2*PI*360*t)+0.3*sin(2*PI*720*t)+0.2*sin(2*PI*1440*t))*(0.6+0.4*sin(2*PI*4*t))`;
+  // Spiky: a sharp transient four times a second, so the peaks sit far above the loudness (as a real read's do).
+  const spikes = spiky ? "*(1+5*lt(mod(t,0.25),0.004))" : "";
+  const source = `aevalsrc='${amplitude}*${envelope}*${voice}${spikes}':s=44100:d=${at.toFixed(3)}`;
+  await run(ffmpegPath(), ["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source, "-ac", "1", ...extra, path]);
+  return { path, pauses, seconds: at };
+}
+
+/** A file's sound as mono 48 kHz float samples. */
+async function pcm(path: string): Promise<Float32Array> {
+  const { stdout } = await run(ffmpegPath(), ["-nostdin", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"], { encoding: "buffer", maxBuffer: 64_000_000 });
+  const bytes = stdout as unknown as Buffer;
+  return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length));
+}
+
+/** Pearson correlation of two signals at the best lag within ±`maxLag` samples, the lag, and the gain that maps `a` onto `b` there. */
+function bestMatch(a: Float32Array, b: Float32Array, maxLag = 2400): { correlation: number; lag: number; gainDb: number } {
+  let best = { correlation: -1, lag: 0, gainDb: 0 };
+  for (let lag = -maxLag; lag <= maxLag; lag += 1) {
+    let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, n = 0;
+    for (let index = Math.max(0, -lag); index < a.length && index + lag < b.length; index += 4) {
+      const x = a[index];
+      const y = b[index + lag];
+      sa += x; sb += y; saa += x * x; sbb += y * y; sab += x * y; n++;
+    }
+    if (!n) continue;
+    const cov = sab / n - (sa / n) * (sb / n);
+    const correlation = cov / Math.sqrt((saa / n - (sa / n) ** 2) * (sbb / n - (sb / n) ** 2));
+    if (correlation > best.correlation) best = { correlation, lag, gainDb: 10 * Math.log10(sbb / saa) };
+  }
+  return best;
+}
+
+describe("where a read is cut (pure)", () => {
+  const ltx = { fps: 24, maxSeconds: 5.04 };
+
+  test("a read within one run is one segment, uncut", () => {
+    const result = planReadCuts({ readSeconds: 4.9, pauses: [{ start: 2, end: 2.5 }], ...ltx });
+    assert.ok(result.ok);
+    assert.deepEqual(result.plan.segments, [{ index: 1, startFrame: 0, frames: 118, startSeconds: 0, durationSeconds: 4.917 }]);
+    assert.deepEqual(result.plan.cuts, []);
+    assert.match(describeReadCuts(result.plan, 5.04), /^One run of 4\.92 s, within the model's 5\.04 s, so nothing is cut\.$/);
+  });
+
+  test("every cut falls in the middle of a pause, the fewest segments, each within the limit and at least a second", () => {
+    const pauses = [
+      { start: 0.5, end: 0.7 },
+      { start: 3.1, end: 3.5 },
+      { start: 4.2, end: 4.4 },
+      { start: 7.0, end: 7.6 },
+      { start: 9.1, end: 9.4 },
+      { start: 11.9, end: 12.3 },
+    ];
+    const result = planReadCuts({ readSeconds: 14.2, pauses, ...ltx });
+    assert.ok(result.ok);
+    const { plan } = result;
+    // 14.2 s needs at least three runs of 5.04 s; it gets three, never more.
+    assert.equal(plan.segments.length, 3);
+    for (const segment of plan.segments) {
+      assert.ok(segment.frames <= 120, `segment ${segment.index} within 120 frames`);
+      assert.ok(segment.frames >= 24, `segment ${segment.index} at least a second`);
+    }
+    assert.equal(plan.segments.reduce((sum, segment) => sum + segment.frames, 0), plan.totalFrames);
+    assert.equal(plan.totalFrames, Math.ceil(14.2 * 24));
+    for (const cut of plan.cuts) {
+      assert.equal(cut.kind, "pause");
+      assert.ok(cut.pause && cut.seconds > cut.pause.start && cut.seconds < cut.pause.end, `cut at ${cut.seconds} s inside its pause`);
+      assert.ok(Math.abs(cut.seconds - (cut.pause.start + cut.pause.end) / 2) <= 1 / 24, "in the middle of it");
+    }
+    // The early 0.5 s pause would leave a useless half-second segment, so it is never cut.
+    assert.ok(!plan.cuts.some((cut) => cut.seconds < 1));
+    assert.match(describeReadCuts(plan, 5.04), /^3 segments, cut in the read's pauses at /);
+  });
+
+  test("with a choice, the longer pause is cut", () => {
+    const result = planReadCuts({ readSeconds: 8, pauses: [{ start: 3.0, end: 3.2 }, { start: 3.6, end: 4.4 }], ...ltx });
+    assert.ok(result.ok);
+    assert.equal(result.plan.cuts.length, 1);
+    assert.deepEqual(result.plan.cuts[0].pause, { start: 3.6, end: 4.4 });
+  });
+
+  test("where no pause is within the limit, the cut is at the limit and said so", () => {
+    const result = planReadCuts({ readSeconds: 12, pauses: [{ start: 7.2, end: 7.6 }], ...ltx });
+    assert.ok(result.ok);
+    const { plan } = result;
+    assert.deepEqual(plan.cuts.map((cut) => [cut.kind, cut.frame]), [["limit", 120], ["pause", Math.round(7.4 * 24)]]);
+    assert.match(describeReadCuts(plan, 5.04), /^3 segments, cut at 5\.00 s, 7\.42 s\. No pause falls within 5\.04 s of the cut at 5\.00 s, so it is made at the model's limit, mid-sound\.$/);
+    // Where the rest fits one run, a pause within reach is not cut: fewer segments come first.
+    const rest = planReadCuts({ readSeconds: 9, pauses: [{ start: 7.2, end: 7.6 }], ...ltx });
+    assert.ok(rest.ok);
+    assert.deepEqual(rest.plan.cuts.map((cut) => cut.kind), ["limit"]);
+    // A cut at the limit leaves the last segment its second.
+    const tail = planReadCuts({ readSeconds: 5.5, pauses: [], ...ltx });
+    assert.ok(tail.ok);
+    assert.deepEqual(tail.plan.segments.map((segment) => segment.frames), [108, 24]);
+  });
+
+  test("more than 13 runs is refused in plain words; silence at the edges is no pause", () => {
+    const long = planReadCuts({ readSeconds: 59, pauses: [], fps: 24, maxSeconds: 4 });
+    assert.equal(long.ok, false);
+    assert.match(!long.ok ? long.reason : "", /The read lasts 59\.0 s, which needs 15 runs of at most 4 s; a recording is at most 13 runs\./);
+    const edges = planReadCuts({ readSeconds: 7, pauses: [{ start: 0, end: 0.4 }, { start: 6.6, end: 7 }], ...ltx });
+    assert.ok(edges.ok && edges.plan.cuts.every((cut) => cut.kind === "limit"));
+  });
+});
+
+describe("the read's media", () => {
+  test("the pauses of a read are found where the silences are", async () => {
+    const directory = await scratch();
+    const fixture = await speechFixture(join(directory, "read.mp3"), [1.6, 2.2, 1.9, 2.4], [0.45, 0.6, 0.5], 0.25, ["-c:a", "libmp3lame", "-b:a", "192k"]);
+    const found = await readPauses(fixture.path);
+    assert.ok(Math.abs(found.readSeconds - fixture.seconds) < 0.06, `${found.readSeconds} s`);
+    assert.equal(found.pauses.length, fixture.pauses.length);
+    found.pauses.forEach((pause, index) => {
+      assert.ok(Math.abs(pause.start - fixture.pauses[index].start) < 0.05, `pause ${index} starts near ${fixture.pauses[index].start}`);
+      assert.ok(Math.abs(pause.end - fixture.pauses[index].end) < 0.05, `pause ${index} ends near ${fixture.pauses[index].end}`);
+    });
+  });
+
+  for (const [name, amplitude, limited] of [
+    ["a read with headroom is raised by one gain alone", 0.05, false],
+    // About -24 LUFS with peaks near -5 dBFS, as Fish answered: +4 dB would put the true peak past -1.5 dBTP.
+    ["a read whose peaks would pass the ceiling is held by the limiter on its peaks only", 0.12, true],
+  ] as const) {
+    test(name, async () => {
+      const directory = await scratch();
+      const fixture = await speechFixture(join(directory, "read.wav"), [1.4, 2.0, 1.8], [0.5, 0.6], amplitude, [], limited);
+      const out = join(directory, "read.m4a");
+      const level = await levelRead(fixture.path, out);
+      assert.equal(level.limited, limited);
+      assert.equal(await audioCodecOf(out), "aac");
+      const after = await measureLoudness(out);
+      assert.ok(Math.abs(after.integrated - READ_LOUDNESS) <= 1, `${after.integrated} LUFS`);
+      assert.ok(after.truePeak <= READ_TRUE_PEAK + 0.05, `${after.truePeak} dBTP`);
+      const match = bestMatch(await pcm(fixture.path), await pcm(out));
+      assert.ok(match.correlation >= 0.99, `correlation ${match.correlation}`);
+      assert.ok(Math.abs(match.lag) <= 48, `in time (${match.lag} samples)`);
+      if (!limited) assert.ok(Math.abs(match.gainDb - level.gainDb) < 0.5, `one gain of ${level.gainDb} dB (measured ${match.gainDb.toFixed(2)})`);
+    });
+  }
+
+  test("segments are trimmed to their slices and joined with hard cuts under the read, copied as AAC", async () => {
+    const directory = await scratch();
+    const segments = [];
+    for (const [index, seconds] of [2.5, 2.0].entries()) {
+      const path = join(directory, `segment-${index}.mp4`);
+      await run(ffmpegPath(), ["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", `testsrc=size=180x320:rate=24:duration=${seconds}`, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path]);
+      segments.push(path);
+    }
+    const read = await speechFixture(join(directory, "read.wav"), [1.5, 1.6], [0.4], 0.1);
+    await levelRead(read.path, join(directory, "read.m4a"));
+    // The second segment came back shorter than its slice: its last frame is held.
+    const joined = await joinCuts({ segments: [{ path: segments[0], frames: 46 }, { path: segments[1], frames: 60 }], sound: join(directory, "read.m4a"), width: 180, height: 320, fps: 24, out: join(directory, "out.mp4") });
+    assert.equal(joined.info.frames, 106);
+    assert.deepEqual(joined.cuts, [1.917]);
+    assert.equal(joined.audioCodec, "aac");
+  });
+});
+
+/** A project with a character, a three-line Ad, and an approved still on beat 1; mocks only, no key. */
+async function studio(lines: BeatInput[], options: { voice?: boolean } = {}) {
+  const { store, cleanup } = tempStore();
+  cleanups.push(cleanup);
+  const now = clock();
+  const tools: ToolContext = { store, now, newId: randomUUID, generation: { ...createGenerationContext(store, { workflowsDir }), allowanceUsd: () => 5, sleep: async () => undefined } };
+  const project = seedProject(store, now);
+  async function ok<T = GenerationProposal>(name: string, input: unknown): Promise<T> {
+    const result = await callTool(tools, name, input);
+    if (!result.ok) assert.fail(`${name} failed: ${result.failure.code} ${result.failure.message}`);
+    return result.output as T;
+  }
+  const { character } = await ok<{ character: { id: string } }>("save_character_bible", { projectId: project.id, bible: averyBible() });
+  // A hosted voice, so the mock voice reads in it with no voice sample.
+  if (options.voice !== false) await ok("set_character_voice", { characterId: character.id, voice: SARAH });
+  const { script } = await ok<{ script: { id: string } }>("save_script", { projectId: project.id, title: "Cold all day", beats: lines });
+  const contentId = (await ok<{ id: string }>("plan_shots", { projectId: project.id, scriptId: script.id })).id;
+  const still = await generateAssets(store, now, { projectId: project.id, target: { kind: "shot", contentId, beatIndex: 1, slot: "still" } });
+  await ok("approve", { kind: "still", contentId, beatIndex: 1, assetId: still.assetIds[0] });
+  const submit = async (proposal: GenerationProposal) => {
+    const results = (await ok<{ results: { outcome: string; assetIds: string[]; message: string | null }[] }>("submit_proposal", { proposal, wait: true, confirmUnquoted: true })).results;
+    for (const entry of results) assert.equal(entry.outcome, "completed", JSON.stringify(entry));
+    return results.flatMap((entry) => entry.assetIds);
+  };
+  const summary = async () => (await ok<{ summaries: PieceSummary[] }>("get_project_state", { projectId: project.id })).summaries.find((entry) => entry.contentId === contentId)!;
+  return { store, tools, project, character, contentId, ok, submit, summary, now };
+}
+
+const THREE: BeatInput[] = [
+  { type: "talking", purpose: "hook", spokenLine: "It was still cold at five in the morning.", visual: "Avery holds the bottle up.", setting: "a kitchen", durationSeconds: 4 },
+  { type: "broll", purpose: "proof", spokenLine: "And it fits the cup holder in my car.", visual: "The bottle in a cup holder.", setting: "a car", durationSeconds: 4 },
+  { type: "talking", purpose: "cta", spokenLine: "Grab one before the weekend sale ends tonight.", visual: "Avery smiles at the camera.", setting: "a kitchen", durationSeconds: 4 },
+];
+
+describe("generate_take from an approved read", () => {
+  test("a speech to video recording cut at the read's pauses, the read as its AAC sound at the export's level", async () => {
+    const s = await studio(THREE);
+    // Before a read is approved, the recording says it carries the video model's own voice.
+    const without = await s.ok("generate_take", { contentId: s.contentId, recipeId: "mock-image-to-video" });
+    assert.equal(without.capability, "image_to_video");
+    assert.match(without.estimate.note, /This recording will carry the video model's own voice, not Sarah, Avery Lane's voice\. For one voice from the first line to the last, make the read first/);
+    const [readId] = await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    assert.match((await s.ok("generate_take", { contentId: s.contentId, recipeId: "mock-image-to-video" })).estimate.note, /approve one of the reads/);
+    await s.ok("approve", { kind: "read", contentId: s.contentId, assetId: readId });
+    const read = s.store.assets.getRequired(readId);
+    const readPath = resolveMediaPath(s.store.dataDir, read.relativePath);
+    const { readSeconds, pauses } = await readPauses(readPath);
+    // Three lines, 9, 9, and 8 words at the mock's 2.5 words a second, with half a second between: about 11.4 s.
+    assert.equal(pauses.length, 2);
+    assert.ok(readSeconds > 10 && readSeconds < 12, `${readSeconds} s`);
+
+    const proposal = await s.ok("generate_take", { contentId: s.contentId });
+    assert.equal(proposal.capability, "speech_to_video");
+    assert.equal(proposal.recipeId, "mock-speech-to-video", "without a Comfy key LTX and Wan cannot run, so the mock is the capability default here");
+    assert.deepEqual(proposal.references, [{ role: "image1", assetId: (s.store.content.getRequired(s.contentId).shots[0].still as { assetId: string }).assetId }, { role: "voice", assetId: readId }]);
+    assert.equal(proposal.durationSeconds, Math.round(readSeconds * 1000) / 1000);
+    assert.match(proposal.estimate.note, /^Recording from the approved read: 3 segments, cut in the read's pauses at [\d.]+ s, [\d.]+ s\. Each segment starts from the last frame of the one before, and they are joined with hard cuts\. The read is the sound, encoded once to AAC/);
+    assert.equal((proposal.prompt.match(/\[Segment \d of 3/g) ?? []).length, 3);
+    assert.doesNotMatch(proposal.prompt, /cold at five/, "the speech prompt never quotes the words; the model follows the sound");
+
+    const [takeId] = await s.submit(proposal);
+    const chain = s.store.chains.listByProject(s.project.id).find((entry) => entry.outputAssetId === takeId)!;
+    assert.equal(chain.join, "cut");
+    assert.equal(chain.overlapSeconds, 0);
+    assert.equal(chain.spine?.assetId, readId);
+    assert.equal(chain.segments.length, 3);
+    for (const segment of chain.segments.slice(1)) assert.ok(segment.startFrame, `segment ${segment.index} starts from the frame before`);
+    for (const segment of chain.segments) assert.ok(segment.durationSeconds <= 5 + 1e-9, "each within the mock's 5 s");
+    // Every cut falls in a silence of the read.
+    let elapsed = 0;
+    for (const segment of chain.segments.slice(0, -1)) {
+      elapsed += segment.durationSeconds;
+      assert.ok(pauses.some((pause) => elapsed > pause.start && elapsed < pause.end), `the cut at ${elapsed.toFixed(3)} s is in a pause`);
+    }
+    const take = s.store.assets.getRequired(takeId);
+    const takePath = resolveMediaPath(s.store.dataDir, take.relativePath);
+    assert.equal(await audioCodecOf(takePath), "aac");
+    assert.equal(take.video?.frameCount, Math.ceil(readSeconds * 24 - 1e-6));
+    const loudness = await measureLoudness(takePath);
+    assert.ok(Math.abs(loudness.integrated - READ_LOUDNESS) <= 1, `${loudness.integrated} LUFS`);
+    assert.ok(loudness.truePeak <= READ_TRUE_PEAK + 0.05, `${loudness.truePeak} dBTP`);
+    const match = bestMatch(await pcm(readPath), await pcm(takePath));
+    assert.ok(match.correlation >= 0.99, `the recording's sound is the read (correlation ${match.correlation})`);
+    assert.ok(Math.abs(match.lag) <= 48, `in time with the picture (${match.lag} samples)`);
+    assert.match(take.provenance.source === "generated" ? take.provenance.prompt : "", /Recording from the approved read: 3 segments, cut at [\d.]+ s, [\d.]+ s and joined with hard cuts\. Its sound is the read, encoded once to AAC: one gain of [+-][\d.]+ dB for the whole read/);
+    assert.ok(!chain.seams.some((seam) => seam.issues.includes("audio_gap")), "a pause at a cut is not reported as a gap");
+
+    // The project view carries what the recording panel needs.
+    await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId });
+    const view = (await s.summary()).recording!;
+    assert.deepEqual(view.read, { state: "approved", assetId: readId, candidateIds: [readId], staleBeats: [], voice: SARAH });
+    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: true, readAssetId: readId });
+    assert.deepEqual(view.voice, SARAH);
+  });
+
+  test("a read within one run is one segment; a read with no pause in reach is cut at the limit, and the card says so", async () => {
+    const short = await studio([{ type: "talking", purpose: "hook", spokenLine: "Cold at five, still.", visual: "Avery holds the bottle.", setting: "a kitchen", durationSeconds: 3 }]);
+    const [readId] = await short.submit(await short.ok("generate_voice_over", { projectId: short.project.id, contentId: short.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    await short.ok("approve", { kind: "read", contentId: short.contentId, assetId: readId });
+    const one = await short.ok("generate_take", { contentId: short.contentId });
+    assert.match(one.estimate.note, /^Recording from the approved read: One run of [\d.]+ s, within the model's 5 s, so nothing is cut\. The read is the sound/);
+    const [takeId] = await short.submit(one);
+    const chain = short.store.chains.listByProject(short.project.id).find((entry) => entry.outputAssetId === takeId)!;
+    assert.equal(chain.segments.length, 1);
+    assert.equal(await audioCodecOf(resolveMediaPath(short.store.dataDir, short.store.assets.getRequired(takeId).relativePath)), "aac");
+
+    const long = await studio([{ type: "talking", purpose: "hook", spokenLine: "It was still cold at five in the morning and it stayed cold all day long", visual: "Avery holds the bottle.", setting: "a kitchen", durationSeconds: 6 }]);
+    const [longRead] = await long.submit(await long.ok("generate_voice_over", { projectId: long.project.id, contentId: long.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    await long.ok("approve", { kind: "read", contentId: long.contentId, assetId: longRead });
+    const forced = await long.ok("generate_take", { contentId: long.contentId });
+    assert.match(forced.estimate.note, /Recording from the approved read: 2 segments, cut at [\d.]+ s\. No pause falls within 5 s of the cut at [\d.]+ s, so it is made at the model's limit, mid-sound\./);
+  });
+
+  test("without an approved read the recording is made as before, and with no hosted voice nothing is said about one", async () => {
+    const s = await studio(THREE, { voice: false });
+    const proposal = await s.ok("generate_take", { contentId: s.contentId, recipeId: "mock-image-to-video" });
+    assert.equal(proposal.capability, "image_to_video");
+    assert.deepEqual(proposal.references.map((reference) => reference.role), ["image1"]);
+    assert.equal(proposal.durationSeconds, 12);
+    assert.match(proposal.estimate.note, /^Chained recording: 3 segments/);
+    assert.doesNotMatch(proposal.estimate.note, /video model's own voice/);
+    const [takeId] = await s.submit(proposal);
+    const chain = s.store.chains.listByProject(s.project.id).find((entry) => entry.outputAssetId === takeId)!;
+    assert.equal(chain.join, undefined, "the crossfade path, stored as before");
+    const stored = s.store.database.prepare("SELECT data FROM chains WHERE id = ?").get(chain.id) as { data: string };
+    assert.equal(JSON.parse(stored.data).join, undefined);
+    await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId });
+    const view = (await s.summary()).recording!;
+    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: false, readAssetId: null });
+    assert.equal(view.read.state, "empty");
+    assert.equal(view.voice, null);
+  });
+
+  test("a recording card made before a line changed is refused at submit, with nothing spent", async () => {
+    const s = await studio(THREE);
+    const [readId] = await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    await s.ok("approve", { kind: "read", contentId: s.contentId, assetId: readId });
+    const card = await s.ok("generate_take", { contentId: s.contentId });
+    const script = s.store.scripts.getRequired(s.store.content.getRequired(s.contentId).scriptId);
+    await s.ok("save_script", { projectId: s.project.id, scriptId: script.id, baseVersion: script.version, title: script.title, beats: THREE.map((beat, index) => (index === 1 ? { ...beat, spokenLine: "And it fits every cup holder I own." } : beat)) });
+    const jobs = s.store.jobs.listByProject(s.project.id).length;
+    const result = await callTool(s.tools, "submit_proposal", { proposal: card, wait: true });
+    assert.equal(result.ok, false);
+    assert.match(result.ok ? "" : result.failure.message, /before beat 2 changed, so it no longer matches the script/);
+    assert.equal(s.store.jobs.listByProject(s.project.id).length, jobs);
+    assert.equal(s.store.chains.listByProject(s.project.id).length, 0);
+  });
+
+  test("the read recording's purpose default is LTX 2.5 audio to video, after a recipe named and the project's preference", async () => {
+    const s = await studio(THREE);
+    const [readId] = await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    await s.ok("approve", { kind: "read", contentId: s.contentId, assetId: readId });
+    // Without a Comfy key LTX is passed over; naming it says why.
+    const named = await callTool(s.tools, "generate_take", { contentId: s.contentId, recipeId: "ltx-2.5-a2v" });
+    assert.equal(named.ok, false);
+    assert.match(named.ok ? "" : named.failure.message, /LTX 2\.5 audio to video/);
+    // With a Comfy key it is the default, before Wan S2V (the capability default), and the card says it is untried.
+    writeSecrets(s.store.dataDir, { comfyApiKey: "comfy-placeholder-key-not-real" });
+    const keyed: ToolContext = { ...s.tools, generation: { ...createGenerationContext(s.store, { workflowsDir }), allowanceUsd: () => 5 } };
+    const result = await callTool(keyed, "generate_take", { contentId: s.contentId });
+    assert.ok(result.ok, result.ok ? "" : result.failure.message);
+    const ltx = result.output as GenerationProposal;
+    assert.equal(ltx.recipeId, "ltx-2.5-a2v");
+    assert.match(ltx.estimate.note, /Not verified on a real account yet\./);
+    assert.match(ltx.estimate.note, /Recording from the approved read: 3 segments, cut in the read's pauses/);
+    // A segment of LTX is at most 5.04 s (121 frames at 24 fps).
+    assert.ok((ltx.prompt.match(/\[Segment \d of 3, [\d.]+ to [\d.]+ s\]/g) ?? []).length === 3);
+    await s.ok("set_recipe_preference", { projectId: s.project.id, capability: "speech_to_video", recipeId: "mock-speech-to-video" });
+    assert.equal((await s.ok("generate_take", { contentId: s.contentId })).recipeId, "mock-speech-to-video");
+    const preferred = await callTool(keyed, "generate_take", { contentId: s.contentId });
+    assert.equal(preferred.ok && (preferred.output as GenerationProposal).recipeId, "mock-speech-to-video", "the project's preference comes first");
+    const piece = s.store.content.getRequired(s.contentId) as ContentPiece;
+    assert.equal(piece.read.state, "approved");
+  });
+});

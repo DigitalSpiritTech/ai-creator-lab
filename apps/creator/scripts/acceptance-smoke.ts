@@ -9,7 +9,9 @@
  * with its YouTube chapters, and a Short from it with a reframe, an upscale through the mock
  * upscaler, and a regenerate pick, exported at 1080 x 1920, both checked with ffprobe),
  * then a 10 s talking clip made as a chained recording of two segments on a 5 s mock model
- * (stitched, approved, and exported), then a restart and a relocated restore. No provider is called: every proposal names a
+ * (stitched, approved, and exported), then one voice (A41: a hosted voice on the character, the
+ * read of every line, its approval, the recording made from it, cut at its pauses with the read as
+ * its AAC sound, then its transcript, EDL, and recording-with-cutaways export), then a restart and a relocated restore. No provider is called: every proposal names a
  * mock recipe, the operator ceiling (GENERATION_ALLOWANCE_USD) is zero, and the Comfy and Anthropic
  * keys are placeholders. A monthly budget is saved and an extension is refused at the zero ceiling.
  *
@@ -43,6 +45,7 @@ import { childEnv } from "@creator-lab/executors/process";
 import { addBudgetExtension, currentSpendPolicy } from "@creator-lab/executors/spend";
 import { defaultWorkflowsDir } from "@creator-lab/recipes/workflows-dir";
 import { importAudio } from "@/server/media/audio";
+import { audioCodecOf } from "@/server/media/read";
 import { readAssetBytes } from "@/server/media/files";
 import { importImage } from "@/server/media/images";
 import { type Store, openStore } from "@/server/store";
@@ -535,6 +538,77 @@ async function draftOnChainedRecording(client: Client, projectId: string, conten
   step(client, `recording with cutaways on a ${length} s chained recording: the list drafted, its caption ending at ${last?.end} s`);
 }
 
+const READ_BEATS: BeatInput[] = [
+  { type: "talking", purpose: "hook", spokenLine: "It was still cold at five in the morning.", visual: "Avery at the counter, bottle in hand.", setting: "a bright kitchen counter by a window", durationSeconds: 4 },
+  { type: "broll", purpose: "proof", spokenLine: "And it fits the cup holder in my car.", visual: "The bottle in a car's cup holder.", setting: "a car interior", durationSeconds: 4 },
+  { type: "talking", purpose: "cta", spokenLine: "Grab one before the weekend sale ends tonight.", visual: "Avery smiles at the camera.", setting: "a bright kitchen counter by a window", durationSeconds: 4 },
+];
+
+/** The sound codec of a downloaded file, read with the app's ffprobe. */
+async function soundCodec(bytes: Buffer): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "creator-lab-acceptance-read-"));
+  try {
+    const path = join(dir, "file.mp4");
+    await writeFile(path, bytes);
+    return await audioCodecOf(path);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * One voice (A40, A41) on mock recipes: the Library character gets a hosted voice, the read of every
+ * line is proposed in it (the voice id sent, no sample), approved, and a recording is made from it on
+ * a 5 s mock speech to video model: cut at the read's pauses into three segments, the read as its
+ * AAC sound. Then the recording-with-cutaways path takes it unchanged: transcript, EDL, export.
+ */
+async function runReadRecording(client: Client, flow: Awaited<ReturnType<typeof runFlow>>) {
+  const project = await client.createProject("One voice");
+  const projectId = project.id;
+  await client.tool("link_library_item", { projectId, itemId: flow.characterId }, projectId);
+  const sarah = { provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" };
+  await client.tool("set_character_voice", { characterId: flow.characterId, voice: sarah }, projectId);
+  const script = await client.tool<{ script: { id: string } }>("save_script", { projectId, title: "Cold at five", beats: READ_BEATS }, projectId);
+  const content = await client.tool<{ id: string }>("plan_shots", { projectId, scriptId: script.script.id }, projectId);
+  const contentId = content.id;
+  // The linked character's face is a reference, so the still is an edit.
+  const stillProposal = await client.tool<GenerationProposal>("compose_still", { contentId, beatIndex: 1, recipeId: "mock-image-edit", count: 1 }, projectId);
+  const [still] = await client.submit(projectId, stillProposal);
+  await client.tool("approve", { kind: "still", contentId, beatIndex: 1, assetId: still }, projectId);
+
+  const readProposal = await client.tool<GenerationProposal>("generate_voice_over", { projectId, contentId, read: true, recipeId: "mock-text-to-speech" }, projectId);
+  check(readProposal.spec?.kind === "read" && readProposal.spec.lines.length === 3, "the read is every line of the Ad");
+  check(readProposal.target.kind === "take" && readProposal.target.slot === "read", "the read lands in the Ad's read slot");
+  check(readProposal.references.length === 0 && readProposal.slots?.voiceId === sarah.id, "the read is in the hosted voice by its id, with no voice sample");
+  check(readProposal.prompt.split("\n\n").length === 3, "each line is its own paragraph, so the voice pauses between them");
+  const [readId] = await client.submit(projectId, readProposal);
+  await client.tool("approve", { kind: "read", contentId, assetId: readId }, projectId);
+  // The b-roll cut over the recording later.
+  await approveBeat(client, projectId, contentId, 2, "mock-text-to-image");
+
+  const takeProposal = await client.tool<GenerationProposal>("generate_take", { contentId, recipeId: "mock-speech-to-video" }, projectId);
+  check(takeProposal.capability === "speech_to_video" && takeProposal.references.some((reference) => reference.assetId === readId), "the recording follows the approved read");
+  check(/^Recording from the approved read: 3 segments, cut in the read's pauses at /.test(takeProposal.estimate.note), `the read is cut at its pauses (${takeProposal.estimate.note})`);
+  const takeId = await client.submitTake(projectId, contentId, takeProposal, "take");
+  const takeBytes = await client.download(takeId);
+  check((await soundCodec(takeBytes)) === "aac", "the recording's sound is AAC");
+  await client.tool("approve", { kind: "take", contentId, assetId: takeId }, projectId);
+  type RecordingView = { summaries: { contentId: string; recording: { read: { state: string; voice: { label: string } | null }; take: { fromRead: boolean; readAssetId: string | null }; voice: { label: string } | null } | null }[] };
+  const view = (await client.tool<RecordingView>("get_project_state", { projectId }, projectId)).summaries.find((entry) => entry.contentId === contentId)?.recording;
+  check(view?.read.state === "approved" && view.read.voice?.label === "Sarah", "the project view shows the approved read and its voice");
+  check(view?.take.fromRead === true && view.take.readAssetId === readId && view.voice?.label === "Sarah", "the project view says the recording was made from the read");
+
+  const transcribe = await client.tool<GenerationProposal>("transcribe_take", { contentId, recipeId: "mock-speech-to-text" }, projectId);
+  await client.submit(projectId, transcribe);
+  const drafted = await client.tool<{ edl: Edl; version: number }>("save_edl", { contentId }, projectId);
+  check(drafted.version === 1 && drafted.edl.windows.map((window) => window.beatIndex).join() === "2", "the EDL drafts a window for the b-roll line");
+  const exported = await client.tool<Assembled>("assemble_ad", { contentId, exportId: randomUUID(), strategy: "take_cutaways" }, projectId);
+  check(exported.export.status === "completed" && exported.asset, `the recording made from the read exported with cutaways (${exported.export.status === "failed" ? exported.export.error : exported.export.status})`);
+  check((await soundCodec(await client.download(exported.asset.id))) === "aac", "the export's sound is AAC");
+  await client.tool("set_character_voice", { characterId: flow.characterId, voice: null }, projectId);
+  step(client, "one voice: the read in Sarah's voice approved, the recording made from it in 3 segments cut at its pauses with the read as its AAC sound, then transcribed, listed, and exported with cutaways");
+}
+
 async function confirmTakeAfterRestart(client: Client, take: Awaited<ReturnType<typeof runChainedTake>>, how: string): Promise<void> {
   const bytes = await client.download(take.takeId);
   check(hash(bytes) === take.sha256, `${how}: the chained recording still downloads intact`);
@@ -708,6 +782,7 @@ async function runLayer(client: Client): Promise<void> {
     const post = await runSocialPost(client, flow);
     const studio = await runVideoStudio(client);
     const take = await runChainedTake(client);
+    await runReadRecording(client, flow);
     await checkBudget(client);
     await client.restart(false);
     await confirmAfterRestart(client, flow, "after restart");

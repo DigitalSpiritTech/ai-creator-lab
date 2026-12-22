@@ -161,7 +161,7 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     'Example: "quick ad: Ridgeline 32 oz bottle keeps drinks cold 24 hours, for commuters on TikTok" gives productSummary "Ridgeline 32 oz bottle keeps drinks cold 24 hours" and audience "Commuters, on TikTok".',
   ].join(" "),
   generate_take: [
-    `Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). Longer than its recipe makes in one run, it is chained in segments and priced as a whole; a recipe that cannot make the length is refused with the ones that can. Leave recipeId out unless the user named a model. Approve one with approve kind take. ${PROPOSAL_NOTE}`,
+    `Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). With an approved read it follows the read (cut at its pauses, the read as its sound); without one, when the character has a voice, the card says the model's own voice is used. Longer than its recipe makes in one run, it is chained in segments and priced as a whole; a recipe that cannot make the length is refused with the ones that can. Leave recipeId out unless the user named a model. Approve one with approve kind take. ${PROPOSAL_NOTE}`,
     'Example: the stills are approved and the user chose one natural continuous delivery with b-roll cut over it instead of a clip per beat.',
   ].join(" "),
   transcribe_take: [

@@ -9,25 +9,28 @@
 import { z } from "zod";
 import { CLOUD_BACKEND_ID, type Recipe, defaultWorkflowBackend, placeRecipe, recipePartnerNodes, resolveLengthStrategy } from "@creator-lab/core/catalog";
 import { IdSchema, RecipeIdSchema } from "@creator-lab/core/domain/common";
-import { ContentPieceSchema, assertFitsRecording, setEdl } from "@creator-lab/core/domain/content";
+import { type ContentPiece, ContentPieceSchema, assertFitsRecording, setEdl } from "@creator-lab/core/domain/content";
 import { EdlCueSchema, EdlSchema, EdlWindowSchema, MAX_TAKE_SECONDS, estimatedBeats, reviseEdl } from "@creator-lab/core/domain/edl";
 import { sameContent } from "@creator-lab/core/domain/document";
 import { ServiceError, fail } from "@creator-lab/core/domain/failure";
 import { GenerationProposalSchema } from "@creator-lab/core/domain/job";
+import { decodedAudioSeconds } from "@creator-lab/executors/media";
 import { DEFAULT_RECIPE_IDS, recipesFor } from "@creator-lab/recipes/defaults";
 import { inline } from "@creator-lab/recipes/prompts";
 import { PLANNED_TRANSCRIPTION_RECIPES, plannedRecipe } from "@creator-lab/recipes/transcription";
 import { approvedTake, draftEdlFor } from "@/server/assembly/edl";
 import { recordDocument } from "@/server/tools/documents";
 import { projectCast } from "@/server/tools/generation";
-import { approvedRead, assertReadMatches } from "@/server/tools/read";
+import { approvedRead, assertReadMatches, projectCharacter } from "@/server/tools/read";
+import { resolveMediaPath } from "@/server/media/paths";
+import type { Store } from "@/server/store";
 import { type ProposalSpec, buildProposal, placeForProposal, proposalRecipe, referenceRange, requiredDefault } from "@/server/tools/proposals";
 import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/registry";
 
 export const generateTake = defineTool({
   name: "generate_take",
   description:
-    "Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). Longer than the recipe makes in one run, it is proposed as a chained recording (segments from each other's last frames, stitched with short crossfades, the line shared out), priced as a whole; without a recipeId a recipe that cannot reach the length at all is passed over for one that can (never in a mode with its own default, such as the Quick Ad with a Comfy key: that is refused with the reason). B-roll is cut over some lines later from the edit decision list; the recording's sound is kept untouched. It lands in the Ad's take slot; approve one with approve kind take. Nothing runs until the proposal is accepted.",
+    "Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). With an approved read (generate_voice_over with read true, approve kind read) it is a speech to video recording that follows the read: as long as the read, cut at its pauses into runs the recipe makes (each from the last frame of the one before, joined with hard cuts), the read itself as its sound (LTX 2.5 audio to video by default after a recipe you name and the project's preference); a read whose lines changed is refused. Without one, longer than the recipe makes in one run, it is proposed as a chained recording (segments from each other's last frames, stitched with short crossfades, the line shared out), priced as a whole; without a recipeId a recipe that cannot reach the length at all is passed over for one that can (never in a mode with its own default, such as the Quick Ad with a Comfy key: that is refused with the reason). B-roll is cut over some lines later from the edit decision list; the recording's sound is kept untouched. It lands in the Ad's take slot; approve one with approve kind take. Nothing runs until the proposal is accepted.",
   input: z
     .object({
       contentId: IdSchema,
@@ -53,16 +56,20 @@ export const generateTake = defineTool({
     const stillId = shot.still.assetId;
     const cast = projectCast(store, content.projectId);
     const person = cast.character?.item.bible;
+    const readSeconds = read ? await decodedAudioSeconds(resolveMediaPath(store.dataDir, read.asset.relativePath)) : 0;
+    if (readSeconds > MAX_TAKE_SECONDS) fail("invalid", `The approved read lasts ${readSeconds.toFixed(1)} s; a recording is at most ${MAX_TAKE_SECONDS} s. Shorten the lines and make a new read.`);
+    const length = read ? Math.round(readSeconds * 1000) / 1000 : durationSeconds;
     const spec = (recipeId: string | undefined): ProposalSpec => ({
       projectId: content.projectId,
-      capability: "image_to_video",
+      // With an approved read the recording follows it (A41): speech to video, the read as its sound.
+      capability: read ? "speech_to_video" : "image_to_video",
       recipeId,
       shot: {
         kind: "take",
         visual: opening.visual,
         setting: opening.setting,
         lines,
-        durationSeconds,
+        durationSeconds: length,
         format: content.format,
         ...(person
           ? {
@@ -76,12 +83,14 @@ export const generateTake = defineTool({
           : {}),
         ...(cast.product ? { product: { name: cast.product.name, ...(cast.product.appearance ? { appearance: cast.product.appearance } : {}) } } : {}),
       },
-      references: [{ role: "image1", assetId: stillId }],
+      references: [{ role: "image1", assetId: stillId }, ...(read ? [{ role: "voice", assetId: read.asset.id }] : [])],
       count: input.count,
       target: { kind: "take", contentId: content.id, slot: "clip" },
       aspectRatio: content.format,
-      durationSeconds,
+      durationSeconds: length,
+      ...(read ? {} : withoutReadNote(store, content)),
     });
+    if (read) return buildProposal(context, spec(input.recipeId));
     try {
       return await buildProposal(context, spec(input.recipeId));
     } catch (error) {
@@ -98,6 +107,19 @@ export const generateTake = defineTool({
     }
   },
 });
+
+/**
+ * What a recording proposal without an approved read says when the character has a hosted voice:
+ * the recording carries the video model's own voice, and a read can be made first (A41).
+ */
+function withoutReadNote(store: Store, content: ContentPiece): { lead?: string } {
+  const character = projectCharacter(store, content.projectId);
+  const voice = character?.bible.references.providerVoice;
+  if (!character || !voice) return {};
+  const reads = content.read.state === "open" && content.read.candidateIds.length > 0;
+  const next = reads ? "approve one of the reads" : "make the read first (every line in that voice, generate_voice_over with read true) and approve it";
+  return { lead: `This recording will carry the video model's own voice, not ${voice.label}, ${character.bible.name}'s voice. For one voice from the first line to the last, ${next}, then propose the recording again.` };
+}
 
 /** Why no transcription recipe can run when the catalog holds none, naming what each planned one is waiting for. */
 function noTranscriptionRecipe(): string {

@@ -235,7 +235,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     ceilingUsd: 0.09,
     fitImages: true,
     defaults: { width: 576, height: 1024, length: 121 },
-    tags: ["offered"],
+    // Listed before its logged run, and the default for a recording made from a read (A41).
+    tags: ["offered", "read_recording"],
     length: { nativeMaxSeconds: 5.04 },
     notes:
       "The still is the first frame and the supplied speech drives the mouth: the recording is frozen into the generation and its own waveform is the clip's sound. 9:16 at 576x1024 only. The length covers the recording (8n+1 at 24 fps), at most 5.04 s (121 frames) per run; longer recordings are chained, each segment following its slice of the recording.",
@@ -670,14 +671,21 @@ export const DEFAULT_RECIPE_IDS: Partial<Record<Capability, { primary: string; s
  * spike (TASKS B24) passes its three measured runs. The flip is two edits in this file: add
  * `character_start: "krea-2-turbo-t2i",` here and `tags: ["character_start"],` to Krea's
  * WORKFLOW_META entry, with its ceilingUsd set to about 1.5 times the measured cost.
+ *
+ * `read_recording` is the talking recording made from an approved read (A41): LTX 2.5 audio to video,
+ * chosen by the B40 spike for following a long read in segments. It is the one purpose default that
+ * counts before its logged run ({@link UNVERIFIED_PURPOSES}); its card says it is not verified yet.
  */
-export const DEFAULT_PURPOSE_RECIPE_IDS: Partial<Record<RecipeTag, string>> = {};
+export const DEFAULT_PURPOSE_RECIPE_IDS: Partial<Record<RecipeTag, string>> = { read_recording: "ltx-2.5-a2v" };
 
-/** The purpose default among loaded recipes, when it is configured, verified, and tagged. */
+/** Purposes whose default counts while its recipe is unverified (the card says so). */
+export const UNVERIFIED_PURPOSES: ReadonlySet<RecipeTag> = new Set<RecipeTag>(["read_recording"]);
+
+/** The purpose default among loaded recipes, when it is configured, verified (or its purpose allows unverified), and tagged. */
 export function purposeRecipe(recipes: readonly Recipe[], purpose: RecipeTag, ids: Partial<Record<RecipeTag, string>> = DEFAULT_PURPOSE_RECIPE_IDS): Recipe | undefined {
   const id = ids[purpose];
   const recipe = id ? recipes.find((entry) => entry.id === id) : undefined;
-  return recipe?.verified && recipe.tags?.includes(purpose) ? recipe : undefined;
+  return (recipe?.verified || (recipe && UNVERIFIED_PURPOSES.has(purpose))) && recipe.tags?.includes(purpose) ? recipe : undefined;
 }
 
 /**
@@ -695,7 +703,7 @@ export function purposeRecipeId(
   const hosted = router.find((recipe) => recipe.id === id);
   const verified = meta[id]?.verified ?? hosted?.verified;
   const tags = meta[id]?.tags ?? hosted?.tags;
-  return verified && tags?.includes(purpose) ? id : undefined;
+  return (verified || UNVERIFIED_PURPOSES.has(purpose)) && tags?.includes(purpose) ? id : undefined;
 }
 
 /**
