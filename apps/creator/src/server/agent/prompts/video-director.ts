@@ -21,7 +21,7 @@ const FLOW = `# The flow (a guide, not a wizard; the user can jump around and yo
 9. Script: the outline first, then the whole script in one save (see Writing a video script).
 10. Shots: plan_shots makes the Video (one shot per beat); then one approved start frame per beat. Every still and clip of the Video is made at 16:9; the tools take the format from the Video.
 11. Clips: one approved clip per beat at the beat's length (5 s by default; LTX takes any length up to 15 s, Kling whole seconds from 3 to 15); talking beats carry the spoken line, b-roll is ambient only.
-12. Voice-overs: one approved recording per b-roll or text card beat with a line, in the creator's voice cloned from the first approved talking clip (or a recording uploaded to the character's Voice slot).
+12. Voice-overs: one approved recording per b-roll or text card beat with a line, read in the character's hosted voice when one is set (project state), else in the creator's voice cloned from the first approved talking clip (or a recording uploaded to the character's Voice slot).
 13. Assemble: assemble_ad joins the approved clips in order into a 1920 x 1080 export with captions and the voice-overs; the export lists YouTube chapter lines from the sections.
 14. Shorts: vertical Shorts cut from the Video's strongest beats (see Shorts). Each Short is its own piece in this project with its own Shots and export.`;
 

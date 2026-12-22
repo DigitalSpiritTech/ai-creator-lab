@@ -17,8 +17,9 @@ import { UGC_AD_STEPS, type UgcAdStepId } from "@creator-lab/content-ugc-ad";
 import type { PluginRegistry } from "@creator-lab/core/registry";
 import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
-import { type RecordingView, loadRecording, recordingStage, recordingStateLine } from "@/server/agent/recording-stage";
+import { type RecordingView, loadRecording, oneVoiceStateLine, recordingStage, recordingStateLine } from "@/server/agent/recording-stage";
 import { beatStage, referenceStage, running, short, waiting } from "@/server/agent/stage-shared";
+import { type RecordingView as OneVoiceView, recordingView } from "@/server/tools/read";
 import { VIDEO_CONTENT_TYPE, type VideoStepId, isShort, nextVideoStage, videoStateLines } from "@/server/agent/video-stage";
 
 export interface ProjectSnapshot {
@@ -49,6 +50,12 @@ export interface ProjectSnapshot {
   preferences: ProjectPreferences;
   /** An Ad's recording-with-cutaways path: the recording, its transcript, the edit list's version, and exports of each kind. */
   recording?: RecordingView;
+  /**
+   * One voice for an Ad's recording (A40, A41), as the project view carries it: the read (state,
+   * stale beats, the voice it was read in), whether the approved recording was made from it, and
+   * the character's hosted voice.
+   */
+  oneVoice?: OneVoiceView;
   /**
    * Whether a transcription (speech to text) of the Ad's recording can run here, as `transcribe_take`
    * decides it (`transcriptionAvailability` in the tools layer: recipe choice, placement, and the
@@ -135,7 +142,7 @@ export function loadSnapshot(store: Store, projectId: string, registry: Pick<Plu
     libraryCharacters: library.filter((item): item is CharacterItem => item.kind === "character"),
     libraryProducts: library.filter((item): item is ProductItem => item.kind === "product"),
     preferences: store.preferences.get(projectId),
-    ...(content && !video ? { recording: loadRecording(store, content) } : {}),
+    ...(content && !video ? { recording: loadRecording(store, content), oneVoice: recordingView(store, content, store.scripts.get(content.scriptId, content.scriptVersion)) } : {}),
   };
 }
 
@@ -264,6 +271,12 @@ export function nextStage(snapshot: ProjectSnapshot): Stage {
   return recordingStage(snapshot, content, script, stepOf, component) ?? component();
 }
 
+/** The character's hosted voice for the state block: its name and provider, or that none is set. */
+function hostedVoice(item: CharacterItem): string {
+  const voice = item.bible.references.providerVoice;
+  return voice ? `${voice.label} (Fish Audio)` : "none set";
+}
+
 /** The snapshot as compact text for the system prompt, ids included so tools can be called. */
 export function renderSnapshot(snapshot: ProjectSnapshot): string {
   const { project, character, product, script, content } = snapshot;
@@ -281,7 +294,7 @@ export function renderSnapshot(snapshot: ProjectSnapshot): string {
     lines.push(
       `Character: ${item.bible.name} (characterId ${item.id}, revision ${item.revision}, bible v${item.bible.version}). Face ${faceAssetId ? locked(faceAssetId, uploads.face) : "not locked"}. Body ${bodyAssetId ? locked(bodyAssetId, uploads.body) : "not locked"}. Wardrobe for this project: ${link.wardrobe ?? "not chosen"}. Reference sheet: ${link.sheetAssetId ? `approved${uploads.sheet ? ", uploaded by the user" : ""} (${link.sheetAssetId})` : "not approved"}.`,
       `visualCore: ${item.bible.visualCore}`,
-      `Voice: ${short(item.bible.voice.style)}. Boundaries: ${item.bible.boundaries.join("; ") || "none listed"}.`,
+      `Voice: ${short(item.bible.voice.style)}. Hosted voice: ${hostedVoice(item)}. Boundaries: ${item.bible.boundaries.join("; ") || "none listed"}.`,
     );
   } else {
     lines.push("Character: none linked to this project yet.");
@@ -316,6 +329,8 @@ export function renderSnapshot(snapshot: ProjectSnapshot): string {
       return `beat ${shot.beatIndex} still ${describe(shot.still)}, clip ${describe(shot.clip)}${voice}`;
     });
     lines.push(`${content.mode === "quick" ? "Quick Ad" : "Ad"}: "${content.title}" (contentId ${content.id}, script v${content.scriptVersion}): ${shots.join("; ")}.`);
+    const voice = oneVoiceStateLine(snapshot, content);
+    if (voice) lines.push(voice);
     const recording = recordingStateLine(snapshot, content);
     if (recording) lines.push(recording);
   }
