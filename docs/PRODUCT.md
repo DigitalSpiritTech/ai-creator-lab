@@ -75,6 +75,8 @@ Use these invented details everywhere an example is needed. Do not use any real 
 - Character: Avery Lane, early 30s, warm and direct, light freckles, dark shoulder-length hair usually tied back, small silver hoop earrings, speaks like a friend recommending something, never hype. Boundaries: no claims about health outcomes, no competitor names.
 - Product: the Ridgeline 32 oz insulated bottle (invented), affiliate link placeholder, claims allowed: keeps drinks cold 24 hours, fits a car cup holder, dishwasher safe.
 - Set: a bright kitchen counter by a window; a car interior; a gym bench.
+- Second character, for examples with two people (Microdrama): Jonah Pike (invented), late 30s, dry and unhurried, short brown hair, a trimmed beard, a faded green field jacket. In examples he is Avery's neighbor across the hall.
+- Series, for Microdrama examples: "The Spare Key" (invented). Avery finds a key that is not hers in her mailbox, and Jonah says it is not his either.
 
 ## What the user pays
 
