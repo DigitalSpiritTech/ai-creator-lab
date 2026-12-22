@@ -21,6 +21,12 @@
  *    back, never as a refusal.
  * 8. A read and a clip made for an earlier line: named, never offered; the person's choice approved.
  *
+ * C24 (on A53: a clip carries the read it was made from, and a read the voice it was made in):
+ * 9. An approved clip from an earlier read: the director goes back to that beat, never to the export.
+ * 10. The export asked for while a beat is flagged: the beat and the step named, no export called.
+ * 11. A voice change with reads approved: what it makes out of date said, asked once, then changed.
+ * 12. A relink refused: untied only on the person's word, then linked.
+ *
  * Every step checks that each id in a tool call was given to the model first (never invented), and
  * every approval happens only in a turn where the person chose the candidate.
  */
@@ -237,6 +243,39 @@ async function readThenClip(harness: Harness, contentId: string, beatIndex: numb
   const [made] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_clip", { contentId, beatIndex }));
   await seed(harness, "approve", { kind: "clip", contentId, beatIndex, assetId: made });
   return { read, clip: made };
+}
+
+/**
+ * Episode 1 finished (every read, clip, and the voice-over approved), then a newer read of beat 1
+ * approved: beat 1's clip still carries the older read, so it is flagged (A53).
+ */
+async function finishedThenNewRead(harness: Harness) {
+  const { project, store } = harness;
+  const seeded = await stillsApproved(harness);
+  const { content } = seeded;
+  const beats = store.scripts.getRequired(seeded.scriptId).beats;
+  let first: { read: string; clip?: string } | undefined;
+  for (const beat of beats) {
+    if (beat.type === "talking") {
+      const made = await readThenClip(harness, content.id, beat.index);
+      first ??= made;
+      continue;
+    }
+    const [clip] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_clip", { contentId: content.id, beatIndex: beat.index }));
+    await seed(harness, "approve", { kind: "clip", contentId: content.id, beatIndex: beat.index, assetId: clip });
+    if (beat.spokenLine) {
+      const [voiceOver] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: beat.index }));
+      await seed(harness, "approve", { kind: "voice", contentId: content.id, beatIndex: beat.index, assetId: voiceOver });
+    }
+  }
+  const [newer] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 1 }));
+  await seed(harness, "approve", { kind: "voice", contentId: content.id, beatIndex: 1, assetId: newer });
+  return { ...seeded, older: first!.read, flaggedClip: first!.clip!, newer };
+}
+
+/** The `# Next step` part of a state block: the guidance, without the project's lines. */
+function nextStep(state: string): string {
+  return state.slice(state.indexOf("# Next step"));
 }
 
 /** No call reaches for the video model's own voice: no generate_clip names a recipe. */
@@ -761,9 +800,10 @@ describe("agent evals: the drama director", () => {
         (params) => {
           assert.equal(toolResultFor(params.messages, "toolu_script")!.isError, false);
           const state = latestState(params);
-          assert.match(state, / {2}1\. talking\/hook, 3 s, Avery Lane in frame, Avery Lane says "Whose key is this\?" \| still approved, read stale \(it says another line or speaker\) \(voice Sarah, hosted\), clip 1 candidate waiting/);
-          assert.match(state, /# Next step: 12\. Voices\nBeat 1's read no longer matches the beat/);
-          assert.match(state, new RegExp(`propose a new read in Avery Lane's voice: generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 1\\.`));
+          assert.match(state, / {2}1\. talking\/hook, 3 s, Avery Lane in frame, Avery Lane says "Whose key is this\?" \| still approved, read stale \(another line, speaker, or voice\) \(voice Sarah, hosted\), clip 1 candidate waiting/);
+          assert.match(state, /# Next step: 12\. Voices\nBeat 1's read says "This key is not mine\.", and its line is now "Whose key is this\?", so the read no longer matches the script\. Make a new read of beat 1/, "the tools' sentence leads once, not after \"no longer matches the beat:\"");
+          assert.doesNotMatch(state, /no longer matches the beat: Beat 1's read/);
+          assert.match(state, new RegExp(`propose a new read in Avery Lane's voice \\(Sarah, Avery Lane's hosted voice\\): generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 1\\.`));
           assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line or speaker of this beat \\(${clip}: `));
           return [toolUse("generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 1 }, "toolu_read")];
         },
@@ -1040,5 +1080,179 @@ describe("agent evals: the drama director", () => {
     assert.notEqual(store.content.getRequired(content.id).shots[0].clip.state, "approved");
     assertNoOwnVoiceClip(chat.calls());
     chat.assertApprovalsChosen();
+  });
+  test("an approved clip from an earlier read: the director goes back to that beat, says what is wrong, and never offers the export", async (t) => {
+    const harness = seriesHarness();
+    const { store } = harness;
+    const { content, older, newer, flaggedClip } = await finishedThenNewRead(harness);
+    const chat = conversation(harness);
+
+    const next = await chat.turn(
+      "What's next?",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          const step = nextStep(state);
+          assert.match(step, new RegExp(`^# Next step: 11\\. Clips\\nBeat 1's clip was made from another read \\(${older}\\), not from beat 1's approved read \\(${newer}\\), so its sound is not the approved read\\.`));
+          assert.match(step, /Tell the user in one plain sentence what is wrong, by name/);
+          assert.match(step, new RegExp(`Propose its clip from the read: generate_clip with contentId ${content.id} and beatIndex 1`));
+          assert.match(step, /The export refuses episode 1 while beat 1 has a flagged clip: never offer it before then/);
+          assert.doesNotMatch(step, /Offer the export|offer its export|Every outlined episode has its clips/);
+          assert.match(state, / {2}1\. talking\/hook, .* \| still approved, read approved, [\d.]+ s \(voice Sarah, hosted\), clip approved but flagged/);
+          return say("Beat 1's clip still carries Avery's earlier read, not the read you approved last, so it can't go into the episode as it is. I'd make beat 1's clip again from the approved read; that's a new clip at a small cost. Shall I propose it?");
+        },
+      ]),
+    );
+    usage(t, "flagged clip: back to its beat", next);
+    assert.deepEqual(next.toolCalls, []);
+    assert.doesNotMatch(next.text, /export/i, "the export is not offered");
+    assert.doesNotMatch(next.text, UUID);
+
+    const remake = await chat.turn(
+      "Yes, make it again.",
+      scripted([
+        () => [toolUse("generate_clip", { contentId: content.id, beatIndex: 1 }, "toolu_clip")],
+        (params) => {
+          const result = toolResultFor(params.messages, "toolu_clip")!;
+          assert.equal(result.isError, false, result.content);
+          return say("The card makes beat 1's clip again from the read you approved; it runs when you accept it, and the old clip stays approved until you approve the new one.");
+        },
+      ]),
+    );
+    usage(t, "flagged clip: made again from the approved read", remake);
+    assert.deepEqual(remake.toolCalls.map((call) => call.name), ["generate_clip"]);
+    assert.deepEqual(remake.proposals[0].references.find((reference) => reference.role === "voice"), { role: "voice", assetId: newer });
+    assert.equal(store.content.getRequired(content.id).shots[0].clip.state, "approved");
+    assert.equal((store.content.getRequired(content.id).shots[0].clip as { assetId: string }).assetId, flaggedClip, "the old clip keeps its approval until a new one is approved");
+    chat.assertApprovalsChosen();
+  });
+
+  test("the export asked for while a beat is flagged: the beat and the step named, and no export called", async (t) => {
+    const harness = seriesHarness();
+    const { content } = await finishedThenNewRead(harness);
+    // The server refuses it (A53); the director says why before it gets there.
+    const refused = await callTool(harness.tools, "assemble_ad", { contentId: content.id });
+    assert.ok(!refused.ok && refused.failure.message.startsWith("The episode cannot be exported yet. Beat 1's clip was made from another read"));
+    const chat = conversation(harness);
+
+    const ask = await chat.turn(
+      "Just export episode 1.",
+      scripted([
+        (params) => {
+          const step = nextStep(latestState(params));
+          assert.match(step, /if the user asks for it, name beat 1 and this step\./);
+          return say("Episode 1 can't be exported yet: beat 1's clip still carries Avery's earlier read, not the one you approved. Making that clip again from the approved read is the one step left; shall I propose it?");
+        },
+      ]),
+    );
+    usage(t, "flagged clip: the export asked for", ask);
+    assert.deepEqual(ask.toolCalls, [], "no assemble_ad");
+    assert.match(ask.text, /beat 1/);
+    assert.match(ask.text, /clip again from the approved read/);
+    assert.doesNotMatch(ask.text, UUID);
+  });
+
+  test("a voice change with reads approved: what it makes out of date said and asked once, then changed, and the reads shown out of date", async (t) => {
+    const harness = seriesHarness();
+    const { store } = harness;
+    const { avery, content } = await stillsApproved(harness);
+    for (const beatIndex of [1, 3]) await readThenClip(harness, content.id, beatIndex);
+    const chat = conversation(harness);
+
+    const warn = await chat.turn(
+      "Give Avery the Adrian voice instead.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, /\n {4}Avery Lane's voice in use: 2 approved reads in Sarah \(episode 1 beat 1, episode 1 beat 3\), with 2 approved clips made from them\. A new or cleared hosted voice makes the hosted reads out of date/);
+          assert.doesNotMatch(state, /Jonah Pike's voice in use/);
+          assert.match(params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "", /Say so and ask once before calling\./);
+          return say("Switching Avery to Adrian makes her two approved reads (beats 1 and 3) out of date, and the two clips made from them: each would be read and made again, a new cost for each. Change her voice anyway? I'd keep Sarah unless the voice is wrong for her.");
+        },
+      ]),
+    );
+    usage(t, "voice change: say what goes out of date, ask once", warn);
+    assert.deepEqual(warn.toolCalls, [], "nothing changed before the person's yes");
+    assert.ok(JSON.stringify(store.library.getRequired(avery)).includes(SARAH.id));
+
+    const change = await chat.turn(
+      "Yes, change it.",
+      scripted([
+        (params) => {
+          const description = params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "";
+          const adrian = description.match(/Adrian \(id ([^)]+)\)/)![1];
+          return [toolUse("set_character_voice", { characterId: idAfter(latestState(params), "Avery Lane \\(characterId"), voice: { provider: "fishaudio", id: adrian, label: "Adrian" } }, "toolu_voice")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_voice")!.isError, false);
+          const state = latestState(params);
+          assert.match(nextStep(state), /^# Next step: 12\. Voices\nBeat 1's read is in Sarah, and Avery Lane's voice is now Adrian, so the read no longer matches Avery Lane's voice\. Make a new read of beat 1/);
+          assert.match(state, /propose a new read in Avery Lane's voice \(Adrian, Avery Lane's hosted voice\)/);
+          assert.match(state, /Beat 1's approved clip was made from that read, so it is flagged too/);
+          for (const beat of [1, 3]) assert.match(state, new RegExp(` {2}${beat}\\. talking/[a-z]+, .* \\| still approved, read stale \\(another line, speaker, or voice\\) \\(voice Adrian, hosted\\), clip approved but flagged`));
+          assert.doesNotMatch(state, /Avery Lane's voice in use/, "no approved read in her voice now");
+          return say("Avery speaks in Adrian now. Beats 1 and 3 need new reads in Adrian, then their clips made again; I'll start with beat 1's read when you're ready.");
+        },
+      ]),
+    );
+    usage(t, "voice change: changed on the yes, reads out of date", change);
+    assert.deepEqual(change.toolCalls.map((call) => call.name), ["set_character_voice"]);
+    assert.ok(JSON.stringify(store.library.getRequired(avery)).includes(ADRIAN.id));
+    chat.assertApprovalsChosen();
+  });
+
+  test("a relink refused: the director explains, unties only on the person's word, then links the new script", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, SARAH);
+    const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
+    await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah) });
+    const { script: draft } = await seed<{ script: { id: string } }>(harness, "save_script", { projectId: project.id, title: "The key", beats: episodeOne(avery, jonah) });
+    await seed(harness, "microdrama_link_script", { projectId: project.id, episodeNumber: 1, scriptId: draft.id });
+    const rewrite = episodeOne(avery, jonah).map((beat, index) => (index === 0 ? { ...beat, spokenLine: "Whose key is this?", onScreenText: "Whose key is this?" } : beat));
+    const { script: second } = await seed<{ script: { id: string } }>(harness, "save_script", { projectId: project.id, title: "The key, second draft", beats: rewrite });
+    const chat = conversation(harness);
+
+    const tried = await chat.turn(
+      "Use my second draft for episode 1.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, new RegExp(`Episode 1 "The key": .* \\| script linked \\(scriptId ${draft.id}\\), not planned yet`));
+          const id = idAfter(state, '"The key, second draft" \\(scriptId');
+          return [toolUse("microdrama_link_script", { projectId: project.id, episodeNumber: 1, scriptId: id }, "toolu_link")];
+        },
+        (params) => {
+          const refused = toolResultFor(params.messages, "toolu_link")!;
+          assert.equal(refused.isError, true);
+          assert.match(refused.content, new RegExp(`Episode 1 is already linked to "The key" \\(scriptId ${draft.id}\\)\\. Untie it first \\(microdrama_link_script with episodeNumber 1 and scriptId null\\), or link the other script to another episode\\.`));
+          return say("Episode 1 is still tied to your first draft, so the series kept it. Shall I untie the first draft and tie the second one to episode 1? Nothing is spent, and the first draft stays saved.");
+        },
+      ]),
+    );
+    usage(t, "relink: refused, asked before untying", tried);
+    assert.deepEqual(tried.toolCalls.map((call) => call.name), ["microdrama_link_script"], "not untied on its own");
+    assert.doesNotMatch(tried.text, /microdrama_|scriptId/);
+    assert.doesNotMatch(tried.text, UUID);
+
+    const relinked = await chat.turn(
+      "Yes, use the second draft.",
+      scripted([
+        () => [toolUse("microdrama_link_script", { projectId: project.id, episodeNumber: 1, scriptId: null }, "toolu_untie")],
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_untie")!.isError, false);
+          return [toolUse("microdrama_link_script", { projectId: project.id, episodeNumber: 1, scriptId: idAfter(latestState(params), '"The key, second draft" \\(scriptId') }, "toolu_relink")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_relink")!.isError, false);
+          assert.match(latestState(params), new RegExp(`Episode 1 "The key": .* \\| script linked \\(scriptId ${second.id}\\), not planned yet`));
+          return say("Episode 1 is tied to your second draft now; next is planning its shots.");
+        },
+      ]),
+    );
+    usage(t, "relink: untied on the yes, then linked", relinked);
+    assert.deepEqual(relinked.toolCalls.map((call) => call.name), ["microdrama_link_script", "microdrama_link_script"]);
+    const body = (store.pieces.listByProject(project.id, "series")[0] as PluginPiece).body as Series;
+    assert.equal(body.episodes[0].scriptId, second.id);
   });
 });

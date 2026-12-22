@@ -99,7 +99,12 @@ describe("the Microdrama assistant", () => {
     assert.match(describe("plan_shots"), /A number or a title that disagrees with the outline is refused/);
     assert.match(describe("save_script"), /Then link it to its outlined episode \(microdrama_link_script\) before plan_shots\./);
     assert.match(describe("microdrama_link_script"), /Do it after save_script and before plan_shots/);
-    assert.match(describe("microdrama_link_script"), /Refused in plain words: a script already planned as another episode/);
+    assert.match(describe("microdrama_link_script"), /Refused in plain words: an episode already linked to another script \(untie it first with scriptId null, only once the user agrees\), a script already planned as another episode/);
+    assert.match(describe("microdrama_save_series"), /a planned episode stays in the outline \(leaving it out is refused\)/);
+    assert.match(describe("approve"), /A clip not made from the beat's approved, matching read is refused/);
+    assert.match(describe("assemble_ad"), /refused while a talking beat's clip is flagged/);
+    assert.ok(describe("set_character_voice").startsWith(agentTools("ad").find((tool) => tool.name === "set_character_voice")!.description!), "the Ad's text, then the series' sentence");
+    assert.match(describe("set_character_voice"), /In a series, a new or cleared hosted voice makes every approved read in the old voice out of date, across the episodes, and the clips made from them; the project state's Cast lines count them\. Say so and ask once before calling\./);
     assert.match(describe("microdrama_add_episode"), /with scriptId when its script is already saved, which links it at once/);
     assert.match(describe("microdrama_save_series"), /This is the one way to rename an episode/);
     assert.match(describe("microdrama_save_series"), /only linked characters, ids from the project state/);
@@ -112,7 +117,7 @@ describe("the Microdrama assistant", () => {
     for (const tool of tools) assert.ok((tool.description ?? "").length <= 4000, `${tool.name}'s description is short enough`);
     // A tool the series does not describe in its own terms reads as everywhere else.
     const ad = agentTools("ad");
-    for (const name of ["select_reference", "refine_still", "set_character_voice", "reset_shots"]) {
+    for (const name of ["select_reference", "refine_still", "reset_shots"]) {
       assert.equal(describe(name), ad.find((tool) => tool.name === name)!.description, name);
     }
   });
@@ -225,8 +230,8 @@ describe("the drama director's stage", () => {
     const staleRead = stage({ documents, contents: episode([[approved(A), empty, approved(A)], [approved(A), empty, empty], [approved(A), empty, empty]]), beatVoices: beatOne({ read: { state: "stale", assetId: A, problem: 'The read says "This key is mine." and beat 1 now says "This key is not mine."' } }) });
     assert.equal(staleRead.stepId, "voice", "a stale read is remade before the clip, though the slot says approved");
     assert.match(staleRead.guidance, /Beat 1's read no longer matches the beat: The read says "This key is mine\."/);
-    assert.match(staleRead.guidance, new RegExp(`propose a new read in Avery Lane's voice: generate_voice_over with projectId ${project.id}, contentId ${CONTENT}, and beatIndex 1\\.`));
-    assert.match(staleRead.state.join("\n"), /read stale \(it says another line or speaker\)/);
+    assert.match(staleRead.guidance, new RegExp(`propose a new read in Avery Lane's voice \\(Sarah, Avery Lane's hosted voice\\): generate_voice_over with projectId ${project.id}, contentId ${CONTENT}, and beatIndex 1\\.`));
+    assert.match(staleRead.state.join("\n"), /read stale \(another line, speaker, or voice\)/);
 
     const waitingReads = stage({ documents, contents: stillsDone, beatVoices: beatOne({ read: { state: "candidates", candidateIds: [A] } }) });
     assert.match(waitingReads.guidance, new RegExp(`1 read is waiting for the user on the Shots tab for beat 1 \\(Avery Lane\\): ${A}\\.`));
@@ -346,7 +351,76 @@ describe("the drama director's stage", () => {
     assert.match(oldClips.guidance, /^Beat 1's read is approved\. Propose its clip from the read/);
     assert.match(oldClips.guidance, new RegExp(`Not to offer: 1 clip made for an earlier line or speaker of this beat \\(${A}`));
     assert.doesNotMatch(oldClips.guidance, /clip candidate is waiting/);
-    assert.match(MICRODRAMA_SYSTEM_PROMPT, /Never offer a read or a clip made for an earlier line or speaker of a beat/);
+    assert.match(MICRODRAMA_SYSTEM_PROMPT, /Never offer a read or a clip made for an earlier line, speaker, or voice of a beat/);
+  });
+
+  // C24 (A53): an approved clip the view flags is not done; a voice change's scope from the view.
+  const ANOTHER = 'Beat 1\'s clip was made from another read (3a8d9b1f-8c9e-4d0f-9a1b-2c3d4e5f6a78), not from beat 1\'s approved read (4b9e0c2a-9d0f-4e1a-8b2c-3d4e5f6a7b89), so its sound is not the approved read. Make the clip again from the approved read (generate_clip with beatIndex 1), or approve that other read again (restore it first if it was archived).';
+  const VOICE_CHANGED = "Beat 1's read is in Sarah, and Avery Lane's voice is now Adrian, so the read no longer matches Avery Lane's voice. Make a new read of beat 1 (generate_voice_over with beatIndex 1) and approve it.";
+  const allDone = () => episode([[approved(A), approved(A), approved(C)], [approved(A), approved(A), empty], [approved(A), approved(A), approved(A)]]);
+
+  test("an approved clip the view flags is not done: the stage goes back to its beat, says what is wrong, and never offers the export", () => {
+    const documents = [series(SERIES)];
+    assert.equal(stage({ documents, contents: allDone() }).stepId, "next", "without the flag the episode is done");
+    const flaggedClip = { state: "approved" as const, assetId: A, fromRead: true, readAssetId: B, problem: ANOTHER, candidates: [{ assetId: A, fromRead: true, readAssetId: B, readMatches: false, seconds: 2.1, problem: ANOTHER }] };
+    const result = stage({ documents, contents: allDone(), beatVoices: beatOne({ read: { state: "approved", assetId: C, candidateIds: [C] }, readSeconds: 2.1, clip: flaggedClip }) });
+    assert.equal(result.stepId, "clips");
+    const lines = result.guidance.split("\n");
+    assert.equal(lines[0], ANOTHER, "the tools' sentence first, once");
+    assert.match(lines[1], /^Tell the user in one plain sentence what is wrong, by name \(whose voice, which read: the older one, or the one in the earlier voice\), never ids; then offer only the next step below\./);
+    assert.match(result.guidance, new RegExp(`Beat 1's read is approved\\. Propose its clip from the read: generate_clip with contentId ${CONTENT} and beatIndex 1, mode and durationSeconds left out.* Make the clip again: a new clip, at a new cost; the approval moves to it once the user approves it\\.`));
+    assert.match(result.guidance, /The export refuses episode 1 while beat 1 has a flagged clip: never offer it before then, and if the user asks for it, name beat 1 and this step\./);
+    assert.doesNotMatch(result.guidance, /Offer the export|offer its export|assemble_ad with contentId/);
+    assert.match(result.state.join("\n"), /1\. talking\/hook, .* \| still approved, read approved, 2\.1 s \(voice Sarah, hosted\), clip approved but flagged \(not made from the beat's approved, matching read; the export refuses it\)/);
+    assert.doesNotMatch(result.guidance, new RegExp(`clip candidate is waiting[^\\n]*${A}`), "the flagged clip is not offered again");
+    // A new clip from the approved read waiting: offered; the flag and the export hold stay.
+    const fresh = { assetId: B, fromRead: true, readAssetId: C, readMatches: true, seconds: 2.1, problem: null };
+    const waitingNew = stage({ documents, contents: allDone(), beatVoices: beatOne({ read: { state: "approved", assetId: C, candidateIds: [C] }, readSeconds: 2.1, clip: { ...flaggedClip, candidates: [...flaggedClip.candidates, fresh] } }) });
+    assert.match(waitingNew.guidance, new RegExp(`1 clip candidate is waiting for the user on the Shots tab for beat 1: ${B}\\.`));
+    assert.match(waitingNew.guidance, /The export refuses episode 1 while beat 1 has a flagged clip/);
+  });
+
+  test("a voice change: the read is stale with the voice named once, the clip made from it flagged too, and the read comes first", () => {
+    const documents = [series(SERIES)];
+    const clipProblem = `Beat 1's clip was made from a read that no longer matches the beat. ${VOICE_CHANGED} Then make the clip again from the new read (generate_clip with beatIndex 1).`;
+    const result = stage({
+      documents,
+      contents: allDone(),
+      beatVoices: beatOne({
+        voice: { hosted: { provider: "fishaudio", id: "bf322df2096a46f18c579d0baa36f41d", label: "Adrian" } },
+        read: { state: "stale", assetId: C, candidateIds: [C], problem: VOICE_CHANGED, candidates: [{ assetId: C, line: "This key is not mine.", speaker: { characterId: AVERY, name: "Avery Lane" }, voice: null, seconds: 2.1, matches: false, problem: VOICE_CHANGED }] },
+        clip: { state: "approved", assetId: A, fromRead: true, readAssetId: C, problem: clipProblem, candidates: [{ assetId: A, fromRead: true, readAssetId: C, readMatches: false, seconds: 2.1, problem: clipProblem }] },
+      }),
+    });
+    assert.equal(result.stepId, "voice");
+    const lines = result.guidance.split("\n");
+    assert.equal(lines[0], VOICE_CHANGED, "the tools' sentence leads, not after \"no longer matches the beat:\"");
+    assert.equal(result.guidance.split("Beat 1's read is in Sarah").length, 2, "said once");
+    assert.match(lines[1], new RegExp(`Tell the user what changed in one sentence \\(the line, the speaker, or the voice, by name\\), then propose a new read in Avery Lane's voice \\(Adrian, Avery Lane's hosted voice\\): generate_voice_over with projectId ${project.id}, contentId ${CONTENT}, and beatIndex 1\\.`));
+    assert.match(result.guidance, /Beat 1's approved clip was made from that read, so it is flagged too: the read is made again first, then the clip/);
+    assert.match(result.guidance, /The export refuses episode 1 while beat 1 has a flagged clip/);
+    assert.match(result.state.join("\n"), /read stale \(another line, speaker, or voice\) \(voice Adrian, hosted\), clip approved but flagged/);
+  });
+
+  test("the Cast line counts what a voice change would make out of date, from the view's reads and clips", () => {
+    const documents = [series(SERIES)];
+    const sarah = { provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" };
+    const avery = ready(AVERY, "Avery Lane", "Sarah");
+    const beatVoices = beatOne({ read: { state: "approved", assetId: C, candidateIds: [C], voice: sarah, speaker: { characterId: AVERY, name: "Avery Lane" } }, readSeconds: 2.1, clip: { state: "approved", assetId: A, fromRead: true, readAssetId: C } });
+    const state = stage({ documents, contents: allDone(), cast: [avery, ready(JONAH, "Jonah Pike", "Adrian")], beatVoices }).state.join("\n");
+    assert.match(
+      state,
+      /\n {4}Avery Lane's voice in use: 1 approved read in Sarah \(episode 1 beat 1\), with 1 approved clip made from them\. A new or cleared hosted voice makes the hosted reads out of date, a new voice sample the cloned ones, and the clips made from them with them: each is read and made again, at a new cost\. Say so and ask once before changing the voice\./,
+    );
+    assert.doesNotMatch(state, /Jonah Pike's voice in use/, "no reads in Jonah's voice, no line");
+    const cloned = beatOne({ read: { state: "approved", assetId: C, candidateIds: [C], voice: null }, readSeconds: 2.1 });
+    assert.match(stage({ documents, contents: allDone(), cast: [avery], beatVoices: cloned }).state.join("\n"), /Avery Lane's voice in use: 1 approved read cloned from the voice sample \(episode 1 beat 1\), with 0 approved clips made from them\./);
+    const stale = beatOne({ read: { state: "stale", assetId: C, candidateIds: [C], voice: sarah, problem: VOICE_CHANGED } });
+    assert.doesNotMatch(stage({ documents, contents: allDone(), cast: [avery], beatVoices: stale }).state.join("\n"), /voice in use/, "a read already out of date is not counted");
+    assert.match(MICRODRAMA_SYSTEM_PROMPT, /Before changing a character's voice \(set_character_voice, or a new voice sample\), say what it makes out of date \(the Cast line counts the approved reads in the old voice and the clips made from them, each made again at a new cost\) and ask once; change it only on the user's yes\./);
+    assert.match(MICRODRAMA_SYSTEM_PROMPT, /A clip carries the read it was made from: a newer read approved, or a new voice, means the clip is made again/);
+    assert.match(MICRODRAMA_SYSTEM_PROMPT, /an episode already linked to another script \(untie it first with scriptId null, only on the user's word\); a planned episode left out of a series save \(it stays in the outline\)/);
+    assert.match(MICRODRAMA_SYSTEM_PROMPT, /Within 15 s of 180 s or past it/);
   });
 
   test("a single still is proposed as a drama single and said to be unverified; the stage line names an Episode", async () => {
