@@ -1,0 +1,62 @@
+{
+  "workflow": "ltx-2.5-a2v.api.json",
+  "capability": "speech_to_video",
+  "openWeights": true,
+  "outputNode": "9",
+  "slots": {
+    "prompt": {
+      "node": "5",
+      "input": "text"
+    },
+    "image": {
+      "node": "22",
+      "input": "image",
+      "kind": "image"
+    },
+    "voice": {
+      "node": "30",
+      "input": "audio",
+      "kind": "audio"
+    },
+    "width": {
+      "node": "8",
+      "input": "width"
+    },
+    "height": {
+      "node": "8",
+      "input": "height"
+    },
+    "length": {
+      "node": "8",
+      "input": "length"
+    },
+    "seed": {
+      "node": "12",
+      "input": "noise_seed"
+    },
+    "imageStrength": {
+      "node": "24",
+      "input": "strength"
+    },
+    "imgCompression": {
+      "node": "23",
+      "input": "img_compression"
+    }
+  },
+  "limits": {
+    "sizes": [
+      [
+        576,
+        1024
+      ]
+    ],
+    "length": {
+      "default": 121,
+      "rule": "8n+1",
+      "max": 121,
+      "cover": true
+    },
+    "fps": 24
+  },
+  "notes": "LTX 2.5 audio to video: the ltx-2.5-i2v graph (22B distilled int8, 9 fixed sigmas, euler ancestral, one stage at 576x1024) with the supplied speech in place of generated sound. The speech is encoded by the LTX audio VAE and frozen under a zero noise mask (SolidMask 0 into SetLatentNoiseMask), so the video follows it; only the video is decoded and the speech's own waveform goes into the clip. The length covers the speech (8n+1 at 24 fps, at most 121 frames); a longer recording is chained."
+}

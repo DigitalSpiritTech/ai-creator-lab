@@ -48,6 +48,7 @@ const NAMES = [
   "chatterbox-turbo-tts",
   "qwen3-tts-voice-clone",
   "wan-2.2-s2v",
+  "ltx-2.5-a2v",
   "fish-audio-transcribe-2-pro",
 ];
 
@@ -143,6 +144,7 @@ test("starter recipes match the spike: verified defaults per MVP capability, unv
     "qwen-image-edit-2511-3ref": ["workflow", "image_edit", "2026-10-27"],
     "wan-2.2-flf2v": ["workflow", "first_last_to_video", "2026-10-27"],
     "wan-2.2-s2v": ["workflow", "speech_to_video", "2026-10-28"],
+    "ltx-2.5-a2v": ["workflow", "speech_to_video", null],
     "wan-2.2-i2v": ["workflow", "image_to_video", "2026-10-27"],
     "wan-2.2-t2v": ["workflow", "text_to_video", "2026-10-27"],
     "z-image-turbo-t2i": ["workflow", "text_to_image", "2026-10-26"],

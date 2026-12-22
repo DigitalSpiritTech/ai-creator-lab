@@ -213,6 +213,32 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     defaults: { width: 480, height: 832, length: 77 },
     notes: "The still is the reference frame and the approved voice recording drives the mouth; the length follows the recording, 4.8 s per run (longer ones are chained).",
   },
+  // B41: the B40 spike graph as a recipe. Unverified: the spike's runs (docs/VERIFICATION.md, December
+  // 21 12:41) used the same graph built in the spike script, not this recipe through the app, so no
+  // date and no verified ratio until one logged run through the app.
+  //
+  // One run makes at most 121 frames, the length ltx-2.5-i2v is verified at on the same model, canvas,
+  // and sampler; the spike ran 65 and 73 frames only, and longer runs are unmeasured for both graphs.
+  // The frames cover the recording (8n+1, rounded up; the sidecar's `cover`), so the speech never runs
+  // past the last frame: one run takes at most 5.04 s (120.96 frames, so 121; 121 / 24 = 5.042 would
+  // round up to 129), with no half-second slack, and anything longer is chained, driven by the audio.
+  //
+  // Ceiling: the dearest spike run per frame was 7.49 credits for 73 frames (0.103 a frame; the others
+  // 4.64 for 65, and 1.89 to 4.62 for 65-frame chain segments). Scaled to 121 frames that is 12.4
+  // credits (ltx-2.5-i2v measured about 10 at 121); 1.5 times is 18.6 credits, 0.089 USD at 210
+  // credits per USD, rounded up to 0.09 USD (18.9 credits) per run.
+  "ltx-2.5-a2v": {
+    title: "LTX 2.5 audio to video on Comfy Cloud",
+    verified: null,
+    costHint: "Expected up to about 12 credits for 121 frames at 576x1024; the B40 spike graph cost 1.89 to 7.49 credits for 65 to 73 frames. Not yet run as a recipe through the app.",
+    ceilingUsd: 0.09,
+    fitImages: true,
+    defaults: { width: 576, height: 1024, length: 121 },
+    tags: ["offered"],
+    length: { nativeMaxSeconds: 5.04 },
+    notes:
+      "The still is the first frame and the supplied speech drives the mouth: the recording is frozen into the generation and its own waveform is the clip's sound. 9:16 at 576x1024 only. The length covers the recording (8n+1 at 24 fps), at most 5.04 s (121 frames) per run; longer recordings are chained, each segment following its slice of the recording.",
+  },
   "chatterbox-turbo-tts": {
     title: "Chatterbox Turbo voice clone on Comfy Cloud",
     verified: "2026-10-28",

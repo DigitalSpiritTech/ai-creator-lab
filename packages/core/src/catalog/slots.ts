@@ -25,7 +25,19 @@ export const SlotLimitsSchema = z
     sizes: z.array(z.tuple([z.number().int().positive(), z.number().int().positive()])).optional(),
     multipleOf: z.number().int().positive().optional(),
     aspectRatios: z.array(z.string()).optional(),
-    length: z.object({ default: z.number().int().positive(), rule: z.string().optional(), max: z.number().int().positive().optional() }).optional(),
+    length: z
+      .object({
+        default: z.number().int().positive(),
+        rule: z.string().optional(),
+        max: z.number().int().positive().optional(),
+        /**
+         * The frames must cover the requested seconds (rounded up to the rule, never down), and a
+         * length past `max` is refused instead of cut: set where a supplied recording sets the
+         * length and must not run past the video (`ltx-2.5-a2v`).
+         */
+        cover: z.boolean().optional(),
+      })
+      .optional(),
     fps: z.number().positive().optional(),
     megapixelsPerReference: z.number().positive().optional(),
   })
@@ -168,4 +180,19 @@ export function snapLength(frames: number, rule?: string, max?: number): number 
   const c = Number(match[2]);
   const snapped = Math.max(c, Math.round((wanted - c) / k) * k + c);
   return max !== undefined && snapped > max ? snapped - k : snapped;
+}
+
+/**
+ * The fewest frames under a model's rule that last at least `seconds` at `fps`: LTX 2.5 audio to
+ * video at 24 fps and 8n+1 makes 65 frames for 2.6 s and 121 for 5 s. No limit is applied here; the
+ * caller refuses a count past the model's (a recording is never cut).
+ */
+export function coveringLength(seconds: number, fps: number, rule?: string): number {
+  // A little slack so 65 / 24 s, read back as seconds, is still 65 frames and not 73.
+  const wanted = Math.max(1, Math.ceil(seconds * fps - 1e-6));
+  const match = rule?.match(/^(\d+)n\+(\d+)$/);
+  if (!match) return wanted;
+  const k = Number(match[1]);
+  const c = Number(match[2]);
+  return Math.max(c, Math.ceil((wanted - c) / k) * k + c);
 }

@@ -62,6 +62,8 @@ const EXPECTED: Record<string, string[]> = {
   "wan-2.2-i2v": ["9:16", "16:9"],
   "wan-2.2-flf2v": ["9:16", "16:9"],
   "wan-2.2-s2v": ["9:16", "16:9"],
+  // B41: 576x1024 only.
+  "ltx-2.5-a2v": ["9:16"],
   "ltx-2.5-i2v": ["9:16", "16:9", "1:1"],
   "ltx-2.5-flf2v": ["9:16", "16:9", "1:1"],
   "chatterbox-turbo-tts": [],
@@ -253,13 +255,13 @@ test("GPT Image 2, 2.5 and 2.6 take custom sizes: each offered size is a legal c
   }
 });
 
-test("a recipe without 16:9 is identified, and every starter picture recipe but the 9:16 upscaler makes 16:9", async () => {
+test("a recipe without 16:9 is identified, and every starter picture recipe but LTX audio to video and the 9:16 upscaler makes 16:9", async () => {
   const recipes = await starterCatalog();
   const pictures = recipes.filter((recipe) => ["image", "video"].includes(capabilityMedia(recipe.capability)));
   // An upscaler is never chosen by ratio (it keeps the shape of the clip it enlarges); the Shorts one takes 9:16 crops.
   assert.deepEqual(
     pictures.filter((recipe) => !supportsAspectRatio(recipe, "16:9")).map((recipe) => recipe.id),
-    ["router-pruna-p-video-upscale"],
+    ["ltx-2.5-a2v", "router-pruna-p-video-upscale"],
   );
   const portraitOnly = workflowRecipe({ sizes: [[576, 1024], [720, 1280]] });
   assert.equal(supportsAspectRatio(portraitOnly, "16:9"), false);
@@ -343,6 +345,7 @@ test("verified ratios are the ones docs/VERIFICATION.md records, and only on ver
   assert.equal(supportsAspectRatio(byId("qwen-image-edit-2511-3ref"), "16:9"), true);
   assert.equal(isAspectRatioVerified(byId("z-image-turbo-t2i"), "1:1"), true, "the face lock");
   assert.equal(isAspectRatioVerified(byId("flux-2-dev-edit-2ref"), "9:16"), false, "never run");
+  assert.equal(isAspectRatioVerified(byId("ltx-2.5-a2v"), "9:16"), false, "the B40 spike graph is not a run of the recipe through the app");
   assert.ok(Object.keys(VERIFIED).every((id) => id in WORKFLOW_META || ROUTER_RECIPES.some((recipe) => recipe.id === id)));
 });
 
