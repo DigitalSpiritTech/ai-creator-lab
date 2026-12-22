@@ -395,7 +395,7 @@ describe("the project view and the export (A48)", () => {
     let views: BeatVoiceView[] = await s.beatVoices();
     assert.deepEqual(views.map((view) => view.beatIndex), [1, 2, 3], "talking beats only");
     assert.deepEqual(views[0].speaker, { characterId: s.avery, name: "Avery Lane" });
-    assert.deepEqual(views[0].read, { state: "none", assetId: null, candidateIds: [], problem: null, voice: null, speaker: null, candidates: [] });
+    assert.deepEqual(views[0].read, { state: "none", assetId: null, candidateIds: [], problem: null, voice: null, voiceMadeIn: null, speaker: null, candidates: [] });
     const reads: string[] = [];
     for (const beatIndex of [1, 2, 3]) {
       const readId = await s.read(beatIndex);
@@ -409,7 +409,7 @@ describe("the project view and the export (A48)", () => {
     await s.ok("approve", { kind: "clip", contentId: s.content.id, beatIndex: 4, assetId: broll });
     views = await s.beatVoices();
     const { candidates: readCandidates, ...approvedRead } = views[1].read;
-    assert.deepEqual(approvedRead, { state: "approved", assetId: reads[1], candidateIds: [reads[1]], problem: null, voice: ADRIAN, speaker: { characterId: s.jonah, name: "Jonah Pike" } });
+    assert.deepEqual(approvedRead, { state: "approved", assetId: reads[1], candidateIds: [reads[1]], problem: null, voice: ADRIAN, voiceMadeIn: { kind: "hosted", ...ADRIAN }, speaker: { characterId: s.jonah, name: "Jonah Pike" } });
     assert.deepEqual(readCandidates.map(({ assetId, matches }) => ({ assetId, matches })), [{ assetId: reads[1], matches: true }]);
     assert.deepEqual(
       views.map((view) => ({ fromRead: view.clip.fromRead, readAssetId: view.clip.readAssetId, readVoice: view.clip.readVoice?.label, readSpeaker: view.clip.readSpeaker?.name })),

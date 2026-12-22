@@ -15,7 +15,7 @@ import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
 import { coreContentLines } from "@/server/agent/cast-state";
 import type { ToolContext } from "@/server/tools";
-import { type WouldRead, beatVoiceViews, episodeLength } from "@/server/tools/beat-read";
+import { type WouldRead, beatVoiceViews, episodeLength, voiceOverViews } from "@/server/tools/beat-read";
 import { assistantCast, castMembers } from "@/server/tools/cast";
 import { wouldReadIn } from "@/server/tools/voice";
 
@@ -83,6 +83,8 @@ export async function pluginView(context: ToolContext, projectId: string, conten
       return judged ? { ...member, voice: { ...member.voice, wouldRead: judged } } : member;
     }),
     beatVoices,
+    // An episode's off-screen voice-overs (A55): the same entries as get_project_state's `voiceOvers`.
+    voiceOvers: Object.fromEntries(contents.map(({ content, script }) => [content.id, voiceOverViews(store, content, script)])),
     episodeLengths: Object.fromEntries(contents.map(({ content, script }) => [content.id, assistantLength(episodeLength(store, content, script))])),
   };
 }

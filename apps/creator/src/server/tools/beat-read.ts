@@ -17,6 +17,7 @@ import type { GenerationProposal, JobRequest } from "@creator-lab/core/domain/jo
 import { type CharacterItem, type ProviderVoice, ProviderVoiceSchema, libraryItemName } from "@creator-lab/core/domain/library";
 import { type BeatNow, type BeatRead, type ReadVoice, type SpeakerVoice, beatReadProblem, staleBeatCardMessage } from "@creator-lab/core/domain/read";
 import type { Beat, Script } from "@creator-lab/core/domain/script";
+import { ReadVoiceSchema } from "@creator-lab/core/domain/shot-spec";
 import { inputVoiceId } from "@creator-lab/core/catalog/voice";
 import type { Store } from "@/server/store";
 import { beatCastIn, castMembers } from "@/server/tools/cast";
@@ -25,6 +26,15 @@ import { pieceScript, readVoiceIdOf, recordingReadId, voiceById } from "@/server
 /** Whether a beat is an episode's talking beat, the one whose clip follows its read. */
 export function isEpisodeTalking(content: Pick<ContentPiece, "type">, beat: Pick<Beat, "type"> | undefined): boolean {
   return content.type === "episode" && beat?.type === "talking";
+}
+
+/**
+ * Whether a beat is an episode's b-roll or text-card beat with a line (A55): its `voice` slot holds an
+ * off-screen voice-over read in its reader's voice (the beat's speaker, or the project's first
+ * character when it names none), judged like a talking beat's read.
+ */
+export function isEpisodeVoiceOver(content: Pick<ContentPiece, "type">, beat: Pick<Beat, "type" | "spokenLine"> | undefined): boolean {
+  return content.type === "episode" && !!beat && beat.type !== "talking" && beat.spokenLine.trim().length > 0;
 }
 
 const CastRefSchema = z.object({ characterId: IdSchema, name: z.string() });
@@ -73,7 +83,29 @@ export function characterName(store: Store): (id: string) => string {
 export function beatNow(store: Store, projectId: string, beat: Beat): BeatNow {
   const { speaker } = beatCastIn(store, projectId, beat);
   const item = speaker ? store.library.get(speaker.id) : undefined;
-  return { index: beat.index, spokenLine: beat.spokenLine, speaker: speaker ? { ...speaker, ...(item?.kind === "character" ? { voice: speakerVoice(store, item) } : {}) } : null };
+  return {
+    index: beat.index,
+    spokenLine: beat.spokenLine,
+    speaker: speaker ? { ...speaker, ...(item?.kind === "character" ? { voice: speakerVoice(store, item) } : {}) } : null,
+    // A b-roll or text-card beat's read is its off-screen voice-over (A55).
+    ...(beat.type !== "talking" ? { voiceOver: { speakerNamed: beat.speakerId !== undefined } } : {}),
+  };
+}
+
+/**
+ * Why an episode's voice-over cannot stand for its beat now (A55): its line, its reader, or its
+ * reader's voice changed since it was made; null while it matches, and null for audio that is not a
+ * generated read of the beat (an upload is not judged). A beat whose cast the tools refuse says why.
+ */
+export function voiceOverProblem(store: Store, content: ContentPiece, beat: Beat, asset: Asset): string | null {
+  const made = beatReadOf(store, asset);
+  if (!made) return null;
+  if (made.beatIndex !== beat.index) return `This audio is beat ${made.beatIndex}'s voice-over, not beat ${beat.index}'s. Make one with generate_voice_over and beatIndex ${beat.index}.`;
+  try {
+    return beatReadProblem(made, beatNow(store, content.projectId, beat), characterName(store));
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 /**
@@ -106,13 +138,20 @@ export function clipReadProblem(store: Store, content: ContentPiece, beat: Beat,
 
 /**
  * Refuses an episode's export while a talking beat's approved clip was made from a read that is not
- * the beat's approved, matching read (A53), naming the beat and the way out. A clip not made from a
- * read passes. Every other piece passes.
+ * the beat's approved, matching read (A53), or while a b-roll or text-card beat's approved voice-over
+ * no longer matches its line, its reader, or its reader's voice (A55), naming the beat and the way
+ * out. A clip not made from a read passes, and so does an uploaded voice-over. Every other piece passes.
  */
 export function assertEpisodeClipsFollowReads(store: Store, content: ContentPiece, script: Script): void {
   if (content.type !== "episode") return;
   for (const shot of content.shots) {
     const beat = script.beats[shot.beatIndex - 1];
+    if (isEpisodeVoiceOver(content, beat) && shot.voice.state === "approved") {
+      const voiceOver = store.assets.get(shot.voice.assetId);
+      const problem = voiceOver ? voiceOverProblem(store, content, beat, voiceOver) : null;
+      if (problem) fail("conflict", `The episode cannot be exported yet. ${problem}`);
+      continue;
+    }
     if (!isEpisodeTalking(content, beat) || shot.clip.state !== "approved") continue;
     const clip = store.assets.get(shot.clip.assetId);
     const problem = clip ? clipReadProblem(store, content, beat, clip) : null;
@@ -153,7 +192,14 @@ export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationPro
   if (!content || content.type !== "episode") return;
   const script = pieceScript(store, content);
   const beat = script.beats[target.beatIndex - 1];
-  if (!beat || beat.type !== "talking") return;
+  if (!beat) return;
+  // A voice-over card for a b-roll or text-card beat made for its line, reader, or voice as they were (A55).
+  if (isEpisodeVoiceOver(content, beat) && spec.kind === "speech" && target.slot === "voice") {
+    const stale = staleBeatCardMessage("voice-over", { line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}), ...(spec.voice ? { voice: spec.voice } : {}) }, beatNow(store, content.projectId, beat), characterName(store));
+    if (stale) fail("conflict", stale);
+    return;
+  }
+  if (beat.type !== "talking") return;
   const now = beatNow(store, content.projectId, beat);
   const nameOf = characterName(store);
   if (spec.kind === "speech" && target.slot === "voice") {
@@ -209,6 +255,8 @@ export const BeatReadCandidateSchema = z.object({
   speaker: CastRefSchema.nullable(),
   /** The hosted voice it was read in; null for a cloned read. */
   voice: ProviderVoiceSchema.nullable(),
+  /** The voice it was made in (A55): `hosted` (provider, id, label) or `sample` (the cloned sample's asset id); null when it cannot be told. */
+  voiceMadeIn: ReadVoiceSchema.nullable(),
   /** The read's length in seconds (what a clip made from it runs); null when unknown. */
   seconds: z.number().nonnegative().nullable(),
   matches: z.boolean(),
@@ -274,6 +322,8 @@ export const BeatVoiceViewSchema = z.object({
     candidateIds: z.array(IdSchema),
     problem: z.string().nullable(),
     voice: ProviderVoiceSchema.nullable(),
+    /** The voice the shown read was made in (A55): `hosted` or `sample`; null when it cannot be told or there is none. */
+    voiceMadeIn: ReadVoiceSchema.nullable(),
     speaker: CastRefSchema.nullable(),
     /** Every read in the slot with what it was made for (A51). */
     candidates: z.array(BeatReadCandidateSchema),
@@ -365,6 +415,7 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
         line: made?.line ?? null,
         speaker: ref(made?.speakerId),
         voice: hostedId ? voiceById(hostedId, speakerOf(made?.speakerId) ?? character ?? null) : null,
+        voiceMadeIn: made?.voice ?? null,
         seconds: asset?.audio?.durationSeconds ?? null,
         matches: why === null,
         problem: why,
@@ -396,6 +447,7 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
         candidateIds: slot.state === "empty" ? [] : slot.candidateIds,
         problem: slot.state === "empty" ? null : problem,
         voice: readHosted ? voiceById(readHosted, speakerOf(said?.speakerId) ?? character ?? null) : null,
+        voiceMadeIn: said?.voice ?? null,
         speaker: ref(said?.speakerId),
         candidates: readCandidates,
       },
@@ -409,6 +461,92 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
         problem: clipAsset && madeFrom ? (castProblem ?? clipReadProblem(store, content, beat, clipAsset)) : null,
         candidates: clipCandidates,
       },
+    });
+  }
+  return views;
+}
+
+/**
+ * One voice-over made for an episode's b-roll or text-card beat (A55), at `voiceOvers[].candidates[]`:
+ * every audio in the beat's `voice` slot (the approved one too), oldest first. `line` and `reader`
+ * are what its job was made for, `voiceMadeIn` the voice; `matches` is whether that is still the
+ * beat's line, reader, and the reader's voice, and `problem` says what changed when it is not.
+ */
+export const VoiceOverCandidateSchema = z.object({
+  assetId: IdSchema,
+  line: z.string().nullable(),
+  reader: CastRefSchema.nullable(),
+  voiceMadeIn: ReadVoiceSchema.nullable(),
+  seconds: z.number().nonnegative().nullable(),
+  matches: z.boolean(),
+  problem: z.string().nullable(),
+});
+export type VoiceOverCandidate = z.infer<typeof VoiceOverCandidateSchema>;
+
+/**
+ * One b-roll or text-card beat of an episode with a line (A55), at
+ * `get_project_state.summaries[].voiceOvers[]` (episodes only, in beat order; talking beats stay in
+ * `beatVoices`). Its voice-over is read off screen in `reader`'s voice: the beat's speaker
+ * (`readerNamed` true) or, when it names none, the project's first character (`readerNamed` false);
+ * null when the project has no character to read it. `state` is the `voice` slot's: `none`,
+ * `candidates`, `approved`, or `stale` (the approved voice-over, or with none approved the newest,
+ * no longer matches; `problem` says why and the fix). `voiceLabel` and `voiceMadeIn` describe the
+ * voice the shown voice-over (the approved one, else the newest) was made in.
+ */
+export const VoiceOverViewSchema = z.object({
+  beatIndex: z.number().int().positive(),
+  reader: CastRefSchema.nullable(),
+  readerNamed: z.boolean(),
+  state: z.enum(["none", "candidates", "approved", "stale"]),
+  assetId: IdSchema.nullable(),
+  candidateIds: z.array(IdSchema),
+  /** The hosted voice's label ("Sarah"), or "Avery Lane's cloned voice" for a clone; null when it cannot be told or there is none. */
+  voiceLabel: z.string().nullable(),
+  voiceMadeIn: ReadVoiceSchema.nullable(),
+  problem: z.string().nullable(),
+  candidates: z.array(VoiceOverCandidateSchema),
+});
+export type VoiceOverView = z.infer<typeof VoiceOverViewSchema>;
+
+/** Each b-roll or text-card beat of an episode with a line, with its reader and its voice-over (A55); empty for every other piece. */
+export function voiceOverViews(store: Store, content: ContentPiece, script: Script | undefined): VoiceOverView[] {
+  if (content.type !== "episode" || !script) return [];
+  const nameOf = characterName(store);
+  const ref = (id: string | undefined) => (id ? { characterId: id, name: nameOf(id) } : null);
+  const views: VoiceOverView[] = [];
+  for (const beat of script.beats) {
+    if (!isEpisodeVoiceOver(content, beat)) continue;
+    const shot = content.shots.find((entry) => entry.beatIndex === beat.index);
+    if (!shot) continue;
+    let reader: { id: string; name: string } | null = null;
+    try {
+      reader = beatNow(store, content.projectId, beat).speaker;
+    } catch {
+      reader = beat.speakerId ? { id: beat.speakerId, name: nameOf(beat.speakerId) } : null;
+    }
+    const slot = shot.voice;
+    const ids = [...(slot.state === "empty" ? [] : slot.candidateIds)];
+    if (slot.state === "approved" && !ids.includes(slot.assetId)) ids.push(slot.assetId);
+    const candidates: VoiceOverCandidate[] = ids.map((assetId) => {
+      const asset = store.assets.get(assetId);
+      const made = asset ? beatReadOf(store, asset) : undefined;
+      const why = asset ? voiceOverProblem(store, content, beat, asset) : null;
+      return { assetId, line: made?.line ?? null, reader: ref(made?.speakerId), voiceMadeIn: made?.voice ?? null, seconds: asset?.audio?.durationSeconds ?? null, matches: why === null, problem: why };
+    });
+    const shownId = slot.state === "approved" ? slot.assetId : slot.state === "open" ? slot.candidateIds[slot.candidateIds.length - 1] : undefined;
+    const shown = candidates.find((entry) => entry.assetId === shownId);
+    const label = shown?.voiceMadeIn ? (shown.voiceMadeIn.kind === "hosted" ? shown.voiceMadeIn.label : `${shown.reader?.name ?? "the reader"}'s cloned voice`) : null;
+    views.push({
+      beatIndex: beat.index,
+      reader: reader ? { characterId: reader.id, name: reader.name } : null,
+      readerNamed: beat.speakerId !== undefined,
+      state: slot.state === "empty" ? "none" : shown?.problem ? "stale" : slot.state === "approved" ? "approved" : "candidates",
+      assetId: slot.state === "approved" ? slot.assetId : null,
+      candidateIds: slot.state === "empty" ? [] : slot.candidateIds,
+      voiceLabel: label,
+      voiceMadeIn: shown?.voiceMadeIn ?? null,
+      problem: shown?.problem ?? null,
+      candidates,
     });
   }
   return views;

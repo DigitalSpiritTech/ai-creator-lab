@@ -141,6 +141,14 @@ export interface AssistantView {
    * and reads make it. Set only for a series, like `beatVoices`.
    */
   episodeLengths?: Record<string, AssistantEpisodeLength>;
+  /**
+   * Each episode's b-roll and text-card beats with a line (A55), by content id, in beat order: who
+   * reads the off-screen voice-over (the beat's speaker, or the project's first character when it
+   * names none), its state, the voice it was made in, and whether it still matches. The same entries
+   * as `get_project_state.summaries[].voiceOvers`. Set only for a series, like `beatVoices`, which
+   * keeps to talking beats.
+   */
+  voiceOvers?: Record<string, readonly AssistantVoiceOver[]>;
 }
 
 /** A character a read, clip, or beat names: its Library id and name. */
@@ -173,6 +181,34 @@ export interface AssistantWouldRead {
   note: string | null;
 }
 
+/**
+ * The voice a read or voice-over was made in (A55): a hosted voice (provider, id, label) or a clone
+ * of a voice sample (the sample's asset id).
+ */
+export type AssistantReadVoice = { kind: "hosted"; provider: string; id: string; label: string } | { kind: "sample"; assetId: string };
+
+/**
+ * One b-roll or text-card beat of an episode with a line (`AssistantView.voiceOvers`, A55). `reader`
+ * reads its voice-over off screen: the beat's speaker (`readerNamed` true), or the project's first
+ * character (`readerNamed` false); null with no character. `state` is the `voice` slot's, `stale`
+ * when the shown voice-over (the approved one, else the newest) no longer matches its line, its
+ * reader, or the reader's voice, with `problem` saying why and the fix; the export refuses the
+ * episode while an approved one is stale. `voiceLabel` is the hosted voice's label or "<name>'s
+ * cloned voice".
+ */
+export interface AssistantVoiceOver {
+  beatIndex: number;
+  reader: AssistantCastRef | null;
+  readerNamed: boolean;
+  state: "none" | "candidates" | "approved" | "stale";
+  assetId: string | null;
+  candidateIds: readonly string[];
+  voiceLabel: string | null;
+  voiceMadeIn: AssistantReadVoice | null;
+  problem: string | null;
+  candidates: readonly { assetId: string; line: string | null; reader: AssistantCastRef | null; voiceMadeIn: AssistantReadVoice | null; seconds: number | null; matches: boolean; problem: string | null }[];
+}
+
 /** One talking beat of an episode as a stage reads it (`AssistantView.beatVoices`, A51). */
 export interface AssistantBeatVoice {
   beatIndex: number;
@@ -189,8 +225,10 @@ export interface AssistantBeatVoice {
     candidateIds: readonly string[];
     problem: string | null;
     voice: AssistantHostedVoice | null;
+    /** The voice the shown read was made in (A55): hosted or a cloned sample; null when it cannot be told. */
+    voiceMadeIn: AssistantReadVoice | null;
     speaker: AssistantCastRef | null;
-    candidates: readonly { assetId: string; line: string | null; speaker: AssistantCastRef | null; voice: AssistantHostedVoice | null; seconds: number | null; matches: boolean; problem: string | null }[];
+    candidates: readonly { assetId: string; line: string | null; speaker: AssistantCastRef | null; voice: AssistantHostedVoice | null; voiceMadeIn: AssistantReadVoice | null; seconds: number | null; matches: boolean; problem: string | null }[];
   };
   /** The clip: its state, the approved one and the read it came from, and every clip with its read. */
   clip: {

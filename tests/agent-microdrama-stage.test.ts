@@ -202,7 +202,7 @@ describe("the drama director's stage", () => {
       plannedSeconds: 3,
       speaker: { characterId: AVERY, name: "Avery Lane" },
       voice: { source: "hosted", hosted: { provider: "fish", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" }, sampleAssetId: null, recipeId: "router-fish-s3-pro", recipeTitle: "Fish Audio S3 Pro", note: null, ...fields.voice },
-      read: { state: "none", assetId: null, candidateIds: [], problem: null, voice: null, speaker: null, candidates: [], ...fields.read },
+      read: { state: "none", assetId: null, candidateIds: [], problem: null, voice: null, voiceMadeIn: null, speaker: null, candidates: [], ...fields.read },
       readSeconds: fields.readSeconds ?? null,
       clip: { state: "empty", assetId: null, fromRead: false, readAssetId: null, readVoice: null, readSpeaker: null, problem: null, candidates: [], ...fields.clip },
     };
@@ -324,7 +324,7 @@ describe("the drama director's stage", () => {
     const documents = [series(SERIES)];
     const stillsDone = episode([[approved(A), empty, open(B)], [approved(A), empty, empty], [approved(A), empty, empty]]);
     const problem = 'The read says "This key is mine." and beat 1 now says "This key is not mine."';
-    const read = (assetId: string, matches: boolean) => ({ assetId, line: matches ? "This key is not mine." : "This key is mine.", speaker: { characterId: AVERY, name: "Avery Lane" }, voice: null, seconds: 2.1, matches, problem: matches ? null : problem });
+    const read = (assetId: string, matches: boolean) => ({ assetId, line: matches ? "This key is not mine." : "This key is mine.", speaker: { characterId: AVERY, name: "Avery Lane" }, voice: null, voiceMadeIn: null, seconds: 2.1, matches, problem: matches ? null : problem });
     const mixed = stage({ documents, contents: stillsDone, beatVoices: beatOne({ read: { state: "candidates", candidateIds: [A, B], candidates: [read(A, false), read(B, true)] } }) });
     assert.equal(mixed.stepId, "voice");
     assert.match(mixed.guidance, new RegExp(`^1 read is waiting for the user on the Shots tab for beat 1 \\(Avery Lane\\): ${B}\\.\\n`));
@@ -388,7 +388,7 @@ describe("the drama director's stage", () => {
       contents: allDone(),
       beatVoices: beatOne({
         voice: { hosted: { provider: "fishaudio", id: "bf322df2096a46f18c579d0baa36f41d", label: "Adrian" } },
-        read: { state: "stale", assetId: C, candidateIds: [C], problem: VOICE_CHANGED, candidates: [{ assetId: C, line: "This key is not mine.", speaker: { characterId: AVERY, name: "Avery Lane" }, voice: null, seconds: 2.1, matches: false, problem: VOICE_CHANGED }] },
+        read: { state: "stale", assetId: C, candidateIds: [C], problem: VOICE_CHANGED, candidates: [{ assetId: C, line: "This key is not mine.", speaker: { characterId: AVERY, name: "Avery Lane" }, voice: null, voiceMadeIn: null, seconds: 2.1, matches: false, problem: VOICE_CHANGED }] },
         clip: { state: "approved", assetId: A, fromRead: true, readAssetId: C, problem: clipProblem, candidates: [{ assetId: A, fromRead: true, readAssetId: C, readMatches: false, seconds: 2.1, problem: clipProblem }] },
       }),
     });

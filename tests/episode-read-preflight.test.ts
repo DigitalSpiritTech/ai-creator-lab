@@ -117,7 +117,8 @@ async function episode() {
   const beats = [
     beat({ type: "talking", purpose: "hook", spokenLine: "This key is not mine.", visual: "Avery holds up a brass key by her mailbox.", durationSeconds: 4, inFrame: [avery], speakerId: avery }),
     beat({ type: "talking", purpose: "setup", spokenLine: "Not mine either.", visual: "Jonah leans in his doorway across the hall.", durationSeconds: 3, inFrame: [jonah], speakerId: jonah }),
-    beat({ type: "broll", purpose: "cliffhanger", spokenLine: "", visual: "The key turning slowly in an unmarked lock.", durationSeconds: 3 }),
+    // Read off screen by Jonah (A55): a b-roll beat's voice-over.
+    beat({ type: "broll", purpose: "cliffhanger", spokenLine: "Then whose door does it open?", visual: "The key turning slowly in an unmarked lock.", durationSeconds: 3, speakerId: jonah }),
   ];
   const { script } = await ok<{ script: { id: string } }>("save_script", { projectId: project.id, title: "The key", beats });
   const contentId = (await ok<ContentPiece>("plan_shots", { projectId: project.id, scriptId: script.id, episodeNumber: 1 })).id;
@@ -132,8 +133,54 @@ async function episode() {
     return results.flatMap((entry) => entry.assetIds);
   };
   const summary = async () => (await ok<{ summaries: PieceSummary[] }>("get_project_state", { projectId: project.id })).summaries.find((entry) => entry.contentId === contentId)!;
-  return { store, project, contentId, avery, ok, submit, summary, comfy, log, fishCalls, video, keep };
+  return { store, project, contentId, avery, jonah, ok, submit, summary, comfy, log, fishCalls, video, keep };
 }
+
+describe("A55: an episode's off-screen voice-over, up to the network", () => {
+  test("beat 3's b-roll voice-over on Router (Fish Audio S3 Pro) in Jonah's hosted voice: the body sent, the voice recorded, the view", async () => {
+    const s = await episode();
+    const card = await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, beatIndex: 3 });
+    assert.equal(card.recipeId, FISH_S3_PRO_ID);
+    assert.deepEqual(card.slots, { [VOICE_ID_SLOT]: ADRIAN.id });
+    assert.deepEqual(card.references, [], "no voice sample is sent");
+    assert.equal(card.estimate.kind, "unquoted");
+    assert.deepEqual(card.spec, { kind: "speech", line: "Then whose door does it open?", speakerId: s.jonah, voice: { kind: "hosted", ...ADRIAN } });
+    const [voiceOverId] = await s.submit(card);
+    assert.equal(s.fishCalls.length, 1, "one Router call");
+    const [call] = s.fishCalls;
+    assert.equal(call.model, "fishaudio/s3-pro");
+    assert.deepEqual(call.body, {
+      format: "mp3",
+      mp3_bitrate: 192,
+      sample_rate: 44100,
+      normalize: true,
+      latency: "normal",
+      temperature: 0.7,
+      top_p: 0.7,
+      prosody: { speed: 1, volume: 0 },
+      text: "Then whose door does it open?",
+      reference_id: ADRIAN.id,
+    });
+    const job = s.store.jobs.listByProject(s.project.id).find((entry) => entry.request.recipe.id === FISH_S3_PRO_ID)!;
+    assert.equal(call.key, job.id, "the job id is the idempotency key");
+    assert.deepEqual(job.request.spec, card.spec, "the voice it was made in is on the job");
+    const asset = s.store.assets.getRequired(voiceOverId);
+    assert.deepEqual([asset.kind, asset.mime, asset.audio?.codec], ["audio", "audio/mpeg", "mp3"]);
+    await s.ok("approve", { kind: "voice", contentId: s.contentId, beatIndex: 3, assetId: voiceOverId });
+    const summary = await s.summary();
+    assert.deepEqual(
+      summary.beatVoices!.map((entry) => entry.beatIndex),
+      [1, 2],
+    );
+    const [entry] = summary.voiceOvers!;
+    assert.deepEqual(
+      [entry.beatIndex, entry.reader, entry.readerNamed, entry.state, entry.assetId, entry.voiceLabel, entry.voiceMadeIn, entry.problem],
+      [3, { characterId: s.jonah, name: "Jonah Pike" }, true, "approved", voiceOverId, "Adrian", { kind: "hosted", ...ADRIAN }, null],
+    );
+    const records = JSON.stringify([s.store.jobs.listByProject(s.project.id), s.store.assets.list({ projectId: s.project.id })]);
+    assert.ok(!records.includes(KEY));
+  });
+});
 
 describe("A53: an episode beat's read and clip, up to the network", () => {
   test("beat 1's read on Router (Fish Audio S3 Pro), then its clip on LTX 2.5 audio to video through the workflow executor", async () => {
