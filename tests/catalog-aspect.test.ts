@@ -110,6 +110,8 @@ const VERIFIED: Record<string, string[]> = {
   "wan-2.2-i2v": ["9:16"],
   "wan-2.2-flf2v": ["9:16"],
   "wan-2.2-s2v": ["9:16"],
+  // December 22, 2026, the first run through the app (TASKS B41): a recording from a read at 576x1024.
+  "ltx-2.5-a2v": ["9:16"],
   "ltx-2.5-i2v": ["9:16", "16:9"],
   "ltx-2.5-flf2v": ["9:16"],
   "router-nano-banana-2.1-edit": ["9:16"],
@@ -284,7 +286,7 @@ test("a recipe without a picture declares no ratio and is never limited by one",
     const recipe = recipes.find((entry) => entry.id === id)!;
     assert.deepEqual(recipeAspectRatios(recipe), [], id);
     assert.equal(supportsAspectRatio(recipe, "16:9"), true, id);
-    // Fish Audio S3 Pro (A40) has no logged run yet, so no ratio is verified for it either.
+    // A verified recipe without a picture counts as verified at every ratio: Fish Audio S3 Pro since December 22, 2026.
     assert.equal(isAspectRatioVerified(recipe, "16:9"), recipe.kind !== "mock" && recipe.verified !== null, id);
   }
 });
@@ -353,7 +355,8 @@ test("verified ratios are the ones docs/VERIFICATION.md records, and only on ver
   assert.equal(supportsAspectRatio(byId("qwen-image-edit-2511-3ref"), "16:9"), true);
   assert.equal(isAspectRatioVerified(byId("z-image-turbo-t2i"), "1:1"), true, "the face lock");
   assert.equal(isAspectRatioVerified(byId("flux-2-dev-edit-2ref"), "9:16"), false, "never run");
-  assert.equal(isAspectRatioVerified(byId("ltx-2.5-a2v"), "9:16"), false, "the B40 spike graph is not a run of the recipe through the app");
+  assert.equal(isAspectRatioVerified(byId("ltx-2.5-a2v"), "9:16"), true, "the December 22 recording from a read, through the app");
+  assert.equal(isAspectRatioVerified(byId("ltx-2.5-a2v"), "16:9"), false, "not a ratio it makes");
   assert.ok(Object.keys(VERIFIED).every((id) => id in WORKFLOW_META || ROUTER_RECIPES.some((recipe) => recipe.id === id)));
 });
 

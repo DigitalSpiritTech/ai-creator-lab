@@ -151,7 +151,7 @@ A recording made in pieces can change voice from one piece to the next, because 
 
 With a hosted voice but no Comfy key and no voice sample, the app says so and names the two ways out: a Comfy key in Settings, or a voice sample.
 
-Not verified yet: nothing here has had a live run through the app. Fish Audio S3 Pro and LTX 2.5 audio to video are marked unverified on their cards until one is logged. A test outside the app on December 21, 2026 (docs/VERIFICATION.md) drove four video runs from one read, and the words transcribed correctly. Nobody had listened, lip sync was judged from still frames, and whether Fish pauses at a line break is untested (the test joined lines with spaces).
+Verified December 22, 2026 through the app (docs/VERIFICATION.md): two reads in Sarah on Fish Audio S3 Pro, 11.00 and 11.55 s, with a pause at every line break, then a recording from the first on LTX 2.5 audio to video at 9:16, cut in the read's pauses into three runs, its sound the read. A test outside the app on December 21, 2026 drove four video runs from one read, and the words transcribed correctly. Nobody has listened to either yet, and lip sync was judged from still frames.
 
 ## A Quick Ad
 

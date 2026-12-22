@@ -277,6 +277,10 @@ async function readOnRouter(s: Studio): Promise<string> {
   // Router has no pre-flight price for Fish: the ceiling is reserved after the person confirms it.
   assert.equal(card.estimate.kind, "unquoted");
   assert.equal(card.estimate.usd, 0.02);
+  // Verified by the December 22, 2026 run through the app (B35): the card states the cost, not "not verified".
+  assert.match(card.estimate.note ?? "", /^Read in Sarah, Avery Lane's hosted voice; no voice sample is used\. A recording made from a read is at most 60 s;/);
+  assert.match(card.estimate.note ?? "", /0\.47 credits for an 11 s four-line read through the app \(December 22, 2026\)/);
+  assert.doesNotMatch(card.estimate.note ?? "", /not verified/i);
   const [readId] = await s.submit(card);
   assert.equal(s.fishCalls.length, 1, "one Router call");
   const [call] = s.fishCalls;
@@ -309,6 +313,9 @@ async function recordingOnWorkflow(s: Studio, readId: string, recipeId?: string)
   const card = await s.ok("generate_take", { contentId: s.contentId, ...(recipeId ? { recipeId } : {}) });
   assert.equal(card.recipeId, s.video.id);
   assert.equal(card.capability, "speech_to_video");
+  // Both video recipes are verified (Wan S2V October 28, LTX 2.5 audio to video December 22, B41): the card leads with the cuts.
+  assert.match(card.estimate.note ?? "", /^Recording from the approved read: \d+ segments, cut in the read's pauses at /);
+  assert.doesNotMatch(card.estimate.note ?? "", /not verified|not yet run/i);
   const fps = s.video.sidecar.limits.fps!;
   const lengthRule = s.video.sidecar.limits.length!;
   const before = s.log.length;

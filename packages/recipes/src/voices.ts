@@ -24,6 +24,12 @@
  * read about 13 s of script for 0.6. The ceiling covers a whole 60 s Ad read in one run (about 2.6
  * credits at the four-line rate, about 2.5 at the comparison's) at 1.5 times: 3.9 credits, rounded
  * up to 0.02 USD (4.2 credits at 210 per USD). It does not scale with the beat's length.
+ *
+ * Verified December 22, 2026 (docs/VERIFICATION.md, 13:01; TASKS B35): two reads through the app in
+ * the stock voice Sarah, MP3 mono at 44.1 kHz, 11.00 s and 11.55 s for four lines sent as four
+ * paragraphs, with a pause of 0.53 to 0.71 s at every paragraph break; 0.47 credits each as Router
+ * reported, equal to the live quote. At that rate a 60 s read is about 2.6 credits, so the ceiling
+ * stands.
  * @packageDocumentation
  */
 import { type RouterRecipe, RouterRecipeSchema } from "@creator-lab/core/catalog";
@@ -53,13 +59,13 @@ export const FISH_S3_PRO_RECIPE: RouterRecipe = RouterRecipeSchema.parse({
   title: "Fish Audio S3 Pro voice on Comfy Router",
   capability: "text_to_speech",
   openWeights: false,
-  // Unverified until one logged run through the app (B35); the B40 spike called the model directly.
-  verified: null,
-  costHint: "About 0.15 credits a line and 0.5 for a four-line read (measured December 21, 2026). Reserves 0.02 USD (4.2 credits), 1.5 times a 60 s read.",
+  // VERIFICATION: the December 22 13:01 run through the app (two reads in Sarah; B35).
+  verified: "2026-12-22",
+  costHint: "0.47 credits for an 11 s four-line read through the app (December 22, 2026), as Router reported; about 0.15 a line. Reserves 0.02 USD (4.2 credits), 1.5 times a 60 s read.",
   ceilingUsd: 0.02,
   limits: {},
   defaults: {},
-  // Listed in the card's selector before its logged run (A40), as LTX 2.5 audio to video is.
+  // Tagged so the card's selector listed it before its logged run (A40); verified, it is listed anyway.
   tags: ["offered"],
   notes:
     "Reads the line in a Fish Audio voice chosen by its id (a stock voice such as Sarah or Adrian); takes no voice sample and clones nothing. MP3 at 44.1 kHz. A run without a voice id is refused before anything is sent.",
