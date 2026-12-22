@@ -69,7 +69,7 @@ export interface BeatReadStepProps {
 }
 
 /** The mark on a candidate the server says is out of date: a badge and its sentence. */
-function OutOfDate({ problem }: { problem: string | null }) {
+export function OutOfDate({ problem }: { problem: string | null }) {
   if (!problem) return null;
   return (
     <div className="space-y-1" data-testid="candidate-out-of-date">

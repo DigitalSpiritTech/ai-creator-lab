@@ -17,6 +17,7 @@ import { useId, useState } from "react";
 import type { PanelProps } from "@creator-lab/core/registry";
 import { MICRODRAMA_PANELS, MICRODRAMA_TOOLS } from "@creator-lab/content-microdrama";
 import { outOfDateClips, readsNeededText } from "@/lib/client/beat-voice";
+import { voiceOversOf, voiceOversOutOfDateText } from "@/lib/client/voice-over";
 import { plain } from "@/lib/client/plain";
 import type { Series } from "@creator-lab/content-microdrama/series";
 import { VersionHistory } from "@/components/project/documents-tab";
@@ -251,7 +252,8 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
   const { view, projectId, refresh } = useProject();
   // A planned episode: how many of its talking beats still need a read (A48), and its out-of-date clips (A53).
   const voices = row.state === "planned" ? view.summaries.find((entry) => entry.contentId === row.episode.contentId)?.beatVoices : undefined;
-  const reads = row.state === "planned" ? readsNeededText(voices) : null;
+  // …and its off-screen voice-overs out of date (A55), which are not done either.
+  const reads = row.state === "planned" ? [readsNeededText(voices), voiceOversOutOfDateText(voiceOversOf(view, row.episode.contentId))].filter(Boolean).join(" · ") || null : null;
   const [untieError, setUntieError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const errorId = useId();
