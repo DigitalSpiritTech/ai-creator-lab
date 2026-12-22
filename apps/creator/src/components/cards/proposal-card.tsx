@@ -24,7 +24,7 @@ import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
 import { Textarea } from "@creator-lab/ui/textarea";
 import { type RecipeOptionsQuery, callTool, errorMessage, rerenderProposal, submitProposal } from "@/lib/client/api";
-import { CAPABILITY_LABELS, budgetBlock, describeBudgetBlock, describeEstimate, describeSpendWarning, describeTarget, summarizeSubmit } from "@/lib/client/format";
+import { CAPABILITY_LABELS, budgetBlock, describeBudgetBlock, describeEstimate, describeProposalTarget, describeSpendWarning, summarizeSubmit } from "@/lib/client/format";
 import type { GenerationProposal, SubmitResult } from "@/lib/client/types";
 import { proposalCardId } from "@/lib/client/tool-toasts";
 import { ratioNote } from "@/lib/client/video";
@@ -244,7 +244,7 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 font-medium">
           <Sparkles className="size-4 text-primary" aria-hidden />
-          {describeTarget(proposal.target)}
+          {describeProposalTarget(proposal)}
         </div>
         <Badge variant="secondary">{CAPABILITY_LABELS[proposal.capability]}</Badge>
       </div>

@@ -60,7 +60,6 @@ export const MICRODRAMA_COPY = {
   twoInFrame: "Two in frame",
   needsSpeaker: "A talking beat needs a speaker: choose who says the line.",
   voiceOver: (name: string) => `${name} reads this line as a voice-over, so ${name} need not be in frame.`,
-  readSlot: (name: string) => `The read in ${name}'s voice will be made here before the clip. Not available in this build yet.`,
 } as const;
 
 /** The project's series document: its piece (for the id and revision) and the parsed series, or null before the first save. */

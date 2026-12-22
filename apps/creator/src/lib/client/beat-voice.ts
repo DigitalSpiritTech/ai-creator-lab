@@ -1,0 +1,322 @@
+/**
+ * Pure helpers for an episode's talking beat on the shots board (D25, after A48): the read of the
+ * beat's line in its speaker's voice as its own step, then the clip made from it. The project view
+ * carries the state (`summaries[].beatVoices`, one entry per talking beat of an episode); everything
+ * here only reads it, says what each step says, and builds the requests the steps send.
+ *
+ * The pattern is the Ad's recording with a read (D22 to D24, `recording.ts`): the read is approved on
+ * its own, the main clip action follows it, and a clip in the video model's own voice is a secondary
+ * action on purpose. A speaker with a voice and no approved read never gets a clip button that only
+ * earns the server's refusal: it is disabled, with the reason beside it.
+ * @packageDocumentation
+ */
+import type { ProviderVoice } from "@creator-lab/core/domain/library";
+import { callTool, getRecipeOptions } from "@/lib/client/api";
+import { READ_COUNT, ownVoiceRecipe, voiceName } from "@/lib/client/recording";
+import type { GenerationProposal, ProjectState, RecipeOptionsView } from "@/lib/client/types";
+
+/** One talking beat of an episode as the project view carries it (A48). */
+export type BeatVoice = NonNullable<ProjectState["summaries"][number]["beatVoices"]>[number];
+type CastRef = BeatVoice["speaker"];
+
+/** The beat's entry in the project view, or null (not an episode's talking beat, or a view without it). */
+export function beatVoiceOf(view: Pick<ProjectState, "summaries">, contentId: string, beatIndex: number): BeatVoice | null {
+  const summary = view.summaries.find((entry) => entry.contentId === contentId);
+  return summary?.beatVoices?.find((entry) => entry.beatIndex === beatIndex) ?? null;
+}
+
+/**
+ * The server's sentence for a person: the tool calls it suggests to the assistant, in parentheses,
+ * are left out ("(generate_voice_over with beatIndex 1)", "(approve kind voice)"); everything else is
+ * kept as sent.
+ */
+export function plain(message: string): string {
+  return message
+    .replace(/\s*\((?:approve\b|[a-z]+_[a-z_]+\b)[^)]*\)/g, "")
+    .replace(/\s+([.,;:])/g, "$1")
+    .trim();
+}
+
+/** Whether the beat's speaker has a voice of their own (hosted or a sample), even one that cannot run here. */
+export function speakerHasVoice(beat: BeatVoice): boolean {
+  return beat.voice.source !== "none";
+}
+
+/** The speaker's name for the sentences. */
+export function speakerName(beat: BeatVoice): string {
+  return beat.speaker?.name ?? "the speaker";
+}
+
+/** "Sarah's voice", or "Avery Lane's cloned voice" for a read cloned from a sample; null when neither is known. */
+export function voiceWho(voice: ProviderVoice | null, speaker: CastRef): string | null {
+  if (voice) return `${voice.label}'s voice`;
+  return speaker ? `${speaker.name}'s cloned voice` : null;
+}
+
+/** The voice a new read of the beat would be in now: "Sarah's voice" or "Avery Lane's cloned voice". */
+export function voiceNow(beat: BeatVoice): string {
+  const hosted = beat.voice.hosted;
+  return hosted ? `${hosted.label}'s voice` : `${speakerName(beat)}'s cloned voice`;
+}
+
+/** What the steps offer to fix a missing or unusable voice. */
+export type VoiceFix = "settings_or_assets" | "assets" | null;
+
+/**
+ * Whose voice will read the beat and from where: a badge (the hosted voice by name and provider, or
+ * "Voice sample"), the sentence, and the fix when the voice cannot run here or there is none.
+ */
+export function readSource(beat: BeatVoice): { badge: string | null; line: string; fix: VoiceFix } {
+  const name = speakerName(beat);
+  const { source, hosted, note } = beat.voice;
+  switch (source) {
+    case "hosted":
+      return { badge: hosted ? voiceName(hosted) : null, line: `Read in ${hosted?.label ?? "the hosted voice"}, ${name}'s hosted voice. The line is sent as written.`, fix: null };
+    case "sample":
+      return { badge: "Voice sample", line: [`Read in ${name}'s cloned voice, from ${name}'s voice sample. The line is sent as written.`, note ? plain(note) : ""].filter(Boolean).join(" "), fix: null };
+    case "unavailable":
+      return { badge: hosted ? voiceName(hosted) : null, line: plain(note ?? `${name}'s voice cannot be read here.`), fix: "settings_or_assets" };
+    case "none":
+      return {
+        badge: null,
+        line: plain(note ?? "This beat has no speaker with a voice, so its clip carries the video model's own voice, which can differ from beat to beat."),
+        fix: beat.speaker ? "assets" : null,
+      };
+  }
+}
+
+/** The words on the fix buttons. */
+export const VOICE_FIX_COPY = {
+  settings: "Open Settings",
+  assets: (name: string) => `Give ${name} a voice on the Assets tab`,
+  settingsHint: "A Comfy API key in Settings lets the hosted voice read here; a voice sample on the Assets tab lets the cloned voice read instead.",
+} as const;
+
+/**
+ * How the approved clip relates to the approved read: none approved, made from this read
+ * (`follows`), made from a read that is no longer the approved one (`earlier`), or made without a
+ * read in the video model's own voice (`own_voice`).
+ */
+export type ClipRelation = "none" | "follows" | "earlier" | "own_voice";
+
+export function clipRelation(beat: BeatVoice): ClipRelation {
+  const { clip, read } = beat;
+  if (clip.state !== "approved") return "none";
+  if (!clip.fromRead) return "own_voice";
+  return read.state === "approved" && clip.readAssetId === read.assetId ? "follows" : "earlier";
+}
+
+/** The read step's words: the status line, its tone, and the main button (null when there is none to offer). */
+export interface BeatReadCopy {
+  status: string;
+  tone: "muted" | "warn" | "ok";
+  action: string | null;
+}
+
+/**
+ * What the read step says, word for word. `reader` is a recipe that can read the hosted voice here
+ * when the view says the voice is unavailable (only the mock, with `MOCK_RECIPES=1`, today).
+ */
+export function beatReadCopy(beat: BeatVoice, reader: { title: string } | null = null): BeatReadCopy {
+  const n = beat.beatIndex;
+  const name = speakerName(beat);
+  const { read, voice } = beat;
+  if (read.state === "stale") {
+    return { status: plain(read.problem ?? `Beat ${n}'s read no longer matches the beat. Make a new read of beat ${n} and approve it.`), tone: "warn", action: voice.source === "hosted" || voice.source === "sample" ? "Make the read again" : reader ? `Make the read again with ${reader.title}` : null };
+  }
+  if (read.state === "approved") {
+    const who = voiceWho(read.voice, read.speaker ?? beat.speaker);
+    const relation = clipRelation(beat);
+    const clipWho = voiceWho(beat.clip.readVoice, beat.clip.readSpeaker);
+    const follows =
+      relation === "follows"
+        ? " The clip follows it."
+        : relation === "own_voice"
+          ? " The approved clip does not use it: it was made in the video model's own voice."
+          : relation === "earlier"
+            ? ` The approved clip was made from an earlier read${clipWho ? ` in ${clipWho}` : ""}; making the clip again will use this read.`
+            : ` Beat ${n}'s clip is made from it.`;
+    const moved = voice.hosted && read.voice && voice.hosted.id !== read.voice.id ? ` ${name}'s voice is now ${voice.hosted.label}; make the read again to use it.` : "";
+    const another = voice.source === "hosted" || voice.source === "sample" ? "Make another read" : reader ? `Make another read with ${reader.title}` : null;
+    return { status: `Read approved${who ? ` in ${who}` : ""}.${follows}${moved}`, tone: "ok", action: another };
+  }
+  if (voice.source === "none") {
+    return { status: readSource(beat).line, tone: "muted", action: null };
+  }
+  if (voice.source === "unavailable") {
+    const made = read.state === "candidates" ? (reader ? " Listen to the reads and approve one." : " Listen to the reads already made and approve one, or fix the voice to make another.") : "";
+    return { status: `${readSource(beat).line}${made}`, tone: "warn", action: reader ? `${read.state === "candidates" ? "Make another read" : "Make the read"} with ${reader.title}` : null };
+  }
+  if (read.state === "candidates") {
+    return { status: `Listen to the reads and approve one. Beat ${n}'s clip is made from the read you approve.`, tone: "muted", action: "Make another read" };
+  }
+  const who = voice.hosted ? `${voice.hosted.label}, ${name}'s hosted voice` : `${name}'s cloned voice`;
+  return { status: `Beat ${n}'s line, read as written in ${who}. Approve a read before the clip is made, so ${name} sounds the same in every beat.`, tone: "muted", action: "Make the read" };
+}
+
+/** The clip step's words: the status, the approved clip's line, and the two buttons. */
+export interface BeatClipCopy {
+  status: string;
+  /** "Clip approved: …", or null when no clip is approved. */
+  approved: string | null;
+  primary: { label: string; disabledReason: string | null };
+  /** The clip in the video model's own voice, on purpose; null when the speaker has no voice. */
+  secondary: { label: string; disabledReason: string | null } | null;
+  /** Whether the main button makes the clip from the approved read (no recipe named). */
+  fromRead: boolean;
+}
+
+export function beatClipCopy(beat: BeatVoice, options: { stillApproved: boolean; hasCandidates: boolean }): BeatClipCopy {
+  const n = beat.beatIndex;
+  const name = speakerName(beat);
+  const relation = clipRelation(beat);
+  const voiced = speakerHasVoice(beat);
+  const clipWho = voiceWho(beat.clip.readVoice, beat.clip.readSpeaker);
+  let approved: string | null = null;
+  if (relation === "follows") approved = `Clip approved: made from the read${clipWho ? ` in ${clipWho}` : ""}.`;
+  else if (relation === "earlier") approved = `Clip approved: made from an earlier read${clipWho ? ` in ${clipWho}` : ""}.`;
+  else if (relation === "own_voice") approved = `Clip approved: it carries the video model's own voice${voiced ? `, not a read in ${voiceNow(beat)}` : ""}.`;
+  const noStill = options.stillApproved ? null : "Approve a still first.";
+  const readApproved = beat.read.state === "approved";
+  if (readApproved) {
+    const readWho = voiceWho(beat.read.voice, beat.read.speaker ?? beat.speaker) ?? "the read's voice";
+    const status =
+      relation === "own_voice"
+        ? `The approved clip was made without the read. A clip made from the read carries ${readWho} and runs as long as the read.`
+        : relation === "earlier"
+          ? `The approved clip was made from an earlier read${clipWho ? ` in ${clipWho}` : ""}. A clip made from the approved read carries ${readWho}.`
+          : `The clip is made from the approved read: it carries ${readWho} and runs as long as the read.`;
+    const label = relation === "earlier" ? "Make the clip again from the approved read" : options.hasCandidates && relation !== "own_voice" ? "Another clip from the read" : "Make the clip from the read";
+    return { status, approved, primary: { label, disabledReason: noStill }, secondary: { label: "Make it in the model's own voice instead", disabledReason: noStill }, fromRead: true };
+  }
+  if (!voiced) {
+    return {
+      status: `${name === "the speaker" ? "This beat's speaker" : name} has no voice, so this clip carries the video model's own voice, which can differ from beat to beat.`,
+      approved,
+      primary: { label: options.hasCandidates ? "Another clip" : "Make clip", disabledReason: noStill },
+      secondary: null,
+      fromRead: false,
+    };
+  }
+  const status = `Approve a read of beat ${n} first, so the clip carries ${voiceNow(beat)}. A clip made without one carries the video model's own voice.`;
+  return {
+    status,
+    approved,
+    primary: { label: "Make the clip from the read", disabledReason: noStill ?? `Beat ${n} has no approved read yet.` },
+    secondary: { label: "Make the clip without the read", disabledReason: noStill },
+    fromRead: false,
+  };
+}
+
+/**
+ * Whether a read candidate still says the beat's line: its words (the text it was made from, kept as
+ * the audio's transcript) against the line now, spacing aside. Unknown words count as current; the
+ * server still checks the line and the speaker at approval. The view marks only the approved or
+ * newest read stale, so an older read of an earlier line is told apart here.
+ */
+export function readSaysLine(asset: { audio?: { transcript?: string } | null }, line: string): boolean {
+  const words = asset.audio?.transcript;
+  if (!words) return true;
+  const normal = (text: string) => text.replace(/\s+/g, " ").trim();
+  return normal(words) === normal(line);
+}
+
+/** The mark on a read candidate that says an earlier line. */
+export const EARLIER_LINE = "Says an earlier line";
+
+/** The mark on a clip candidate made from a read of an earlier line. */
+export const EARLIER_READ_CLIP = "Made from a read of an earlier line";
+
+/**
+ * Whether a clip candidate was made from a read that says another line than the beat's now (its
+ * inputs name the read; the read's words are its transcript). The server refuses to approve such a
+ * clip; a clip with no read among its inputs, or whose read is not in the view, is not judged here.
+ */
+export function clipFromEarlierLine(asset: { provenance: { source: string; inputs?: { assetId: string }[] } }, assets: ReadonlyMap<string, { kind: string; audio?: { transcript?: string } | null }>, line: string): boolean {
+  if (asset.provenance.source !== "generated") return false;
+  const read = (asset.provenance.inputs ?? []).map((input) => assets.get(input.assetId)).find((input) => input?.kind === "audio");
+  return !!read && !readSaysLine(read, line);
+}
+
+/** What the beat's row says in its status, for an episode's talking beat. */
+export function episodeBeatStatus(beat: BeatVoice, stillApproved: boolean, fallback: string): string {
+  if (beat.clip.state === "approved") return "Ready";
+  if (!stillApproved || !speakerHasVoice(beat) || beat.read.state === "approved") return fallback;
+  if (beat.read.state === "stale") return "Read out of date";
+  return beat.read.state === "candidates" ? "Choose a read" : "Needs a read";
+}
+
+/** How many of an episode's talking beats still need a read, and how many have no voice. */
+export function readsNeeded(beats: readonly BeatVoice[]): { talking: number; voiced: number; needed: number; noVoice: number } {
+  const voiced = beats.filter(speakerHasVoice);
+  return { talking: beats.length, voiced: voiced.length, needed: voiced.filter((beat) => beat.read.state !== "approved").length, noVoice: beats.length - voiced.length };
+}
+
+/**
+ * "2 of 3 talking beats still need a read · 1 talking beat has no voice", "Reads approved on all 3
+ * talking beats", or null for an episode with no talking beat.
+ */
+export function readsNeededText(beats: readonly BeatVoice[] | undefined): string | null {
+  if (!beats?.length) return null;
+  const { voiced, needed, noVoice } = readsNeeded(beats);
+  const parts: string[] = [];
+  if (voiced) {
+    parts.push(
+      needed
+        ? `${needed} of ${voiced} talking beat${voiced === 1 ? "" : "s"} still need${needed === 1 ? "s" : ""} a read`
+        : voiced === 1
+          ? "Read approved on the talking beat"
+          : `Reads approved on all ${voiced} talking beats`,
+    );
+  }
+  if (noVoice) parts.push(`${noVoice} talking beat${noVoice === 1 ? " has" : "s have"} no voice (the model's own)`);
+  return parts.join(" · ");
+}
+
+type Call = typeof callTool;
+
+/** The beat's read, proposed for the gate; `recipeId` only when a recipe is chosen for this run. */
+export function proposeBeatRead(projectId: string, contentId: string, beatIndex: number, recipeId?: string | null, call: Call = callTool): Promise<GenerationProposal> {
+  return call<GenerationProposal>("generate_voice_over", { projectId, contentId, beatIndex, count: READ_COUNT, ...(recipeId ? { recipeId } : {}) }, projectId);
+}
+
+/** Approves a beat's read; a refusal comes back as the server's sentence for a person. */
+export async function approveBeatRead(projectId: string, contentId: string, beatIndex: number, assetId: string, call: Call = callTool): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    await call("approve", { kind: "voice", contentId, beatIndex, assetId }, projectId);
+    return { ok: true };
+  } catch (cause) {
+    return { ok: false, message: cause instanceof Error ? plain(cause.message) : "The read could not be approved." };
+  }
+}
+
+export interface BeatClipDeps {
+  call?: Call;
+  options?: typeof getRecipeOptions;
+}
+
+/**
+ * The beat's clip. From the read (or, for a speaker with no voice, as before): `generate_clip` with
+ * no mode and no recipe, the server's choice. In the model's own voice: an image to video recipe
+ * named for this run (A48), so the read stays approved and is not used.
+ */
+export async function proposeBeatClip(projectId: string, content: { id: string; format: string }, beatIndex: number, ownVoice: boolean, deps: BeatClipDeps = {}): Promise<GenerationProposal> {
+  const call = deps.call ?? callTool;
+  if (!ownVoice) return call<GenerationProposal>("generate_clip", { contentId: content.id, beatIndex }, projectId);
+  const view = await (deps.options ?? getRecipeOptions)(projectId, { capability: "image_to_video", references: 1, aspectRatio: content.format });
+  const recipeId = ownVoiceRecipe(view);
+  if (!recipeId) throw new Error("No image to video recipe can make this clip here, so it cannot be made in the model's own voice.");
+  return call<GenerationProposal>("generate_clip", { contentId: content.id, beatIndex, recipeId }, projectId);
+}
+
+/**
+ * A text to speech recipe that can read this hosted voice here though the view says it cannot (the
+ * view weighs only the recipes that read hosted voices by id): the first that fits, verified and
+ * real ones before mocks. Null when none fits.
+ */
+export function hostedReader(view: RecipeOptionsView): { id: string; title: string } | null {
+  const fitting = view.options.filter((option) => option.fits);
+  const rank = (option: (typeof fitting)[number]) => (option.kind === "mock" ? 2 : option.verified ? 0 : 1);
+  const best = [...fitting].sort((a, b) => rank(a) - rank(b))[0];
+  return best ? { id: best.id, title: best.title } : null;
+}

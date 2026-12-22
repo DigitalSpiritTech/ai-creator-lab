@@ -40,6 +40,7 @@ import {
   toggleInFrame,
 } from "@/lib/client/microdrama";
 import { pieceTotals, pieceTypeOf, totalsProblem } from "@/lib/client/video";
+import { beatList } from "@/lib/client/recording";
 import { appPlugins } from "@/plugins/registry";
 import { cn } from "@creator-lab/ui/utils";
 
@@ -269,7 +270,7 @@ export function ScriptTab() {
       const lost = result.change ? [...new Set([...result.change.stillInvalidated, ...result.change.clipInvalidated, ...result.change.voiceInvalidated])].sort((a, b) => a - b) : [];
       setMessage({
         tone: lost.length ? "warn" : "ok",
-        text: `Saved version ${result.script.version}.${lost.length ? ` Beats ${lost.join(", ")} need new approvals.` : ""}`,
+        text: `Saved version ${result.script.version}.${lost.length ? ` ${beatList(lost)} need${lost.length === 1 ? "s" : ""} new approvals.` : ""}`,
       });
       await refresh();
     } catch (cause) {
@@ -339,7 +340,7 @@ export function ScriptTab() {
       const lost = result.change ? [...new Set([...result.change.stillInvalidated, ...result.change.clipInvalidated, ...result.change.voiceInvalidated])].sort((a, b) => a - b) : [];
       setMessage({
         tone: lost.length ? "warn" : "ok",
-        text: `Restored version ${version} as version ${result.document.version}.${lost.length ? ` Beats ${lost.join(", ")} need new approvals.` : ""}`,
+        text: `Restored version ${version} as version ${result.document.version}.${lost.length ? ` ${beatList(lost)} need${lost.length === 1 ? "s" : ""} new approvals.` : ""}`,
       });
       await refresh();
     } catch (cause) {
