@@ -11,7 +11,8 @@
  * @packageDocumentation
  */
 import type { BodySpec, FaceSpec, ProductPhotoSpec, RefineSpec, SheetSpec, StillSpec } from "@creator-lab/core/domain/shot-spec";
-import { ATHLETICWEAR, BACKDROPS, PHOTO_MATCH, backdropFor, inline, productAppearance, sentence, withoutProductName } from "./prompts";
+import { ATHLETICWEAR, BACKDROPS, PHOTO_MATCH, backdropFor, castCore, inline, productAppearance, sentence, withoutProductName } from "./prompts";
+import { SIDES, castShapesPrompt, onCameraSpeaker, otherOf } from "./cast-roles";
 
 const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth"];
 
@@ -104,8 +105,70 @@ function formatOf(spec: Pick<StillSpec, "format">): Format {
   return spec.format === "16:9" ? "16:9" : "9:16";
 }
 
+type CastMember = NonNullable<StillSpec["cast"]>[number];
+
+/** What each of a cast member's images is, by its order in the request ("the first image is ..."). */
+function castImageClauses(member: CastMember): string[] {
+  const reference = member.character;
+  if (!reference) return [];
+  if (reference.mode === "sheet") return [`${nthImage(reference.image)} is ${member.name}'s character reference sheet`];
+  return [`${nthImage(reference.face)} shows ${member.name}'s face`, ...(reference.body ? [`${nthImage(reference.body)} shows ${member.name}'s full body`] : [])];
+}
+
+/** "Avery Lane, a woman ..., wearing ...": a cast member's identity and wardrobe. */
+function castWho(member: CastMember): string {
+  return `${castCore(member)}${member.wardrobe ? `, wearing ${inline(member.wardrobe)}` : ""}`;
+}
+
+/**
+ * The start frame of a beat whose named cast shapes it (`./cast-roles`), as one narrative
+ * paragraph: which image is which person, each person in place (left to right in cast order) in
+ * their own wardrobe, who speaks and how the listener reacts (or a silent reaction), the beat, one
+ * continuous photograph, and each identity kept apart. Exclusions are phrased positively.
+ */
+export function geminiCastStillPrompt(spec: StillSpec, cast: readonly CastMember[]): string {
+  const { beat, product } = spec;
+  const format = formatOf(spec);
+  const two = cast.length > 1;
+  const shape = format === "16:9" ? "horizontal 16:9" : "vertical";
+  const lines: string[] = [two ? `A candid ${shape} photo of two people talking in one scene.` : `A candid ${shape} close-up reaction shot of one person in a scene.`];
+  const images = cast.flatMap(castImageClauses);
+  if (images.length) lines.push(`${capitalize(images.join(", and "))}.`);
+  if (two) cast.forEach((member, index) => lines.push(`${capitalize(SIDES[index])} is ${castWho(member)}.`));
+  else lines.push(`The only person in the frame is ${castWho(cast[0])}.`);
+  const speaker = onCameraSpeaker(cast, beat.type);
+  if (!two) lines.push(`${cast[0].name} is quiet, lips closed, with a small natural reaction, eyes away from the camera.`);
+  else if (speaker < 0) lines.push("Both are quiet, lips closed, with natural expressions, their eyes away from the camera.");
+  else {
+    const talker = cast[speaker].name;
+    const listener = cast[otherOf(speaker)].name;
+    lines.push(
+      `${talker} is speaking to ${listener}, turned toward ${listener}, lips slightly parted mid-sentence.`,
+      `${listener} listens with lips closed and eyes on ${talker}, with a small natural reaction; they look at each other rather than at the camera.`,
+    );
+  }
+  lines.push(sentence(product ? withoutProductName(beat.visual, product) : beat.visual));
+  lines.push(...geminiSettingAndProduct(spec));
+  lines.push("The frame holds only the objects described here, in natural light with real-world textures.");
+  if (two) lines.push("It is one single photograph of one moment, both people sharing the same space.");
+  lines.push(`The photo fills the whole frame, ${LOOK[format].whole}.`, CLEAN);
+  const seen = cast.filter((member) => member.character);
+  if (two && seen.length) {
+    lines.push("Keep each person's face, hair, build, and outfit exactly as in their own image, the two clearly distinct.");
+    if (seen.some((member) => member.character?.photographed)) lines.push(PHOTO_MATCH);
+  } else if (!two && cast[0].character) {
+    lines.push(...geminiKeep(cast[0].character));
+  }
+  return lines.join(" ");
+}
+
+function capitalize(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
 export function geminiStillPrompt(spec: StillSpec): string {
   if (spec.recompose) return geminiRecomposePrompt(spec);
+  if (castShapesPrompt(spec.cast, spec.beat.type)) return geminiCastStillPrompt(spec, spec.cast!);
   const { beat, character, product } = spec;
   const look = LOOK[formatOf(spec)];
   const lines: string[] = [OPENINGS[formatOf(spec)][beat.type]];

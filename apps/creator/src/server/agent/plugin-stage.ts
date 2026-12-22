@@ -1,14 +1,18 @@
 /**
  * The assistant for a content type whose plugin brings its own assistant: its
  * system prompt, and a project state block built from the generic project (brief, Library links,
- * running jobs) plus the plugin's own lines and next step. The Ad keeps the creative director.
+ * running jobs) plus the plugin's own lines and next step. The Ad keeps the creative director. A
+ * content type made of core content pieces (the Microdrama episode) also gets the project facts its
+ * stage cannot read (`cast-state.ts`); every other plugin's state block is as it was.
  * @packageDocumentation
  */
+import { ContentPieceTypeSchema } from "@creator-lab/core/domain/content";
 import { isTerminal } from "@creator-lab/core/domain/job";
 import { libraryItemName } from "@creator-lab/core/domain/library";
 import type { ContentAssistantDefinition, PluginRegistry, ResolvedContentType } from "@creator-lab/core/registry";
 import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
+import { coreContentLines } from "@/server/agent/cast-state";
 
 /** A project's content type and, when its plugin registered one, that content type's assistant. */
 export interface ProjectAssistant {
@@ -55,6 +59,9 @@ export function pluginState(store: Store, projectId: string, { contentType, assi
       : "Brief: none yet.",
     linked.length ? `Linked Library items: ${linked.map((item) => `${item.kind} ${item.name} (${item.id})`).join("; ")}.` : "Linked Library items: none.",
     ...(running.length ? [`Generations running: ${running.length} (${running.map((job) => JSON.stringify(job.request.target)).join(", ")}).`] : []),
+    // A content type made of core content pieces (the Microdrama episode) also gets what its stage
+    // cannot read from its view: the cast, the Library characters not linked, scripts, and exports.
+    ...(ContentPieceTypeSchema.safeParse(contentType.pieceType).success ? coreContentLines(store, projectId, contentType.pieceType) : []),
     ...stage.state,
   ];
   return { lines, heading: step ? `${step.number}. ${step.title}` : stage.stepId, guidance: stage.guidance };
