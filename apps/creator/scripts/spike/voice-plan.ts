@@ -327,7 +327,8 @@ export interface A2vParams {
  * supplied audio, as Lightricks' `LTX-2.5_A2V_Two_Stage_Distilled.json` does it: the audio is encoded
  * with the LTX audio VAE (`LTXVAudioVAEEncode`), frozen with a zero noise mask (`SolidMask` value 0
  * into `SetLatentNoiseMask`), concatenated with the video latent, and only the video is decoded; the
- * original waveform from `LoadAudio` goes straight into `CreateVideo`. Not a catalog recipe.
+ * original waveform from `LoadAudio` goes straight into `CreateVideo`. The catalog recipe
+ * `ltx-2.5-a2v` (B41) is this graph as a workflow file; `tests/catalog-ltx-a2v.test.ts` keeps the two equal.
  */
 export function ltxA2vGraph(params: A2vParams): ApiGraph {
   return {
@@ -362,87 +363,12 @@ export function ltxA2vGraph(params: A2vParams): ApiGraph {
 // ---------------------------------------------------------------------------------------------
 // A graph against Comfy Cloud's object_info.
 
-type InputSpec = [unknown, Record<string, unknown>?];
-interface NodeInfo {
-  input?: { required?: Record<string, InputSpec>; optional?: Record<string, InputSpec>; hidden?: Record<string, unknown> };
-  output?: string[];
-}
-
-function typeOf(spec: InputSpec | undefined): string | undefined {
-  if (!spec) return undefined;
-  return Array.isArray(spec[0]) ? "COMBO" : typeof spec[0] === "string" ? spec[0] : undefined;
-}
-
-/** The options of a dynamic combo (`format` on SaveVideo): its keys and the inputs each key adds. */
-function dynamicOptions(spec: InputSpec | undefined): { key: string; inputs: Record<string, InputSpec> }[] {
-  const options = (spec?.[1] as { options?: unknown } | undefined)?.options;
-  if (!Array.isArray(options)) return [];
-  return options
-    .filter((option): option is { key: string; inputs?: { required?: Record<string, InputSpec>; optional?: Record<string, InputSpec> } } => typeof option === "object" && option !== null && "key" in option)
-    .map((option) => ({ key: option.key, inputs: { ...(option.inputs?.required ?? {}), ...(option.inputs?.optional ?? {}) } }));
-}
-
 /**
- * What Comfy Cloud's `object_info` says about a graph. Errors: an unknown node class, a missing
- * required input, a link to a missing node or output, a link whose type does not fit the input, a
- * combo value (a model file, a sampler) that is not among the options, or a number outside its
- * range; any of these fails Cloud's validation, which runs before billing. Warnings: an input the
- * class does not declare, which ComfyUI ignores. Upload combos (LoadImage, LoadAudio) list only the
- * account's own uploads and are not checked.
+ * The check against Comfy Cloud's `object_info` now lives in the catalog, where the starter workflows use
+ * it too (`ltx-2.5-a2v`, the recipe this graph became in B41). Re-exported so the runner and its test
+ * keep their imports.
  */
-export function objectInfoCheck(graph: ApiGraph, info: Record<string, unknown>): { errors: string[]; warnings: string[] } {
-  const problems: string[] = [];
-  const warnings: string[] = [];
-  for (const [id, node] of Object.entries(graph)) {
-    const entry = info[node.class_type] as NodeInfo | undefined;
-    if (!entry) {
-      problems.push(`node ${id}: ${node.class_type} is not on this backend`);
-      continue;
-    }
-    const required = entry.input?.required ?? {};
-    const optional = entry.input?.optional ?? {};
-    const known: Record<string, InputSpec> = { ...required, ...optional };
-    // A dynamic combo's chosen key adds its own inputs as "<name>.<input>".
-    for (const [name, spec] of Object.entries(known)) {
-      if (typeOf(spec) !== "COMFY_DYNAMICCOMBO_V3") continue;
-      const chosen = dynamicOptions(spec).find((option) => option.key === node.inputs[name]);
-      if (!chosen) {
-        if (name in node.inputs) problems.push(`node ${id} (${node.class_type}).${name}: ${JSON.stringify(node.inputs[name])} is not one of ${dynamicOptions(spec).map((option) => option.key).join(", ")}`);
-        continue;
-      }
-      for (const [sub, subSpec] of Object.entries(chosen.inputs)) known[`${name}.${sub}`] = subSpec;
-    }
-    for (const name of Object.keys(required)) if (!(name in node.inputs)) problems.push(`node ${id} (${node.class_type}): missing required ${name}`);
-    for (const [name, value] of Object.entries(node.inputs)) {
-      const spec = known[name];
-      if (!spec) {
-        warnings.push(`node ${id} (${node.class_type}): no input named ${name}, so ComfyUI ignores it`);
-        continue;
-      }
-      const wanted = typeOf(spec);
-      if (Array.isArray(value)) {
-        const [from, slot] = value as [unknown, unknown];
-        const source = typeof from === "string" ? graph[from] : undefined;
-        const outputs = source ? (info[source.class_type] as NodeInfo | undefined)?.output : undefined;
-        if (!source) problems.push(`node ${id}.${name}: links to missing node ${String(from)}`);
-        else if (!outputs || typeof slot !== "number" || slot < 0 || slot >= outputs.length) problems.push(`node ${id}.${name}: ${source.class_type} has no output ${String(slot)}`);
-        else if (wanted && wanted !== "*" && outputs[slot] !== "*" && !wanted.split(",").includes(outputs[slot])) problems.push(`node ${id}.${name}: takes ${wanted}, gets ${outputs[slot]} from ${source.class_type}`);
-        continue;
-      }
-      const limits = spec[1] as { min?: number; max?: number; image_upload?: boolean; audio_upload?: boolean } | undefined;
-      // Combos list strings (model files) and sometimes numbers (CreateVideo's bit_depth: "auto", 8, 10).
-      const raw = wanted === "COMBO" ? (Array.isArray(spec[0]) ? spec[0] : (limits as { options?: unknown } | undefined)?.options) : undefined;
-      const options = Array.isArray(raw) ? raw : undefined;
-      const upload = !!limits?.image_upload || !!limits?.audio_upload;
-      if (options && options.length && !upload && !options.includes(value)) problems.push(`node ${id} (${node.class_type}).${name}: ${JSON.stringify(value)} is not available`);
-      if (typeof value === "number" && limits) {
-        if (limits.min !== undefined && value < limits.min) problems.push(`node ${id} (${node.class_type}).${name}: ${value} is under ${limits.min}`);
-        if (limits.max !== undefined && value > limits.max) problems.push(`node ${id} (${node.class_type}).${name}: ${value} is over ${limits.max}`);
-      }
-    }
-  }
-  return { errors: problems, warnings };
-}
+export { objectInfoCheck } from "@creator-lab/core/catalog";
 
 /** The object_info entries a set of graphs needs, for the offline fixture. */
 export function objectInfoSubset(graphs: readonly ApiGraph[], info: Record<string, unknown>): Record<string, unknown> {

@@ -672,7 +672,7 @@ describe("B37: idempotency across builds", () => {
     }
     const changed = Object.entries(DEVELOP_SNAPSHOTS).filter(([key, hash]) => now.get(key) !== hash).map(([key]) => key);
     assert.deepEqual(changed, []);
-    assert.deepEqual([...now.keys()].filter((key) => !(key in DEVELOP_SNAPSHOTS)), [`starter:${FISH_TRANSCRIBE_ID}`], "the only new recipe");
+    assert.deepEqual([...now.keys()].filter((key) => !(key in DEVELOP_SNAPSHOTS)), [`starter:${FISH_TRANSCRIBE_ID}`, "starter:ltx-2.5-a2v"], "the only new recipes: Fish (B32) and LTX 2.5 audio to video (B41)");
     // The new sidecar keys are optional with no default, so no other snapshot grows them.
     for (const recipe of starters) if (recipe.kind === "workflow" && recipe.id !== FISH_TRANSCRIBE_ID) assert.ok(!("partnerNodes" in recipe.sidecar) && !("textNode" in recipe.sidecar), recipe.id);
   });
