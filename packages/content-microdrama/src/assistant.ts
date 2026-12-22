@@ -21,6 +21,13 @@
  * its beat and never offers the export while one is; the Cast lines count what a voice change
  * would make out of date, so the director can say so and ask before `set_character_voice`.
  *
+ * A55 (C25): an off-screen line (b-roll or text card) is read in its reader's voice, the beat's
+ * speaker or else the project's first character (`voiceOvers[]`). An approved voice-over out of date
+ * is not done: the stage goes back to its beat, offers it again, and holds the export, naming every
+ * blocking beat, talking and off-screen, in one sentence. The beat line says who reads the line and in
+ * which voice; the Cast lines count the approved voice-overs with the reads, and warn before the first
+ * character who reads the lines that name no speaker is archived or unlinked.
+ *
  * The read-then-clip guidance for talking beats (A48) lives in one place, {@link READ_THEN_CLIP}; its
  * tool texts are also what an MCP client reads for those two tools in a series (A51).
  * @packageDocumentation
@@ -29,7 +36,7 @@ import type { ContentPiece, Shot, Slot } from "@creator-lab/core/domain/content"
 import { MAX_BEATS, MAX_SECONDS } from "@creator-lab/core/domain/content";
 import type { PluginPiece } from "@creator-lab/core/domain/piece";
 import type { Beat, Script } from "@creator-lab/core/domain/script";
-import type { AssistantBeatVoice, AssistantCastMember, AssistantEpisodeLength, AssistantStage, AssistantView, ContentAssistantDefinition } from "@creator-lab/core/registry";
+import type { AssistantBeatVoice, AssistantCastMember, AssistantEpisodeLength, AssistantReadVoice, AssistantStage, AssistantView, AssistantVoiceOver, ContentAssistantDefinition } from "@creator-lab/core/registry";
 import { MICRODRAMA_CONTENT_TYPE, MICRODRAMA_TOOLS, type MicrodramaStepId, NEAR_LIMIT_SECONDS } from "./index";
 import { type Series, SeriesSchema } from "./series";
 
@@ -62,6 +69,7 @@ export const READ_THEN_CLIP = {
   - "has no approved read, so this clip would carry the video model's own voice": propose the read (or, when reads are waiting, ask the user to choose one). Never get past it by naming an image to video model; that is only for a user who asks for the model's own voice on a beat, and then say the voice is the model's and can differ from beat to beat.
   - A read that no longer matches the beat (its line, its speaker, or the speaker's voice changed): approving it and making a clip from it are refused. Say what changed and propose a new read.
   - A clip carries the read it was made from: a newer read approved, or a new voice, means the clip is made again; until then it stays approved but flagged, cannot be approved again, and the export refuses the episode.
+  - An off-screen line (b-roll or text card) is read in its reader's voice (the beat's speaker, else the project's first character) and goes out of date the same way as a read: make the voice-over again, and the export waits for it.
   - A read or clip card made before the line, speaker, or voice changed is refused when the user accepts it, and nothing is spent: propose it again.
   - A read under 1 s or over 60 s: change the line and make a new read.
   - A first-and-last clip while a read is approved: leave mode out to make the clip from the read.
@@ -121,7 +129,7 @@ export const READ_THEN_CLIP = {
    */
   tools: {
     generate_voice_over: [
-      "Propose a recording of one beat's line in its speaker's voice: projectId, contentId (the episode; always pass it in a series), and beatIndex. On a talking beat it is the read the beat's clip is made from: the user approves it (approve kind voice), then generate_clip makes the clip from it. On b-roll or a text card it is the voice-over mixed over the clip at export. get_project_state says, per talking beat, the voice a read would be made in, the reads made and whether each still matches the beat's line, speaker, and voice, and the clips.",
+      "Propose a recording of one beat's line in its speaker's voice: projectId, contentId (the episode; always pass it in a series), and beatIndex. On a talking beat it is the read the beat's clip is made from: the user approves it (approve kind voice), then generate_clip makes the clip from it. On b-roll or a text card it is the voice-over mixed over the clip at export. get_project_state says, per talking beat, the voice a read would be made in, the reads made and whether each still matches the beat's line, speaker, and voice, and the clips; per off-screen line, who reads it and in which voice.",
       "The voice: a recipeId you pass (only when the user named one), else the speaker's hosted voice when it can run here, else a clone of the speaker's voice sample; the card says which. A speaker with neither has nothing of their own to read in (the tool takes a sample from an approved talking clip of theirs if there is one, else refuses): offer to set a voice first (set_character_voice) or to upload a sample, never a made-up id. An episode has no read of every line at once (read true is refused): one beat at a time.",
       "Example: beat 3 is Avery's talking beat with an approved still and no read, so pass the projectId, the episode's contentId, and beatIndex 3.",
     ].join(" "),
@@ -168,7 +176,7 @@ const WRITING = `# Writing an episode
 - Short spoken lines sized to their beats: speech runs about 2.5 words per second, so a 3 s beat holds about 7 words and a 4 s beat 10 (save_script refuses more than 3 words per second). Most lines are 3 to 10 words. People in a drama interrupt, dodge, and answer a question with a question; no speeches, no exposition dumps, no narrator unless the user wants one.
 - One speaker per beat. A talking beat names its speaker (speakerId) and has that speaker in frame (inFrame); when two characters trade lines, each line is its own beat.
 - Shot and reverse shot: a talking beat usually shows only its speaker (inFrame is the speaker alone, a single), alternating between the two characters. A single looks just off camera at the person they are talking to, never into the lens; for a confession to camera (the character speaking to the viewer), write "speaks straight into the camera" in the beat's visual, and only then does the single look into the lens. Open a scene with a two-shot (both in inFrame) to place it, and use another when they move or something passes between them; keep two-shots to about one beat in four, since two people in one still is the least proven step. inFrame lists the people left to right as they stand in the frame, at most two, and the beat's visual places them the same way.
-- Reactions are silent beats: a b-roll beat with the listener in inFrame and no line, or with the other character's next line as an off-screen voice-over (speakerId the one who speaks; it is read in their voice and mixed in at export). Inserts (the key in the lock, a hand on a door) are b-roll beats with no one in inFrame.
+- Reactions are silent beats: a b-roll beat with the listener in inFrame and no line, or with the other character's next line as an off-screen voice-over (always name its speakerId: it is read in that character's voice and mixed in at export, and a line with no speaker falls to the project's first character, which changes with the cast). Inserts (the key in the lock, a hand on a door) are b-roll beats with no one in inFrame.
 - The last beat (purpose cliffhanger) delivers the outline's cliffhanger and ends on an open question: a line, a reaction, or an insert. Keep it short.
 - Continuity comes from the series document: the cast's roles, what each character knows, the earlier episodes' synopses and cliffhangers, the names they use for each other, the settings, and each recurring object described the same way every time.
 - Each beat's visual is one sentence a still model can render: who is where, what they hold, the setting, and the light. Never put text inside the image. On-screen text is burned in at export: use it as subtitles (the spoken line when it fits two lines of six words) and leave it empty on silent beats. A series has no product: productVisible is false.
@@ -189,7 +197,7 @@ const RULES = `# Rules
 - When a tool refuses, read its message, fix the input once if that is the problem (a talking beat with no speaker, a speaker not in frame, a character not linked), otherwise tell the user plainly what went wrong and what you suggest. Never link a character just to get past a refusal; ask the user.
 - The outline's refusals, in plain words: a script linked to another episode, or an episode planned from another script (link the right one, or write the episode its own script); an episode already linked to another script (untie it first with scriptId null, only on the user's word); a planned episode left out of a series save (it stays in the outline); a number not in the outline (add the episode first); planning with an episodeNumber or a title that disagrees with the outline (leave them out, or link or rename through the outline first). Say what the outline holds and what you will do, then do it once the user agrees.
 - Never offer a read or a clip made for an earlier line, speaker, or voice of a beat: the project state marks them; leave them unapproved and propose a new one.
-- Before changing a character's voice (set_character_voice, or a new voice sample), say what it makes out of date (the Cast line counts the approved reads in the old voice and the clips made from them, each made again at a new cost) and ask once; change it only on the user's yes.
+- Before changing a character's voice (set_character_voice, or a new voice sample), or archiving or unlinking the character who reads the off-screen lines that name no speaker, say what it makes out of date (the Cast lines count the approved reads and voice-overs and the clips made from them, each made again at a new cost) and ask once; do it only on the user's yes.
 - You cannot delete files; archive_asset sets one aside. Never change, extend, or suggest values for the monthly budget; extending it is a click in Settings or on a card.`;
 
 const CHECKLISTS = `# What to look for
@@ -252,9 +260,9 @@ function castOf(beat: Beat, names: Map<string, string>, first: string | undefine
 }
 
 /** The reads or clips made for an earlier line or speaker of a beat: named so they are never offered. */
-function staleNote(what: "read" | "clip", earlier: readonly { assetId: string; problem: string | null }[]): string {
+function staleNote(what: "read" | "clip" | "voice-over", earlier: readonly { assetId: string; problem: string | null }[]): string {
   const one = earlier.length === 1;
-  return `Not to offer: ${earlier.length} ${what}${one ? "" : "s"} made for an earlier line or speaker of this beat (${earlier.map((entry) => `${entry.assetId}${entry.problem ? `: ${short(entry.problem, 160)}` : ""}`).join("; ")}). Leave ${one ? "it" : "them"} unapproved; if the user asks, archive_asset sets ${one ? "it" : "them"} aside.`;
+  return `Not to offer: ${earlier.length} ${what}${one ? "" : "s"} made for an earlier line, speaker, or voice of this beat (${earlier.map((entry) => `${entry.assetId}${entry.problem ? `: ${short(entry.problem, 160)}` : ""}`).join("; ")}). Leave ${one ? "it" : "them"} unapproved; if the user asks, archive_asset sets ${one ? "it" : "them"} aside.`;
 }
 
 /** A talking beat's read for the beat line: its state (a stale read said as such, stale candidates counted) and the voice a read is made in. */
@@ -279,7 +287,35 @@ function readText(slot: Slot, voice: AssistantBeatVoice | undefined): string {
   return `${state}${source}`;
 }
 
-function beatLine(beat: Beat, shot: Shot | undefined, names: Map<string, string>, first: string | undefined, voice?: AssistantBeatVoice): string {
+/** A voice a read or voice-over was made in, in a few words: "Sarah", or "Avery Lane's cloned voice". */
+function madeIn(voice: AssistantReadVoice | null, name: string | undefined): string | null {
+  if (!voice) return null;
+  return voice.kind === "hosted" ? voice.label : `${name ?? "the reader"}'s cloned voice`;
+}
+
+/**
+ * An off-screen line's voice-over for the beat line (A55): who reads it (the beat's speaker, or the
+ * project's first character when it names none), the voice it was made in (or would be: the
+ * reader's voice now), and its state, with voice-overs made for an earlier line, reader, or voice counted.
+ */
+function voiceOverText(slot: Slot, entry: AssistantVoiceOver | undefined, cast: readonly AssistantCastMember[] | undefined): string {
+  if (!entry) return `voice-over ${slotText(slot)}`;
+  const reader = entry.reader ? `${entry.reader.name}${entry.readerNamed ? "" : " (the beat names no speaker: the project's first character)"}` : "no one (no character of the project reads it)";
+  const made = entry.voiceLabel ?? madeIn(entry.voiceMadeIn, entry.reader?.name);
+  const member = cast?.find((candidate) => candidate.characterId === entry.reader?.characterId);
+  const would = member?.voice.wouldRead;
+  const now = would?.source === "hosted" && would.hosted ? would.hosted.label : would?.source === "sample" ? `${member!.name}'s cloned voice` : null;
+  const earlier = entry.candidates.filter((candidate) => !candidate.matches && candidate.assetId !== entry.assetId).length;
+  if (entry.state === "approved") return `voice-over approved, read by ${reader}${made ? ` in ${made}` : ""}`;
+  if (entry.state === "stale") return `voice-over out of date (another line, reader, or voice)${made ? `, made in ${made}` : ""}; read now by ${reader}${now ? ` in ${now}` : ""}`;
+  if (entry.state === "candidates") {
+    const current = entry.candidates.length - earlier;
+    return `voice-over ${current} candidate${current === 1 ? "" : "s"} waiting${earlier ? `, ${earlier} for an earlier line, reader, or voice` : ""}, read by ${reader}`;
+  }
+  return `voice-over empty, read by ${reader}${now ? ` in ${now}` : ""}`;
+}
+
+function beatLine(beat: Beat, shot: Shot | undefined, names: Map<string, string>, first: string | undefined, voice?: AssistantBeatVoice, voiceOver?: AssistantVoiceOver, cast?: readonly AssistantCastMember[]): string {
   const { inFrame, speaker } = castOf(beat, names, first);
   const frame = inFrame.length === 2 ? `${inFrame[0]} and ${inFrame[1]} in frame (left to right)` : inFrame.length ? `${inFrame[0]} in frame` : "no one in frame";
   const line = !beat.spokenLine.trim()
@@ -289,7 +325,7 @@ function beatLine(beat: Beat, shot: Shot | undefined, names: Map<string, string>
       : `${speaker ?? "no speaker named"} voice-over "${short(beat.spokenLine, 100)}"`;
   const clip = shot?.clip.state === "approved" && voice?.clip.problem ? "clip approved but flagged (not made from the beat's approved, matching read; the export refuses it)" : shot ? `clip ${slotText(shot.clip)}` : "";
   const slots = shot
-    ? [`still ${slotText(shot.still)}`, ...(beat.type === "talking" && beat.spokenLine.trim() ? [readText(shot.voice, voice)] : []), clip, ...(beat.type !== "talking" && beat.spokenLine.trim() ? [`voice-over ${slotText(shot.voice)}`] : [])]
+    ? [`still ${slotText(shot.still)}`, ...(beat.type === "talking" && beat.spokenLine.trim() ? [readText(shot.voice, voice)] : []), clip, ...(beat.type !== "talking" && beat.spokenLine.trim() ? [voiceOverText(shot.voice, voiceOver, cast)] : [])]
     : [];
   return `  ${beat.index}. ${beat.type}/${beat.purpose}, ${beat.durationSeconds} s, ${frame}, ${line}${slots.length ? ` | ${slots.join(", ")}` : ""}`;
 }
@@ -370,40 +406,81 @@ function castNext(member: AssistantCastMember, projectId: string): { step: StepI
   return { step: "voice", text: "ready." };
 }
 
+/** "episode 1 beats 1, 3, and 6; episode 2 beat 2": places grouped by episode. */
+function placesText(places: readonly { episode: number | string; beat: number }[]): string {
+  const byEpisode = new Map<number | string, number[]>();
+  for (const place of places) byEpisode.set(place.episode, [...(byEpisode.get(place.episode) ?? []), place.beat]);
+  return [...byEpisode].map(([episode, beats]) => `episode ${episode} ${beatList(beats)}`).join("; ");
+}
+
 /**
- * What changing a character's voice would make out of date (A53), from the view: across every
- * episode's `beatVoices`, the approved reads that still match (`read.state` approved) spoken by the
- * character (`read.speaker`, else the beat's `speaker`), split by the voice they were made in
- * (`read.voice`: the hosted voice, or null for a clone of the voice sample), and the approved clips
- * made from them (`clip.fromRead` with `clip.readAssetId` the read). Empty when there are none.
- * B-roll voice-overs are not in `beatVoices`, so they are not counted.
+ * What changing a character's voice would make out of date (A53, A55), from the view: across every
+ * episode, the approved reads (`beatVoices[].read`, state approved, spoken by the character) and the
+ * approved off-screen voice-overs (`voiceOvers[]`, state approved, read by the character), grouped by
+ * the voice they were made in (`voiceMadeIn`: a hosted voice by label, or a clone of the voice
+ * sample), and the approved clips made from those reads (`clip.fromRead` with `clip.readAssetId` the
+ * read). Empty when there are none.
  */
 function voiceScope(member: AssistantCastMember, view: AssistantView): string {
-  const numbers = new Map((view.contents ?? []).map(({ content }) => [content.id, content.episode?.number]));
-  const hosted = new Map<string, string[]>();
-  const cloned: string[] = [];
+  const numbers = new Map((view.contents ?? []).map(({ content }) => [content.id, content.episode?.number ?? "?"]));
+  type Group = { reads: number; voiceOvers: number; places: { episode: number | string; beat: number }[] };
+  const groups = new Map<string, Group>();
+  const add = (key: string, what: "reads" | "voiceOvers", episode: number | string, beat: number) => {
+    const group = groups.get(key) ?? { reads: 0, voiceOvers: 0, places: [] };
+    group[what] += 1;
+    group.places.push({ episode, beat });
+    groups.set(key, group);
+  };
+  const keyOf = (voice: AssistantReadVoice | null, hostedLabel?: string) => (voice?.kind === "hosted" ? `in ${voice.label}` : voice?.kind === "sample" ? "cloned from the voice sample" : hostedLabel ? `in ${hostedLabel}` : "in a voice the view does not record");
   let clips = 0;
   for (const [contentId, beats] of Object.entries(view.beatVoices ?? {})) {
     for (const entry of beats) {
       const speaker = entry.read.speaker?.characterId ?? entry.speaker?.characterId;
       if (speaker !== member.characterId || entry.read.state !== "approved") continue;
-      const where = `episode ${numbers.get(contentId) ?? "?"} beat ${entry.beatIndex}`;
-      if (entry.read.voice) hosted.set(entry.read.voice.label, [...(hosted.get(entry.read.voice.label) ?? []), where]);
-      else cloned.push(where);
+      add(keyOf(entry.read.voiceMadeIn, entry.read.voice?.label), "reads", numbers.get(contentId) ?? "?", entry.beatIndex);
       if (entry.clip.state === "approved" && entry.clip.fromRead && entry.clip.readAssetId === entry.read.assetId) clips += 1;
     }
   }
-  if (!hosted.size && !cloned.length) return "";
+  for (const [contentId, beats] of Object.entries(view.voiceOvers ?? {})) {
+    for (const entry of beats) {
+      if (entry.reader?.characterId !== member.characterId || entry.state !== "approved") continue;
+      add(keyOf(entry.voiceMadeIn), "voiceOvers", numbers.get(contentId) ?? "?", entry.beatIndex);
+    }
+  }
+  if (!groups.size) return "";
   const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
-  const parts = [...[...hosted].map(([label, places]) => `${count(places.length, "approved read")} in ${label} (${places.join(", ")})`), ...(cloned.length ? [`${count(cloned.length, "approved read")} cloned from the voice sample (${cloned.join(", ")})`] : [])];
-  return `    ${member.name}'s voice in use: ${parts.join("; ")}, with ${count(clips, "approved clip")} made from them. A new or cleared hosted voice makes the hosted reads out of date, a new voice sample the cloned ones, and the clips made from them with them: each is read and made again, at a new cost. Say so and ask once before changing the voice.`;
+  const parts = [...groups].map(([key, group]) => {
+    const what = [group.reads ? count(group.reads, "approved read") : "", group.voiceOvers ? count(group.voiceOvers, group.reads ? "voice-over" : "approved voice-over") : ""].filter(Boolean).join(" and ");
+    return `${what} ${key} (${placesText(group.places.sort((a, b) => String(a.episode).localeCompare(String(b.episode)) || a.beat - b.beat))})`;
+  });
+  const reads = [...groups.values()].some((group) => group.reads > 0);
+  return `    ${member.name}'s voice in use: ${parts.join("; ")}${reads ? `, with ${count(clips, "approved clip")} made from those reads` : ""}. A new or cleared hosted voice makes the hosted ones out of date, a new voice sample the cloned ones${reads ? ", and the clips made from those reads with them" : ""}: each is made again, at a new cost. Say so and ask once before changing the voice.`;
+}
+
+/**
+ * The approved off-screen voice-overs the project's first character reads because their beats name
+ * no speaker (A55, `voiceOvers[].readerNamed` false): archived or unlinked, the next linked character
+ * would read them and they go out of date. Only on the first character's Cast line; empty without any.
+ */
+function firstReaderScope(member: AssistantCastMember, cast: readonly AssistantCastMember[], view: AssistantView): string {
+  const firstMember = cast.find((candidate) => !candidate.archived);
+  if (firstMember?.characterId !== member.characterId) return "";
+  const numbers = new Map((view.contents ?? []).map(({ content }) => [content.id, content.episode?.number ?? "?"]));
+  const places: { episode: number | string; beat: number }[] = [];
+  for (const [contentId, beats] of Object.entries(view.voiceOvers ?? {})) {
+    for (const entry of beats) if (!entry.readerNamed && entry.state === "approved" && entry.reader?.characterId === member.characterId) places.push({ episode: numbers.get(contentId) ?? "?", beat: entry.beatIndex });
+  }
+  if (!places.length) return "";
+  const next = cast.find((candidate) => !candidate.archived && candidate.characterId !== member.characterId);
+  const one = places.length === 1;
+  return `    Reads the off-screen line${one ? "" : "s"} of ${one ? "a beat" : "beats"} that name${one ? "s" : ""} no speaker, approved: ${placesText(places)}. Archiving ${member.name} or unlinking ${member.name} from this series hands ${one ? "it" : "them"} to ${next ? `${next.name}, the next linked character,` : "no one (no other character is linked)"} and makes ${one ? "it" : "them"} out of date, to be made again at a new cost. Say so and ask once before archive_library_item or unlink_library_item for ${member.name}.`;
 }
 
 function castLines(cast: readonly AssistantCastMember[], projectId: string, view: AssistantView): string[] {
   if (!cast.length) return ["Cast: no character is linked to this project yet."];
   return [
     "Cast (each linked character, what it has, and its next step):",
-    ...cast.flatMap((member) => [`  ${member.name} (characterId ${member.characterId}): ${castFacts(member)}. Next: ${castNext(member, projectId).text}`, voiceScope(member, view)].filter(Boolean)),
+    ...cast.flatMap((member) => [`  ${member.name} (characterId ${member.characterId}): ${castFacts(member)}. Next: ${castNext(member, projectId).text}`, voiceScope(member, view), firstReaderScope(member, cast, view)].filter(Boolean)),
   ];
 }
 
@@ -566,9 +643,27 @@ function flaggedBeats(content: ContentPiece, view: AssistantView): number[] {
     .map((entry) => entry.beatIndex);
 }
 
-/** Every clip approved and none flagged, and every b-roll or text card line's voice-over. */
+/** The off-screen beats whose approved voice-over is out of date (A55: another line, reader, or voice), in beat order. */
+function staleVoiceOvers(content: ContentPiece, view: AssistantView): number[] {
+  return (view.voiceOvers?.[content.id] ?? []).filter((entry) => entry.state === "stale" && entry.assetId !== null).map((entry) => entry.beatIndex);
+}
+
+/**
+ * The sentence that holds the export back while any beat blocks it (A53, A55): talking beats with a
+ * flagged clip and off-screen beats with an out-of-date voice-over, named together. Empty when none.
+ */
+function exportHold(episode: Episode, view: AssistantView): string {
+  const clips = flaggedBeats(episode.content, view);
+  const voiceOvers = staleVoiceOvers(episode.content, view);
+  const all = [...new Set([...clips, ...voiceOvers])].sort((a, b) => a - b);
+  if (!all.length) return "";
+  const what = [clips.length ? (clips.length === 1 ? "a flagged clip" : "flagged clips") : "", voiceOvers.length ? (voiceOvers.length === 1 ? "an out-of-date voice-over" : "out-of-date voice-overs") : ""].filter(Boolean).join(" and ");
+  return `The export refuses episode ${episode.number} while ${beatList(all)} ${all.length === 1 ? "has" : "have"} ${what}: never offer it before then, and if the user asks for it, name ${beatList(all)} in one sentence, with this step.`;
+}
+
+/** Every clip approved and none flagged, and every b-roll or text card line's voice-over approved and in date. */
 function finished({ content, script }: Episode, view: AssistantView): boolean {
-  if (flaggedBeats(content, view).length) return false;
+  if (flaggedBeats(content, view).length || staleVoiceOvers(content, view).length) return false;
   return content.shots.every((shot) => {
     const beat = script?.beats[shot.beatIndex - 1];
     const voiceOver = !!beat && beat.type !== "talking" && beat.spokenLine.trim().length > 0;
@@ -592,7 +687,10 @@ function episodeState(episode: Episode, names: Map<string, string>, first: strin
     `Episode ${episode.number} "${content.title}" (contentId ${content.id}, scriptId ${script.id}, script v${content.scriptVersion}): ${script.beats.length} of ${EPISODE_BEATS} beats, ${totalSeconds(script)} s of ${EPISODE_SECONDS} s.`,
     ...(length ? [lengthLine(episode.number, length)] : []),
   ];
-  for (const beat of script.beats) lines.push(beatLine(beat, content.shots[beat.index - 1], names, first, voices?.find((entry) => entry.beatIndex === beat.index)));
+  const voiceOvers = view.voiceOvers?.[content.id];
+  for (const beat of script.beats) {
+    lines.push(beatLine(beat, content.shots[beat.index - 1], names, first, voices?.find((entry) => entry.beatIndex === beat.index), voiceOvers?.find((entry) => entry.beatIndex === beat.index), view.cast));
+  }
   return lines;
 }
 
@@ -682,7 +780,7 @@ function beatStage(episode: Episode, projectId: string, names: Map<string, strin
             voice.read.state === "stale"
               ? `Beat ${n}'s approved clip was made from that read, so it is flagged too: the read is made again first, then the clip (generate_clip with contentId ${content.id} and beatIndex ${n}).`
               : `${problem}\nTell the user in one plain sentence what is wrong, by name (whose voice, which read: the older one, or the one in the earlier voice), never ids; then offer only the next step below. The clip keeps its approval until a new one is approved, but it cannot be approved again.`,
-            `The export refuses episode ${episode.number} while ${beatList(flagged)} ${flagged.length === 1 ? "has" : "have"} a flagged clip: never offer it before then, and if the user asks for it, name ${beatList(flagged)} and this step.`,
+            exportHold(episode, view),
           ]
         : [];
       // The clip candidates waiting: offered only when made from a read that still matches the beat.
@@ -709,10 +807,14 @@ function beatStage(episode: Episode, projectId: string, names: Map<string, strin
       guidance: `Propose the clip for beat ${clip.beatIndex} (${beat?.type === "textcard" ? "a text card" : "b-roll"}, no one speaks on camera): generate_clip with contentId ${content.id} and beatIndex ${clip.beatIndex}. Its line, if any, is a voice-over, made after the clips.`,
     };
   }
+  const voiceOvers = view.voiceOvers?.[content.id];
+  const outOfDate = staleVoiceOvers(content, view);
   const voiceOver = content.shots.find((shot) => {
     const beat = beatOf(shot);
-    return !!beat && beat.type !== "talking" && beat.spokenLine.trim().length > 0 && shot.voice.state !== "approved";
+    return !!beat && beat.type !== "talking" && beat.spokenLine.trim().length > 0 && (shot.voice.state !== "approved" || outOfDate.includes(shot.beatIndex));
   });
+  const entry = voiceOver ? voiceOvers?.find((candidate) => candidate.beatIndex === voiceOver.beatIndex) : undefined;
+  if (voiceOver && entry) return withLength(voiceOverStep(episode, voiceOver.beatIndex, entry, projectId, view));
   if (voiceOver) {
     const speaker = speakerOf(beatOf(voiceOver)!);
     if (voiceOver.voice.state === "open") {
@@ -730,6 +832,41 @@ function beatStage(episode: Episode, projectId: string, names: Map<string, strin
     stepId: "assemble",
     guidance: `Every beat of episode ${episode.number} has its clip${content.shots.some((shot) => shot.voice.state === "approved") ? " and its voices" : ""}. Offer the export: assemble_ad with contentId ${content.id} (strategy component, captions on). An episode has no recording with cutaways.`,
   });
+}
+
+/**
+ * An off-screen line's voice-over step from the view (A55): a voice-over made for an earlier line,
+ * reader, or voice is named and never offered; an out-of-date approved one leads with the tools'
+ * sentence and its one next step (make it again); matching candidates are offered; the export is held
+ * back while any beat blocks it.
+ */
+function voiceOverStep(episode: Episode, n: number, entry: AssistantVoiceOver, projectId: string, view: AssistantView): { stepId: StepId; guidance: string } {
+  const contentId = episode.content.id;
+  const reader = entry.reader?.name ?? "the reader";
+  const others = entry.candidates.filter((candidate) => candidate.assetId !== entry.assetId);
+  const offer = others.filter((candidate) => candidate.matches).map((candidate) => candidate.assetId);
+  const earlier = others.filter((candidate) => !candidate.matches).map((candidate) => ({ assetId: candidate.assetId, problem: candidate.problem }));
+  const member = view.cast?.find((candidate) => candidate.characterId === entry.reader?.characterId);
+  const would = member?.voice.wouldRead;
+  const inVoice = `${reader}'s voice${would?.source === "hosted" && would.hosted ? ` (${would.hosted.label}, ${reader}'s hosted voice)` : would?.source === "sample" ? ` (cloned from ${reader}'s voice sample)` : ""}`;
+  const propose = `generate_voice_over with projectId ${projectId}, contentId ${contentId}, and beatIndex ${n}`;
+  const note = earlier.length ? staleNote("voice-over", earlier) : "";
+  const approve = `When the user chooses, call approve with kind voice, contentId ${contentId}, beatIndex ${n}, and that assetId; only the one they chose.`;
+  const outOfDate = entry.state === "stale" && entry.assetId !== null;
+  const lead = entry.state === "stale" && entry.problem ? entry.problem : "";
+  const steps: string[] = [];
+  if (offer.length) steps.push(waiting("voice-over", n, offer, approve, VOICE_OVER_LOOK));
+  else if (entry.state === "stale") {
+    steps.push(lead, `Tell the user in one plain sentence what changed (the line, who reads it, or the voice, by name), never ids; then offer the one next step: make the voice-over again in ${inVoice}: ${propose}.${outOfDate ? " The old one keeps its approval until a new one is approved, but it cannot be approved again." : ""}`);
+  } else if (entry.state === "candidates") steps.push(`No voice-over waiting for beat ${n} matches its line, reader, and voice now. Propose it again in ${inVoice}: ${propose}.`);
+  else if (!entry.reader) steps.push(`No character of the project reads beat ${n}'s line: link one (link_library_item) when the user names one, then the voice-over.`);
+  else {
+    steps.push(
+      `Beat ${n}'s line is a voice-over by ${reader}${entry.readerNamed ? "" : " (the beat names no speaker, so the project's first character reads it)"}, read off screen and mixed over its clip at export. Propose it in ${inVoice}: ${propose}. If the user would rather skip it, the export works without it (assemble_ad with contentId ${contentId}; the beat keeps its ambient sound), and then the next episode.`,
+    );
+  }
+  if (offer.length && outOfDate) steps.unshift(lead);
+  return { stepId: "voice", guidance: [...steps, note, exportHold(episode, view)].filter(Boolean).join("\n") };
 }
 
 /**

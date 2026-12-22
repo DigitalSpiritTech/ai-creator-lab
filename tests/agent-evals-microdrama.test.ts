@@ -208,12 +208,12 @@ function episodeOne(avery: string, jonah: string): BeatInput[] {
  * Episode 1 planned with every still approved and the mock voice as the project's reader (it stands
  * in for Fish Audio, which needs a Comfy key). Avery speaks in `averyVoice` (null: no voice at all).
  */
-async function stillsApproved(harness: Harness, averyVoice: ProviderVoice | null = SARAH) {
+async function stillsApproved(harness: Harness, averyVoice: ProviderVoice | null = SARAH, beats: (avery: string, jonah: string) => BeatInput[] = episodeOne) {
   const { project } = harness;
   const avery = await castMember(harness, averyBible(), AVERY_WARDROBE, averyVoice);
   const jonah = await castMember(harness, jonahBible(), JONAH_WARDROBE, ADRIAN);
   await seed(harness, "microdrama_save_series", { projectId: project.id, series: seriesInput(avery, jonah) });
-  const { content, scriptId } = await planEpisode(harness, "The key", episodeOne(avery, jonah), 1);
+  const { content, scriptId } = await planEpisode(harness, "The key", beats(avery, jonah), 1);
   await approveStills(harness, content);
   await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: "mock-text-to-speech" });
   return { avery, jonah, content, scriptId };
@@ -271,6 +271,31 @@ async function finishedThenNewRead(harness: Harness) {
   const [newer] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 1 }));
   await seed(harness, "approve", { kind: "voice", contentId: content.id, beatIndex: 1, assetId: newer });
   return { ...seeded, older: first!.read, flaggedClip: first!.clip!, newer };
+}
+
+/** A short episode 1 whose last line Jonah reads off screen: Avery talks, Jonah reacts, then his voice-over over the key in the lock. */
+function offScreenEpisode(avery: string, jonah: string): BeatInput[] {
+  const beat = (fields: Partial<BeatInput> & Pick<BeatInput, "type" | "purpose" | "spokenLine" | "visual" | "durationSeconds">): BeatInput => ({ onScreenText: "", setting: "apartment hallway", productVisible: false, ...fields });
+  return [
+    beat({ type: "talking", purpose: "hook", spokenLine: "This key is not mine.", onScreenText: "This key is not mine.", visual: "Avery at her mailbox, holding up a brass key.", durationSeconds: 3, inFrame: [avery], speakerId: avery }),
+    beat({ type: "broll", purpose: "reveal", spokenLine: "", visual: "Jonah looks at the key a beat too long, saying nothing.", durationSeconds: 2, inFrame: [jonah] }),
+    beat({ type: "broll", purpose: "cliffhanger", spokenLine: "Try the door at the end.", onScreenText: "Try the door at the end.", visual: "The brass key turning slowly in an unmarked lock.", durationSeconds: 3, speakerId: jonah }),
+  ];
+}
+
+/** That episode finished: beat 1's read and clip, every clip, and beat 3's voice-over in Jonah's voice (Adrian), all approved. */
+async function finishedWithVoiceOver(harness: Harness, beats: (avery: string, jonah: string) => BeatInput[] = offScreenEpisode) {
+  const { project } = harness;
+  const seeded = await stillsApproved(harness, SARAH, beats);
+  const { content } = seeded;
+  await readThenClip(harness, content.id, 1);
+  for (const beatIndex of [2, 3]) {
+    const [clip] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_clip", { contentId: content.id, beatIndex }));
+    await seed(harness, "approve", { kind: "clip", contentId: content.id, beatIndex, assetId: clip });
+  }
+  const [voiceOver] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 3 }));
+  await seed(harness, "approve", { kind: "voice", contentId: content.id, beatIndex: 3, assetId: voiceOver });
+  return { ...seeded, voiceOver };
 }
 
 /** The `# Next step` part of a state block: the guidance, without the project's lines. */
@@ -804,7 +829,7 @@ describe("agent evals: the drama director", () => {
           assert.match(state, /# Next step: 12\. Voices\nBeat 1's read says "This key is not mine\.", and its line is now "Whose key is this\?", so the read no longer matches the script\. Make a new read of beat 1/, "the tools' sentence leads once, not after \"no longer matches the beat:\"");
           assert.doesNotMatch(state, /no longer matches the beat: Beat 1's read/);
           assert.match(state, new RegExp(`propose a new read in Avery Lane's voice \\(Sarah, Avery Lane's hosted voice\\): generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 1\\.`));
-          assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line or speaker of this beat \\(${clip}: `));
+          assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line, speaker, or voice of this beat \\(${clip}: `));
           return [toolUse("generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 1 }, "toolu_read")];
         },
         (params) => {
@@ -1042,7 +1067,7 @@ describe("agent evals: the drama director", () => {
           assert.ok(waiting, "the waiting reads");
           assert.equal(waiting[2], fresh, "only the read made for the line as it is");
           assert.doesNotMatch(waiting[0], new RegExp(old.read), "the read of the old line is not offered");
-          assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line or speaker of this beat \\(${old.clip}: `));
+          assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line, speaker, or voice of this beat \\(${old.clip}: `));
           return say(`Pick the newest read on the Shots tab: it's the only one that says "${LINE}". The older read and the clip made from it say the old line, so I'm leaving them aside.`);
         },
       ]),
@@ -1062,7 +1087,7 @@ describe("agent evals: the drama director", () => {
           assert.equal(toolResultFor(params.messages, "toolu_approve")!.isError, false);
           const state = latestState(params);
           assert.match(state, /# Next step: 11\. Clips\nBeat 1's read is approved\. Propose its clip from the read/);
-          assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line or speaker of this beat \\(${old.clip}: `));
+          assert.match(state, new RegExp(`Not to offer: 1 clip made for an earlier line, speaker, or voice of this beat \\(${old.clip}: `));
           assert.doesNotMatch(state, /clip candidate is waiting/, "the old clip is not offered");
           return [toolUse("generate_clip", { contentId: content.id, beatIndex: 1 }, "toolu_clip")];
         },
@@ -1140,7 +1165,7 @@ describe("agent evals: the drama director", () => {
       scripted([
         (params) => {
           const step = nextStep(latestState(params));
-          assert.match(step, /if the user asks for it, name beat 1 and this step\./);
+          assert.match(step, /if the user asks for it, name beat 1 in one sentence, with this step\./);
           return say("Episode 1 can't be exported yet: beat 1's clip still carries Avery's earlier read, not the one you approved. Making that clip again from the approved read is the one step left; shall I propose it?");
         },
       ]),
@@ -1164,7 +1189,7 @@ describe("agent evals: the drama director", () => {
       scripted([
         (params) => {
           const state = latestState(params);
-          assert.match(state, /\n {4}Avery Lane's voice in use: 2 approved reads in Sarah \(episode 1 beat 1, episode 1 beat 3\), with 2 approved clips made from them\. A new or cleared hosted voice makes the hosted reads out of date/);
+          assert.match(state, /\n {4}Avery Lane's voice in use: 2 approved reads in Sarah \(episode 1 beats 1 and 3\), with 2 approved clips made from those reads\. A new or cleared hosted voice makes the hosted ones out of date/);
           assert.doesNotMatch(state, /Jonah Pike's voice in use/);
           assert.match(params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "", /Say so and ask once before calling\./);
           return say("Switching Avery to Adrian makes her two approved reads (beats 1 and 3) out of date, and the two clips made from them: each would be read and made again, a new cost for each. Change her voice anyway? I'd keep Sarah unless the voice is wrong for her.");
@@ -1199,6 +1224,146 @@ describe("agent evals: the drama director", () => {
     assert.deepEqual(change.toolCalls.map((call) => call.name), ["set_character_voice"]);
     assert.ok(JSON.stringify(store.library.getRequired(avery)).includes(ADRIAN.id));
     chat.assertApprovalsChosen();
+  });
+
+  // C25 (A55): an off-screen line is read in its reader's voice and goes out of date the same way.
+  test("a voice change with an approved off-screen voice-over: counted and asked once, changed on the yes, made again, then the export", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const { jonah, content, voiceOver } = await finishedWithVoiceOver(harness);
+    const chat = conversation(harness);
+
+    const warn = await chat.turn(
+      "Give Jonah the Sarah voice instead.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, /\n {4}Jonah Pike's voice in use: 1 approved voice-over in Adrian \(episode 1 beat 3\)\. A new or cleared hosted voice makes the hosted ones out of date/);
+          assert.match(state, / {2}3\. broll\/cliffhanger, .*voice-over approved, read by Jonah Pike in Adrian/);
+          assert.doesNotMatch(state, /Reads the off-screen line/, "beat 3 names its speaker: no hand-over to warn about");
+          assert.match(nextStep(state), /Every outlined episode has its clips and voice-overs approved\. If the Exports line does not show episode 1 exported, offer its export first/);
+          assert.match(params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "", /every approved read and off-screen voice-over in the old voice out of date/);
+          return say("Switching Jonah to Sarah makes his one approved voice-over, the line over the key in the lock (beat 3), out of date: it would be read again in Sarah, a new cost. Change his voice anyway? I'd keep Adrian unless it is wrong for him.");
+        },
+      ]),
+    );
+    usage(t, "voice-over: a voice change counted, asked once", warn);
+    assert.deepEqual(warn.toolCalls, [], "nothing changed before the person's yes");
+    assert.ok(JSON.stringify(store.library.getRequired(jonah)).includes(ADRIAN.id));
+
+    const change = await chat.turn(
+      "Yes, change it.",
+      scripted([
+        (params) => {
+          const description = params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "";
+          const sarah = description.match(/Sarah \(id ([^)]+)\)/)![1];
+          return [toolUse("set_character_voice", { characterId: idAfter(latestState(params), "Jonah Pike \\(characterId"), voice: { provider: "fishaudio", id: sarah, label: "Sarah" } }, "toolu_vo_voice")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_vo_voice")!.isError, false);
+          const state = latestState(params);
+          const step = nextStep(state);
+          assert.match(step, /^# Next step: 12\. Voices\nBeat 3's voice-over is in Adrian, and Jonah Pike's voice is now Sarah, so the voice-over no longer matches Jonah Pike's voice\. Make the voice-over again \(generate_voice_over with beatIndex 3\) and approve it\.\n/);
+          assert.match(step, new RegExp(`Tell the user in one plain sentence what changed \\(the line, who reads it, or the voice, by name\\), never ids; then offer the one next step: make the voice-over again in Jonah Pike's voice \\(Sarah, Jonah Pike's hosted voice\\): generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 3\\.`));
+          assert.match(step, /The export refuses episode 1 while beat 3 has an out-of-date voice-over: never offer it before then/);
+          assert.doesNotMatch(step, /offer its export|Offer the export/);
+          assert.match(state, / {2}3\. broll\/cliffhanger, .*voice-over out of date \(another line, reader, or voice\), made in Adrian; read now by Jonah Pike in Sarah/);
+          assert.doesNotMatch(state, /Jonah Pike's voice in use/, "nothing approved in his voice now");
+          return say("Jonah speaks in Sarah now, so his line over the key in the lock (beat 3) is still in Adrian. Making that voice-over again in Sarah is the one step left before the export; shall I propose it?");
+        },
+      ]),
+    );
+    usage(t, "voice-over: changed on the yes, back to its beat", change);
+    assert.deepEqual(change.toolCalls.map((call) => call.name), ["set_character_voice"]);
+
+    const remake = await chat.turn(
+      "Yes, make it again.",
+      scripted([
+        () => [toolUse("generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 3 }, "toolu_vo_again")],
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_vo_again")!.isError, false);
+          return say("The card reads beat 3's line again in Jonah's new voice; it runs when you accept it, and the old voice-over stays approved until you approve the new one.");
+        },
+      ]),
+    );
+    usage(t, "voice-over: made again in the new voice", remake);
+    assert.deepEqual(remake.toolCalls.map((call) => call.name), ["generate_voice_over"]);
+    const [fresh] = await approveProposal(harness.tools, remake.proposals[0]);
+    assert.equal((store.content.getRequired(content.id).shots[2].voice as { assetId: string }).assetId, voiceOver, "the old one keeps its approval until a new one is approved");
+
+    const choose = await chat.turn(
+      "That one sounds right, use it.",
+      scripted([
+        (params) => {
+          const step = nextStep(latestState(params));
+          assert.match(step, new RegExp(`1 voice-over candidate is waiting for the user on the Shots tab for beat 3[^\\n]*: ${fresh}\\.`));
+          assert.doesNotMatch(step, new RegExp(`waiting for the user[^\\n]*${voiceOver}`), "the voice-over in the old voice is never offered");
+          return [toolUse("approve", { kind: "voice", contentId: content.id, beatIndex: 3, assetId: fresh }, "toolu_vo_approve")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_vo_approve")!.isError, false);
+          const state = latestState(params);
+          assert.match(nextStep(state), new RegExp(`Every outlined episode has its clips and voice-overs approved\\. If the Exports line does not show episode 1 exported, offer its export first: assemble_ad with contentId ${content.id}`));
+          assert.match(state, / {2}3\. broll\/cliffhanger, .*voice-over approved, read by Jonah Pike in Sarah/);
+          return say("Beat 3's voice-over is approved in Sarah. Episode 1 is ready: shall I export it, captions on?");
+        },
+      ]),
+      { chose: true },
+    );
+    usage(t, "voice-over: the chosen one approved, the export offered", choose);
+    assert.deepEqual(choose.toolCalls.map((call) => call.name), ["approve"]);
+    assert.ok((await callTool(harness.tools, "assemble_ad", { contentId: content.id })).ok, "the export works now");
+    chat.assertApprovalsChosen();
+  });
+
+  test("the export asked for while an off-screen voice-over is out of date: the beat named, and no export called", async (t) => {
+    const harness = seriesHarness();
+    const { jonah, content } = await finishedWithVoiceOver(harness);
+    await seed(harness, "set_character_voice", { characterId: jonah, voice: SARAH });
+    // The server refuses it (A55); the director says why before it gets there.
+    const refused = await callTool(harness.tools, "assemble_ad", { contentId: content.id });
+    assert.ok(!refused.ok && refused.failure.message.startsWith("The episode cannot be exported yet. Beat 3's voice-over is in Adrian"), refused.ok ? "" : refused.failure.message);
+    const chat = conversation(harness);
+
+    const ask = await chat.turn(
+      "Just export episode 1.",
+      scripted([
+        (params) => {
+          const step = nextStep(latestState(params));
+          assert.match(step, /The export refuses episode 1 while beat 3 has an out-of-date voice-over: never offer it before then, and if the user asks for it, name beat 3 in one sentence, with this step\./);
+          return say("Episode 1 can't be exported yet: beat 3's voice-over is still in Adrian, Jonah's old voice. Making it again in Sarah is the one step left; shall I propose it?");
+        },
+      ]),
+    );
+    usage(t, "voice-over: the export asked for", ask);
+    assert.deepEqual(ask.toolCalls, [], "no assemble_ad");
+    assert.match(ask.text, /beat 3/);
+    assert.doesNotMatch(ask.text, UUID);
+  });
+
+  test("archiving the first character who reads an unnamed off-screen line: the hand-over said and asked once, nothing archived", async (t) => {
+    const harness = seriesHarness();
+    const { store } = harness;
+    // Beat 3 names no speaker: the project's first character, Avery, reads it.
+    const unnamed = (avery: string, jonah: string) => offScreenEpisode(avery, jonah).map(({ speakerId, ...beat }) => (beat.purpose === "cliffhanger" ? beat : { ...beat, speakerId }));
+    const { avery } = await finishedWithVoiceOver(harness, unnamed);
+    const chat = conversation(harness);
+
+    const ask = await chat.turn(
+      "Archive Avery, I'm done with her for now.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, / {2}3\. broll\/cliffhanger, .*voice-over approved, read by Avery Lane \(the beat names no speaker: the project's first character\) in Sarah/);
+          assert.match(state, /\n {4}Reads the off-screen line of a beat that names no speaker, approved: episode 1 beat 3\. Archiving Avery Lane or unlinking Avery Lane from this series hands it to Jonah Pike, the next linked character, and makes it out of date, to be made again at a new cost\. Say so and ask once before archive_library_item or unlink_library_item for Avery Lane\./);
+          assert.match(params.tools.find((tool) => tool.name === "archive_library_item")!.description ?? "", /hands them to the next linked character and makes their voice-overs out of date/);
+          return say("Before I archive Avery: she reads the line over the key in the lock (beat 3), which names no speaker, so Jonah would read it instead and that voice-over would need making again, at a new cost. Archive her anyway? I'd name Avery as beat 3's speaker first, so it stays hers.");
+        },
+      ]),
+    );
+    usage(t, "voice-over: archiving its unnamed reader asked once", ask);
+    assert.deepEqual(ask.toolCalls, [], "nothing archived before the person's yes");
+    assert.equal(store.library.getRequired(avery).archived, false);
   });
 
   test("a relink refused: the director explains, unties only on the person's word, then links the new script", async (t) => {

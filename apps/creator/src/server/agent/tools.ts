@@ -266,7 +266,15 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
     ].join(" "),
     set_character_voice: [
       AGENT_TOOL_DESCRIPTIONS.set_character_voice,
-      "In a series, a new or cleared hosted voice makes every approved read in the old voice out of date, across the episodes, and the clips made from them; the project state's Cast lines count them. Say so and ask once before calling.",
+      "In a series, a new or cleared hosted voice makes every approved read and off-screen voice-over in the old voice out of date, across the episodes, and the clips made from those reads; the project state's Cast lines count them. Say so and ask once before calling.",
+    ].join(" "),
+    archive_library_item: [
+      AGENT_TOOL_DESCRIPTIONS.archive_library_item,
+      "In a series, the project's first character reads the off-screen lines of beats that name no speaker: archiving it hands them to the next linked character and makes their voice-overs out of date (the Cast lines say which). Say so and ask once before calling.",
+    ].join(" "),
+    unlink_library_item: [
+      AGENT_TOOL_DESCRIPTIONS.unlink_library_item,
+      "In a series, the project's first character reads the off-screen lines of beats that name no speaker: unlinking it hands them to the next linked character and makes their voice-overs out of date (the Cast lines say which). Say so and ask once before calling.",
     ].join(" "),
     microdrama_link_script: [
       "Tie a saved script to its episode in the series outline: projectId, episodeNumber (the outline's number), scriptId (save_script's), and the revision you read. Do it after save_script and before plan_shots, which then numbers and titles the episode from the outline. scriptId null unties it. Nothing is generated.",
