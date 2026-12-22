@@ -32,7 +32,7 @@ import { cancelChain, chainSummary, currentJob, ensureChainLoop, runChainToCompl
 import { runToCompletion, spendPolicy, startGeneration } from "@/server/generation/run";
 import type { Store } from "@/server/store";
 import { BODY_REFERENCE, FACE_GARMENT, FACE_LOCK, inline } from "@creator-lab/recipes/prompts";
-import type { ChainedTake } from "@/server/tools/chain";
+import { type ChainedTake, SPEECH_BREATH_SECONDS } from "@/server/tools/chain";
 import { assertCardMatchesScript } from "@/server/tools/read";
 import { buildProposal, candidateRequestId, estimateTake, nearestAspect, proposalChain, proposalRequest, runDeps } from "@/server/tools/proposals";
 import { type ToolContext, ownerOf } from "@/server/tools/registry";
@@ -444,16 +444,17 @@ export const generateClip = defineTool({
     // beat sets it (plus a breath) so the voice is never cut: a lip-synced clip follows its recording
     // (audio sets the length where the model accepts it), and a start-mode talking beat with an
     // approved voice-over uses it as the clip's audio. Within the beat, a lip-synced clip lasts its
-    // recording plus a breath, as before.
+    // recording plus a breath, as before; on a recipe where the voice alone is one run, buildProposal
+    // shortens the breath to what that run allows (A52, speechClipLength).
     const spoken = !speech && beat.type === "talking" && shot.voice.state === "approved" ? store.assets.get(shot.voice.assetId)?.audio?.durationSeconds : undefined;
     const voiceSeconds = take?.audio?.durationSeconds ?? spoken;
     const fromAudio =
       voiceSeconds === undefined
         ? beat.durationSeconds
         : voiceSeconds > beat.durationSeconds
-          ? voiceSeconds + 0.4
+          ? voiceSeconds + SPEECH_BREATH_SECONDS
           : take
-            ? Math.min(beat.durationSeconds, voiceSeconds + 0.4)
+            ? Math.min(beat.durationSeconds, voiceSeconds + SPEECH_BREATH_SECONDS)
             : beat.durationSeconds;
     const durationSeconds = Math.round(Math.min(MAX_TAKE_SECONDS, input.durationSeconds ?? fromAudio) * 100) / 100;
     const person = cast.character?.item.bible;
