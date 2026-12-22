@@ -423,7 +423,7 @@ describe("the tools offered", () => {
     assert.equal(AGENT_TOOLS.some((tool) => tool.name.startsWith("microdrama_")), false, "an Ad project's offer is unchanged");
   });
 
-  test("the MCP server lists both plugin tools without the spend or delete flags", async () => {
+  test("the MCP server lists the plugin's three tools without the spend or delete flags", async () => {
     const h = harness();
     const server = createMcpServer(h.tools, { log: () => undefined, permissions: { spend: false, delete: false } });
     const client = new Client({ name: "test-client", version: "1.0.0" });
@@ -435,7 +435,7 @@ describe("the tools offered", () => {
     });
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name);
-    assert.deepEqual(names.slice(-2), ["microdrama_save_series", "microdrama_add_episode"]);
+    assert.deepEqual(names.slice(-3), ["microdrama_save_series", "microdrama_add_episode", "microdrama_link_script"]);
     const save = tools.find((tool) => tool.name === "microdrama_save_series")!;
     assert.equal(save.inputSchema.type, "object");
   });

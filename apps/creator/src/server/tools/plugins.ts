@@ -218,6 +218,7 @@ export function pluginTool(definition: RegisteredTool, scope: () => PortScope, d
     input: definition.input,
     output: definition.output,
     run: (context, input) => definition.run(pluginPort(context, (cached ??= scope()), dispatch), input),
+    ...(definition.explainInvalid ? { explainInvalid: definition.explainInvalid } : {}),
   };
 }
 

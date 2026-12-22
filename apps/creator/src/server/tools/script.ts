@@ -40,6 +40,7 @@ import {
 import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
 import { checkCastFor } from "@/server/tools/cast";
+import { plannedEpisode } from "@/server/tools/outline";
 import { type ToolContext, defineTool } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
 
@@ -174,8 +175,12 @@ export const planShots = defineTool({
         if (store.content.listByScript(script.id).some((content) => content.type === "short")) {
           fail("invalid", "This script belongs to a Short. Pass the Short's contentId to bring it up to date.");
         }
-        const episode = type === "episode" ? { number: episodeNumberFor(store, input.projectId, script.id, input.episodeNumber) } : undefined;
-        return store.content.create(planContentShots(newId(), script, input.title ?? script.title, time, newId, "full", type, episode));
+        if (type !== "episode") return store.content.create(planContentShots(newId(), script, input.title ?? script.title, time, newId, "full", type, undefined));
+        // An episode takes its number from the script's link in the outline (or the number asked for)
+        // and its title from the outline when it is outlined (A49).
+        const planned = plannedEpisode(store, input.projectId, script.id, { number: input.episodeNumber, title: input.title }, (skip) => episodeNumberFor(store, input.projectId, script.id, undefined, skip));
+        const number = episodeNumberFor(store, input.projectId, script.id, planned.number);
+        return store.content.create(planContentShots(newId(), script, planned.title ?? input.title ?? script.title, time, newId, "full", type, { number }));
       }
       const content = store.content.getRequired(input.contentId);
       if (input.episodeNumber !== undefined && content.episode?.number !== input.episodeNumber) {
@@ -196,12 +201,14 @@ export const planShots = defineTool({
  * The number a new episode of a series takes: the one asked for, refused when another episode of
  * the project (or this script's) already has it; else one more than the highest so far.
  */
-export function episodeNumberFor(store: Store, projectId: string, scriptId: string, requested?: number): number {
+export function episodeNumberFor(store: Store, projectId: string, scriptId: string, requested?: number, skip: ReadonlySet<number> = new Set()): number {
   const episodes = store.content.listByProject(projectId).filter((content) => content.type === "episode");
   const planned = episodes.find((content) => content.scriptId === scriptId);
   if (planned) fail("invalid", `This script is episode ${planned.episode?.number}'s ("${planned.title}"). Pass its contentId to bring it up to date, or write the next episode as a new script.`);
   if (requested === undefined) {
-    const next = Math.max(0, ...episodes.map((content) => content.episode?.number ?? 0)) + 1;
+    // Past the highest planned, and past any number the outline keeps for another script.
+    let next = Math.max(0, ...episodes.map((content) => content.episode?.number ?? 0)) + 1;
+    while (skip.has(next)) next++;
     if (next > MAX_EPISODES) fail("invalid", `A series has at most ${MAX_EPISODES} episodes.`);
     return next;
   }

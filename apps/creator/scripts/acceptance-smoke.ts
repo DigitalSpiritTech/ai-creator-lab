@@ -833,7 +833,12 @@ async function runMicrodrama(client: Client, flow: Awaited<ReturnType<typeof run
 
   const beats = spareKeyEpisode(avery, jonah);
   const { script } = await client.tool<{ script: { id: string } }>("save_script", { projectId, title: added.episode.title, beats }, projectId);
-  const episode = await client.tool<{ id: string; type: string; format: string; episode?: { number: number }; shots: unknown[] }>("plan_shots", { projectId, scriptId: script.id, episodeNumber: 1 }, projectId);
+  // A49: the script is tied to its outlined episode before its shots are planned, and plan_shots reads the link.
+  await client.tool("microdrama_link_script", { projectId, episodeNumber: 1, scriptId: script.id }, projectId);
+  type Outline = { outline: { number: number; scriptId: string | null; contentId: string | null }[]; scriptEpisodes: { scriptId: string; episodeNumber: number | null }[] };
+  const linked = await client.tool<Outline>("get_project_state", { projectId }, projectId);
+  check(linked.outline[0]?.scriptId === script.id && linked.outline[0].contentId === null && linked.scriptEpisodes[0]?.episodeNumber === 1, "the script is tied to outlined episode 1 before its shots are planned");
+  const episode = await client.tool<{ id: string; type: string; format: string; episode?: { number: number }; shots: unknown[] }>("plan_shots", { projectId, scriptId: script.id }, projectId);
   check(episode.type === "episode" && episode.format === "9:16" && episode.episode?.number === 1 && episode.shots.length === 4, `episode 1 planned at 9:16 with 4 shots (${episode.type}, ${episode.format})`);
 
   const twoShot = await client.tool<GenerationProposal>("compose_still", { contentId: episode.id, beatIndex: 3, recipeId: "mock-image-edit", count: 1 }, projectId);

@@ -8,7 +8,7 @@ import type { Tool as AnthropicTool } from "@anthropic-ai/sdk/resources/messages
 import { z } from "zod";
 import type { BackendRouting, Recipe } from "@creator-lab/core/catalog";
 import type { DocumentAuthor } from "@creator-lab/core/domain/document";
-import { fail } from "@creator-lab/core/domain/failure";
+import { type FieldProblem, fail } from "@creator-lab/core/domain/failure";
 import { DEFAULT_OWNER_ID } from "@creator-lab/core/domain/owner";
 import type { ExecutorSet } from "@creator-lab/executors";
 import type { Store } from "@/server/store";
@@ -69,6 +69,8 @@ export interface Tool {
   output: z.ZodType;
   /** Receives input already parsed by `input`; returns a value `output` accepts. */
   run(context: ToolContext, input: unknown): Promise<unknown>;
+  /** Plain sentences with field paths for an input `input` refuses (a plugin tool's own); the schema's text otherwise. */
+  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown) => FieldProblem[];
 }
 
 export function defineTool<I extends z.ZodType, O extends z.ZodType>(definition: {

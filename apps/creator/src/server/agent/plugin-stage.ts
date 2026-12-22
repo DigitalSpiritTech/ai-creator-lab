@@ -13,6 +13,7 @@ import type { ContentAssistantDefinition, PluginRegistry, ResolvedContentType } 
 import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
 import { coreContentLines } from "@/server/agent/cast-state";
+import { assistantCast } from "@/server/tools/cast";
 
 /** A project's content type and, when its plugin registered one, that content type's assistant. */
 export interface ProjectAssistant {
@@ -48,7 +49,9 @@ export function pluginState(store: Store, projectId: string, { contentType, assi
     .listByProject(projectId)
     .filter((content) => content.type === contentType.pieceType)
     .map((content) => ({ content, script: store.scripts.get(content.scriptId, content.scriptVersion) }));
-  const stage = assistant.stage({ project, pieces, linked, ...(documentTypes.length ? { documents } : {}), ...(contents.length ? { contents } : {}) });
+  // A content type made of core content pieces (the Microdrama episode) also hands its stage the cast's state.
+  const core = ContentPieceTypeSchema.safeParse(contentType.pieceType).success;
+  const stage = assistant.stage({ project, pieces, linked, ...(documentTypes.length ? { documents } : {}), ...(contents.length ? { contents } : {}), ...(core ? { cast: assistantCast(store, projectId) } : {}) });
   const step = contentType.steps.find((candidate) => candidate.id === stage.stepId);
   const brief = project.brief;
   const running = store.jobs.listByProject(projectId).filter((job) => !isTerminal(job));
