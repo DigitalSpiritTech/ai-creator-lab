@@ -1,7 +1,8 @@
 /**
  * Project Assets tab: the characters linked to this project with face and body candidates, the
  * project's reference sheet (wardrobe, candidates, inspection checklist, approve), linked products,
- * and every other active asset.
+ * and every other active asset. A Microdrama series draws it as the cast (`CastAssetsTab`): the
+ * cast overview first, each character's section under its name, and no products.
  * @packageDocumentation
  */
 "use client";
@@ -21,6 +22,9 @@ import { AssetMedia, AssetThumb } from "@/components/media/asset-media";
 import { pendingTiles, useProject } from "@/components/project/project-context";
 import { SheetChecklist, sheetChecklist } from "@/components/project/sheet-checklist";
 import { EmptyState } from "@/components/shell/page-header";
+import type { PanelProps } from "@creator-lab/core/registry";
+import { CastOverview } from "@/components/microdrama/cast-overview";
+import { characterAnchorId } from "@/lib/client/microdrama";
 import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
 import { Input } from "@creator-lab/ui/input";
@@ -32,7 +36,12 @@ import type { ProductItem } from "@creator-lab/core/domain/library";
 
 type CharacterLink = Extract<ProjectLink, { kind: "character" }>;
 
-export function AssetsTab() {
+/** A series' Assets tab: the cast (each linked character with its sheet and voice), sets, and other assets. */
+export function CastAssetsTab() {
+  return <AssetsTab cast />;
+}
+
+export function AssetsTab({ cast = false }: Partial<PanelProps> & { cast?: boolean }) {
   const { view, jobs } = useProject();
   const used = new Set<string>();
   for (const asset of view.assets) {
@@ -46,28 +55,38 @@ export function AssetsTab() {
     <div className="space-y-8">
       <section className="space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold">Characters</h2>
+          <h2 className="text-sm font-semibold">{cast ? "Cast" : "Characters"}</h2>
           <LinkFromLibrary kind="character" />
         </div>
         {view.characters.length === 0 ? (
-          <EmptyState title="No character linked">Ask the assistant to build a character bible, or link one from the Library.</EmptyState>
+          cast ? (
+            <EmptyState title="No one in the cast yet">Link a character from the Library (Avery Lane, Jonah Pike, or another), or ask the assistant to build a new one.</EmptyState>
+          ) : (
+            <EmptyState title="No character linked">Ask the assistant to build a character bible, or link one from the Library.</EmptyState>
+          )
         ) : (
-          view.characters.map(({ item, link }) => <CharacterSection key={item.id} item={item} link={link as CharacterLink} />)
+          <>
+            {cast ? <CastOverview /> : null}
+            {view.characters.map(({ item, link }) => <CharacterSection key={item.id} item={item} link={link as CharacterLink} anchor={cast} />)}
+          </>
         )}
       </section>
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold">Products</h2>
-          <LinkFromLibrary kind="product" />
-        </div>
-        {view.products.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No product linked yet.</p>
-        ) : (
-          <div className="grid grid-cols-2 gap-3">
-            {view.products.map((product) => <ProductCard key={product.id} product={product} />)}
+      {/* A series has no product step; a product the assistant linked still shows. */}
+      {!cast || view.products.length ? (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Products</h2>
+            <LinkFromLibrary kind="product" />
           </div>
-        )}
-      </section>
+          {view.products.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No product linked yet.</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              {view.products.map((product) => <ProductCard key={product.id} product={product} />)}
+            </div>
+          )}
+        </section>
+      ) : null}
       <SetsSection />
       <section className="space-y-3">
         <h2 className="text-sm font-semibold">Other assets</h2>
@@ -81,7 +100,7 @@ export function AssetsTab() {
   );
 }
 
-function CharacterSection({ item, link }: { item: CharacterItem; link: CharacterLink }) {
+function CharacterSection({ item, link, anchor = false }: { item: CharacterItem; link: CharacterLink; anchor?: boolean }) {
   const { projectId, view, jobs, propose, notify, refresh } = useProject();
   const [ownChecked, setOwnChecked] = useState<boolean[]>([]);
   const [wardrobe, setWardrobe] = useState(link.wardrobe ?? item.bible.wardrobeDefaults[0] ?? "");
@@ -118,7 +137,7 @@ function CharacterSection({ item, link }: { item: CharacterItem; link: Character
   }
 
   return (
-    <div className="space-y-4 rounded-xl border p-4">
+    <div className={anchor ? "scroll-mt-4 space-y-4 rounded-xl border p-4" : "space-y-4 rounded-xl border p-4"} {...(anchor ? { id: characterAnchorId(item.id), "aria-label": item.bible.name, role: "group" } : {})}>
       <div className="flex items-start gap-4">
         <ReferenceSlot slot="face" assetId={references.faceAssetId} characterId={item.id} projectId={projectId} className="h-28 w-24" onLocked={refresh} onError={(text) => notify("error", text)} />
         <ReferenceSlot

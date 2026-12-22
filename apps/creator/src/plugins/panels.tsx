@@ -3,8 +3,8 @@
  * with them. The project shell imports the registry from here so the components are in place.
  *
  * A plugin package that ships its own panels exports a `Record<panelId, PanelComponent>` that is
- * registered here (Social Post's). UGC Ad's and Video's panels are app components because they
- * share the project context and the candidate cards.
+ * registered here (Social Post's). UGC Ad's, Video's, and Microdrama's panels are app components
+ * because they share the project context and the candidate cards.
  * @packageDocumentation
  */
 "use client";
@@ -12,11 +12,14 @@
 import { SOCIAL_POST_CHAT_HINTS, SOCIAL_POST_JOB_PLACES, SOCIAL_POST_PANEL_COMPONENTS, SOCIAL_POST_TOOL_PLACES } from "@creator-lab/content-social-post/panels";
 import { UGC_AD_CONTENT_TYPE, UGC_AD_PANELS } from "@creator-lab/content-ugc-ad";
 import { VIDEO_CONTENT_TYPE, VIDEO_PANELS } from "@creator-lab/content-video";
+import { MICRODRAMA_CONTENT_TYPE, MICRODRAMA_PANELS, MICRODRAMA_TOOLS } from "@creator-lab/content-microdrama";
+import { EpisodeExportTab } from "@/components/microdrama/episode-export";
+import { SeriesPanel } from "@/components/microdrama/series-panel";
 import { registerChatHints } from "@/lib/client/chat-hints";
 import { type TargetKind, registerJobPlaces } from "@/lib/client/job-toasts";
 import { registerToolPlaces } from "@/lib/client/tool-toasts";
 import type { PanelProps } from "@creator-lab/core/registry";
-import { AssetsTab } from "@/components/project/assets-tab";
+import { AssetsTab, CastAssetsTab } from "@/components/project/assets-tab";
 import { DocumentsTab } from "@/components/project/documents-tab";
 import { ExportTab } from "@/components/project/export-tab";
 import { QuickAdTab } from "@/components/project/quick-ad-tab";
@@ -57,8 +60,22 @@ const VIDEO_PANEL_COMPONENTS: Record<string, PanelComponent> = {
   [VIDEO_PANELS.shorts]: ShortsTab,
 };
 
+/**
+ * A Microdrama series' panels (D25): the Series tab (the series document and the episodes), the
+ * Ad's script editor with each beat's cast, the Ad's shots board with each beat's cast, the cast on
+ * the Assets tab, and the Ad's component export per episode with the next episode offered.
+ */
+const MICRODRAMA_PANEL_COMPONENTS: Record<string, PanelComponent> = {
+  [MICRODRAMA_PANELS.series]: SeriesPanel,
+  [MICRODRAMA_PANELS.script]: ScriptTab,
+  [MICRODRAMA_PANELS.shots]: ShotsTab,
+  [MICRODRAMA_PANELS.assets]: CastAssetsTab,
+  [MICRODRAMA_PANELS.export]: EpisodeExportTab,
+};
+
 appPlugins.registerPanelComponents(UGC_AD_PANEL_COMPONENTS);
 appPlugins.registerPanelComponents(VIDEO_PANEL_COMPONENTS);
+appPlugins.registerPanelComponents(MICRODRAMA_PANEL_COMPONENTS);
 appPlugins.registerPanelComponents(SOCIAL_POST_PANEL_COMPONENTS);
 
 // The empty chat's example per content type; the Ad's line is the shell's default.
@@ -67,6 +84,10 @@ registerChatHints({
     "Tell the assistant what the video covers, who watches it, and the tone; it outlines the chapters first, then writes the beats. For example: “A ten-minute YouTube video where Avery Lane shows how the Ridgeline 32 oz stays cold through a week of commutes, calm and practical, in four chapters.”",
 });
 registerChatHints(SOCIAL_POST_CHAT_HINTS);
+registerChatHints({
+  [MICRODRAMA_CONTENT_TYPE]:
+    "Tell the assistant what the series is about, who is in it, and how the first episode ends. For example: “The Spare Key: Avery Lane finds a key that is not hers in her mailbox, and her neighbor Jonah Pike says it is not his either. Short episodes, a cliffhanger on each.”",
+});
 
 /**
  * Where each generation target's placeholder tile is drawn, by the component that draws it (the one
@@ -123,11 +144,30 @@ registerJobPlaces({
   [UGC_AD_CONTENT_TYPE]: placesFrom(UGC_AD_PANEL_COMPONENTS, TILE_COMPONENTS),
   [VIDEO_CONTENT_TYPE]: placesFrom(VIDEO_PANEL_COMPONENTS, TILE_COMPONENTS),
 });
+registerJobPlaces({
+  [MICRODRAMA_CONTENT_TYPE]: placesFrom(MICRODRAMA_PANEL_COMPONENTS, { ...TILE_COMPONENTS, character_reference: CastAssetsTab, reference_sheet: CastAssetsTab, product_image: CastAssetsTab, loose: CastAssetsTab }),
+});
 registerJobPlaces(SOCIAL_POST_JOB_PLACES);
 
 registerToolPlaces({
   [UGC_AD_CONTENT_TYPE]: placesFrom(UGC_AD_PANEL_COMPONENTS, TOOL_COMPONENTS) as Record<string, string>,
   [VIDEO_CONTENT_TYPE]: placesFrom(VIDEO_PANEL_COMPONENTS, TOOL_COMPONENTS) as Record<string, string>,
+});
+registerToolPlaces({
+  [MICRODRAMA_CONTENT_TYPE]: {
+    ...(placesFrom(MICRODRAMA_PANEL_COMPONENTS, {
+      ...TOOL_COMPONENTS,
+      save_brief: SeriesPanel,
+      save_character_bible: CastAssetsTab,
+      restore_document_version: SeriesPanel,
+      set_cut_order: EpisodeExportTab,
+      create_set: CastAssetsTab,
+      link_library_item: CastAssetsTab,
+      set_character_voice: CastAssetsTab,
+    }) as Record<string, string>),
+    [MICRODRAMA_TOOLS.saveSeries]: { panel: MICRODRAMA_PANELS.series, title: "Series saved" },
+    [MICRODRAMA_TOOLS.addEpisode]: { panel: MICRODRAMA_PANELS.series, title: "Episode added to the outline" },
+  },
 });
 registerToolPlaces(SOCIAL_POST_TOOL_PLACES);
 

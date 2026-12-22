@@ -266,7 +266,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /** Every saved version of one document, newest first, with Restore on the older ones. Keyed by the record's revision, so it reloads after every save. */
-function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind, "script">; subjectId: string }) {
+export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind, "script">; subjectId: string }) {
   const { projectId, refresh, notify } = useProject();
   const [listing, setListing] = useState<{ current: number | null; versions: DocumentVersion[] } | null>(null);
   const [error, setError] = useState<string | null>(null);

@@ -1,0 +1,299 @@
+/**
+ * The Microdrama Series panel (D25), the default tab of a series: the series document (logline,
+ * premise, each linked character's role, and each outlined episode's title, hook, and cliffhanger)
+ * saved through `microdrama_save_series`, with its version history and restore (document kind
+ * `piece`); below it the episodes in order, each with where it stands and a way to open it; and
+ * "Add an episode" (`microdrama_add_episode`). A server refusal shows in the server's words next to
+ * the control that caused it, tied to it with `aria-describedby`.
+ * @packageDocumentation
+ */
+"use client";
+
+import { FilePlus2, FileText, Plus, Save, Trash2 } from "lucide-react";
+import { useId, useState } from "react";
+import type { PanelProps } from "@creator-lab/core/registry";
+import { MICRODRAMA_PANELS, MICRODRAMA_TOOLS } from "@creator-lab/content-microdrama";
+import type { Series } from "@creator-lab/content-microdrama/series";
+import { VersionHistory } from "@/components/project/documents-tab";
+import { useProject } from "@/components/project/project-context";
+import { EmptyState, Notice } from "@/components/shell/page-header";
+import { Badge } from "@creator-lab/ui/badge";
+import { Button } from "@creator-lab/ui/button";
+import { Input } from "@creator-lab/ui/input";
+import { Textarea } from "@creator-lab/ui/textarea";
+import { callTool, errorMessage } from "@/lib/client/api";
+import {
+  type CastChoice,
+  type EpisodeDraft,
+  type EpisodeRow,
+  MICRODRAMA_COPY as COPY,
+  type SeriesDraft,
+  type SeriesField,
+  castChoices,
+  episodeProgress,
+  episodeRows,
+  nextNumber,
+  seriesDirty,
+  seriesDraft,
+  seriesErrorField,
+  seriesFromDraft,
+  seriesOf,
+  seriesProblem,
+} from "@/lib/client/microdrama";
+
+/** Where the Series panel's links go: another panel, with an episode chosen or a script to open. */
+export interface SeriesNavigation {
+  openEpisode(contentId: string): void;
+  openScript(target: { scriptId: string } | { newEpisode: { number: number; title: string } }): void;
+}
+
+export function SeriesPanel({ host }: Partial<PanelProps>) {
+  const { view, selectContent, focusDocument } = useProject();
+  const navigation: SeriesNavigation = {
+    openEpisode(contentId) {
+      selectContent?.(contentId);
+      host?.openPanel(MICRODRAMA_PANELS.shots);
+    },
+    openScript(target) {
+      focusDocument?.({ ...target, nonce: Date.now() });
+      host?.openPanel(MICRODRAMA_PANELS.script);
+    },
+  };
+  const saved = seriesOf(view);
+  const cast = castChoices(view);
+  // The form starts over when the saved series changes (a save here, the assistant's, or a restore).
+  const key = saved ? `${saved.id}:${saved.revision}` : "none";
+  return (
+    <div className="space-y-8">
+      <SeriesForm key={`${key}:${cast.map((member) => member.id).join()}`} saved={saved} cast={cast} />
+      {saved ? <VersionHistory key={`series-history:${saved.revision}`} kind="piece" subjectId={saved.id} /> : null}
+      <EpisodeList series={saved?.series ?? null} navigation={navigation} />
+      <AddEpisode series={saved?.series ?? null} revision={saved?.revision ?? null} />
+    </div>
+  );
+}
+
+/** A labelled field with its error (the server's sentence) tied to the control by `aria-describedby`. */
+function Field({ label, error, children }: { label: string; error?: string | null; children: (props: { id: string; "aria-describedby"?: string; "aria-invalid"?: true }) => React.ReactNode }) {
+  const id = useId();
+  const errorId = `${id}-error`;
+  return (
+    <div className="space-y-1">
+      <label htmlFor={id} className="block text-xs font-medium">{label}</label>
+      {children({ id, ...(error ? { "aria-describedby": errorId, "aria-invalid": true as const } : {}) })}
+      {error ? <p id={errorId} className="text-xs text-destructive">{error}</p> : null}
+    </div>
+  );
+}
+
+function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; series: Series } | null; cast: CastChoice[] }) {
+  const { projectId, refresh } = useProject();
+  const [draft, setDraft] = useState<SeriesDraft>(() => seriesDraft(saved?.series ?? null, cast));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<{ field: SeriesField | null; text: string } | null>(null);
+  const problem = seriesProblem(draft);
+  const dirty = seriesDirty(draft, saved?.series ?? null, cast);
+  const saveStatusId = useId();
+  const set = (patch: Partial<SeriesDraft>) => setDraft((current) => ({ ...current, ...patch }));
+  const setEpisode = (number: number, patch: Partial<EpisodeDraft>) => set({ episodes: draft.episodes.map((episode) => (episode.number === number ? { ...episode, ...patch } : episode)) });
+  const fieldError = (field: SeriesField) => (error?.field === field ? error.text : null);
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (problem) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await callTool(MICRODRAMA_TOOLS.saveSeries, { projectId, series: seriesFromDraft(draft, cast), ...(saved ? { revision: saved.revision } : {}) }, projectId);
+      await refresh();
+    } catch (cause) {
+      const text = errorMessage(cause);
+      setError({ field: seriesErrorField(text, draft), text });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="space-y-4 text-sm" aria-labelledby={`${saveStatusId}-heading`} data-testid="series-form">
+      <div>
+        <h2 id={`${saveStatusId}-heading`} className="text-sm font-semibold">{COPY.seriesHeading}</h2>
+        <p className="text-xs text-muted-foreground">{COPY.seriesIntro}</p>
+      </div>
+      {!saved ? <Notice tone="muted">{COPY.noSeries}</Notice> : null}
+      <Field label={COPY.logline} error={fieldError("logline")}>
+        {(props) => <Textarea {...props} rows={2} maxLength={300} value={draft.logline} onChange={(event) => set({ logline: event.target.value })} />}
+      </Field>
+      <Field label={COPY.premise} error={fieldError("premise")}>
+        {(props) => <Textarea {...props} rows={4} maxLength={2000} value={draft.premise} onChange={(event) => set({ premise: event.target.value })} />}
+      </Field>
+      <fieldset className="space-y-2" aria-describedby={fieldError("cast") ? `${saveStatusId}-cast-error` : `${saveStatusId}-cast-hint`} data-testid="series-cast">
+        <legend className="text-xs font-semibold">{COPY.castHeading}</legend>
+        {cast.length === 0 && draft.orphanIds.length === 0 ? <p className="text-xs text-muted-foreground">{COPY.castNone}</p> : null}
+        {cast.map((member) => (
+          <Field key={member.id} label={`${member.name}'s role`}>
+            {(props) => (
+              <Input
+                {...props}
+                maxLength={300}
+                value={draft.roles[member.id] ?? ""}
+                placeholder={member.archived ? "Archived in the Library" : undefined}
+                onChange={(event) => set({ roles: { ...draft.roles, [member.id]: event.target.value } })}
+              />
+            )}
+          </Field>
+        ))}
+        {draft.orphanIds.map((id) => (
+          <div key={id} className="flex items-center gap-2 text-xs">
+            <span className="min-w-0 flex-1 truncate">{COPY.unlinkedRole}: “{draft.roles[id]}”</span>
+            <Button type="button" size="xs" variant="ghost" onClick={() => set({ orphanIds: draft.orphanIds.filter((entry) => entry !== id), roles: { ...draft.roles, [id]: "" } })}>
+              <Trash2 /> {COPY.removeRole}
+            </Button>
+          </div>
+        ))}
+        <p id={`${saveStatusId}-cast-hint`} className="text-xs text-muted-foreground">{COPY.castRoleHint}</p>
+        {fieldError("cast") ? <p id={`${saveStatusId}-cast-error`} className="text-xs text-destructive">{fieldError("cast")}</p> : null}
+      </fieldset>
+      <fieldset className="space-y-3" data-testid="series-outline">
+        <legend className="text-xs font-semibold">{COPY.outlineHeading}</legend>
+        {draft.episodes.length === 0 ? <p className="text-xs text-muted-foreground">{COPY.outlineNone}</p> : null}
+        {draft.episodes.map((episode) => (
+          <div key={episode.number} className="space-y-2 rounded-lg border p-3" role="group" aria-label={`Episode ${episode.number} in the outline`}>
+            <div className="text-xs font-medium">Episode {episode.number}</div>
+            <Field label={COPY.title} error={fieldError(`episode:${episode.number}:title`)}>
+              {(props) => <Input {...props} maxLength={120} value={episode.title} onChange={(event) => setEpisode(episode.number, { title: event.target.value })} />}
+            </Field>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Field label={COPY.hook} error={fieldError(`episode:${episode.number}:hook`)}>
+                {(props) => <Textarea {...props} rows={2} maxLength={300} value={episode.hook} onChange={(event) => setEpisode(episode.number, { hook: event.target.value })} />}
+              </Field>
+              <Field label={COPY.cliffhanger} error={fieldError(`episode:${episode.number}:cliffhanger`)}>
+                {(props) => <Textarea {...props} rows={2} maxLength={300} value={episode.cliffhanger} onChange={(event) => setEpisode(episode.number, { cliffhanger: event.target.value })} />}
+              </Field>
+            </div>
+            <Field label={COPY.synopsis} error={fieldError(`episode:${episode.number}:synopsis`)}>
+              {(props) => <Textarea {...props} rows={2} maxLength={1000} value={episode.synopsis} onChange={(event) => setEpisode(episode.number, { synopsis: event.target.value })} />}
+            </Field>
+          </div>
+        ))}
+        {fieldError("episodes") ? <p className="text-xs text-destructive">{fieldError("episodes")}</p> : null}
+      </fieldset>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" size="sm" disabled={busy || !dirty || problem !== null} aria-describedby={saveStatusId}>
+          <Save /> {COPY.saveSeries}
+        </Button>
+        <span id={saveStatusId} className={error && !error.field ? "text-xs text-destructive" : "text-xs text-muted-foreground"} role={error && !error.field ? "alert" : "status"}>
+          {error && !error.field ? error.text : (problem ?? (saved && !dirty ? COPY.allSaved : ""))}
+        </span>
+      </div>
+    </form>
+  );
+}
+
+/** The episodes in order, with where each stands and a way to open it. */
+export function EpisodeList({ series, navigation }: { series: Series | null; navigation: SeriesNavigation }) {
+  const { view } = useProject();
+  const rows = episodeRows(series, view.episodes ?? [], view.scripts);
+  return (
+    <section className="space-y-3" aria-labelledby="episodes-heading" data-testid="episode-list">
+      <h2 id="episodes-heading" className="text-sm font-semibold">{COPY.episodesHeading}</h2>
+      {rows.length === 0 ? (
+        <EmptyState title={COPY.episodesNone} />
+      ) : (
+        <ol className="space-y-2">
+          {rows.map((row) => <EpisodeItem key={row.number} row={row} navigation={navigation} />)}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesNavigation }) {
+  return (
+    <li className="flex flex-wrap items-start gap-3 rounded-lg border p-3 text-xs" data-testid="episode-row" data-state={row.state}>
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium">Episode {row.number}: {row.title}</span>
+          {row.state === "planned" ? (
+            <Badge variant={row.episode.exportAssetId ? "secondary" : "outline"}>{row.episode.exportAssetId ? COPY.exported : COPY.notExported}</Badge>
+          ) : (
+            <Badge variant="outline">{row.state === "script" ? COPY.scriptNotPlanned : COPY.noScript}</Badge>
+          )}
+        </div>
+        {row.state === "planned" ? <p className="text-muted-foreground">{episodeProgress(row.episode)}</p> : null}
+        {row.hook ? <p className="text-muted-foreground">Hook: {row.hook}</p> : null}
+      </div>
+      <div className="flex gap-2">
+        {row.state === "planned" ? (
+          <>
+            <Button size="sm" onClick={() => navigation.openEpisode(row.episode.contentId)}>{COPY.openEpisode(row.number)}</Button>
+            <Button size="sm" variant="outline" onClick={() => navigation.openScript({ scriptId: row.episode.scriptId })}>
+              <FileText /> Script
+            </Button>
+          </>
+        ) : row.state === "script" ? (
+          <Button size="sm" variant="outline" onClick={() => navigation.openScript({ scriptId: row.scriptId })}>
+            <FileText /> {COPY.openScript(row.number)}
+          </Button>
+        ) : (
+          <Button size="sm" variant="outline" onClick={() => navigation.openScript({ newEpisode: { number: row.number, title: row.title } })}>
+            <FilePlus2 /> {COPY.writeScript(row.number)}
+          </Button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** "Add an episode": its title, hook, cliffhanger, and synopsis, added to the outline as the next number. */
+export function AddEpisode({ series, revision }: { series: Series | null; revision: number | null }) {
+  const { projectId, view, refresh } = useProject();
+  const [draft, setDraft] = useState({ title: "", hook: "", cliffhanger: "", synopsis: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const statusId = useId();
+  const number = nextNumber(series, view.episodes ?? []);
+  const missing = !draft.title.trim() || !draft.hook.trim() || !draft.cliffhanger.trim();
+  const blocked = revision === null ? COPY.addNeedsSeries : missing ? COPY.addNeedsFields : null;
+  const set = (patch: Partial<typeof draft>) => setDraft((current) => ({ ...current, ...patch }));
+
+  async function add(event: React.FormEvent) {
+    event.preventDefault();
+    if (blocked) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await callTool(
+        MICRODRAMA_TOOLS.addEpisode,
+        { projectId, title: draft.title.trim(), hook: draft.hook.trim(), cliffhanger: draft.cliffhanger.trim(), ...(draft.synopsis.trim() ? { synopsis: draft.synopsis.trim() } : {}), ...(revision !== null ? { revision } : {}) },
+        projectId,
+      );
+      setDraft({ title: "", hook: "", cliffhanger: "", synopsis: "" });
+      await refresh();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={add} className="space-y-3 rounded-xl border p-4 text-sm" aria-labelledby={`${statusId}-heading`} data-testid="add-episode">
+      <h2 id={`${statusId}-heading`} className="text-sm font-semibold">{COPY.addHeading}</h2>
+      <Field label={COPY.title}>{(props) => <Input {...props} maxLength={120} value={draft.title} onChange={(event) => set({ title: event.target.value })} />}</Field>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Field label={COPY.hook}>{(props) => <Textarea {...props} rows={2} maxLength={300} value={draft.hook} onChange={(event) => set({ hook: event.target.value })} />}</Field>
+        <Field label={COPY.cliffhanger}>{(props) => <Textarea {...props} rows={2} maxLength={300} value={draft.cliffhanger} onChange={(event) => set({ cliffhanger: event.target.value })} />}</Field>
+      </div>
+      <Field label={COPY.synopsis}>{(props) => <Textarea {...props} rows={2} maxLength={1000} value={draft.synopsis} onChange={(event) => set({ synopsis: event.target.value })} />}</Field>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" size="sm" variant="outline" disabled={busy || blocked !== null} aria-describedby={statusId}>
+          <Plus /> {COPY.addButton(number)}
+        </Button>
+        <span id={statusId} className={error ? "text-xs text-destructive" : "text-xs text-muted-foreground"} role={error ? "alert" : "status"}>
+          {error ?? blocked ?? ""}
+        </span>
+      </div>
+    </form>
+  );
+}

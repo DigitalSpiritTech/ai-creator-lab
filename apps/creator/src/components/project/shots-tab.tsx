@@ -3,6 +3,10 @@
  * status, and actions that ask for proposals (compose stills, make clip) through the gate. Each row
  * carries a `data-beat` anchor (and the id `beat-<piece>-<n>`); a finished-generation toast's link
  * scrolls its beat into view and highlights it.
+ *
+ * In an episode (and wherever a beat names its cast) each beat shows who is in frame and who speaks,
+ * by name, and a two-person beat is marked; a talking beat of an episode holds a marked place for
+ * the read in its speaker's voice (task A48, not built yet).
  * @packageDocumentation
  */
 "use client";
@@ -22,6 +26,23 @@ import type { Asset, GenerationProposal } from "@/lib/client/types";
 import { type ContentPiece, PIECE_LABELS, type Shot, type ShortPath, type Slot } from "@creator-lab/core/domain/content";
 import type { ContentFormat } from "@creator-lab/core/domain/format";
 import { GROUP_SHOTS_ABOVE, PATH_HINTS, aspectClass, formatSeconds, groupBySection, pieceTotals } from "@/lib/client/video";
+import { MICRODRAMA_COPY, episodeLabel } from "@/lib/client/microdrama";
+import type { ProjectView } from "@/lib/client/types";
+
+/** One beat's cast as `get_project_state` reports it (present in a series, or where a beat names one). */
+export type BeatCastRow = NonNullable<ProjectView["beatCasts"]>[number]["beats"][number];
+
+/**
+ * "In frame: Avery Lane and Jonah Pike · Speaks: Avery Lane". The speaker of a b-roll or text card
+ * line reads it as a voice-over; a beat with no line has no voice.
+ */
+export function castLine(cast: BeatCastRow, beat: { type: string; spokenLine: string } | undefined): string {
+  const frame = cast.inFrame.length ? cast.inFrame.map((entry) => entry.name).join(" and ") : "no one";
+  const talking = beat?.type === "talking";
+  const silent = !beat?.spokenLine.trim();
+  const speaker = !cast.speaker || (silent && !talking) ? "No line" : talking ? `Speaks: ${cast.speaker.name}` : `Voice-over: ${cast.speaker.name}`;
+  return `In frame: ${frame} · ${speaker}`;
+}
 import { cn } from "@creator-lab/ui/utils";
 
 export function slotStatus(slot: Slot, noun: string): string {
@@ -67,8 +88,16 @@ export function ShotsTab() {
   const assets = new Map(view.assets.map((asset) => [asset.id, asset]));
   const totals = pieceTotals(content.type, content.shots.map((shot) => ({ durationSeconds: beats[shot.beatIndex - 1]?.durationSeconds ?? 0 })));
   const focus = focusedBeat?.contentId === content.id ? focusedBeat : null;
+  // Each beat's cast, when the server reports it for this script's current version.
+  const casts = view.beatCasts?.find((entry) => entry.scriptId === content.scriptId && entry.version === script?.version)?.beats;
+  const castOf = (beatIndex: number) => {
+    const cast = casts?.find((entry) => entry.beatIndex === beatIndex);
+    return cast && (content.type === "episode" || cast.named) ? cast : undefined;
+  };
   const rows = (shots: Shot[]) =>
-    shots.map((shot) => <ShotRow key={shot.id} shot={shot} content={content} beat={beats[shot.beatIndex - 1]} assets={assets} focusNonce={focus?.beatIndex === shot.beatIndex ? focus.nonce : undefined} />);
+    shots.map((shot) => (
+      <ShotRow key={shot.id} shot={shot} content={content} beat={beats[shot.beatIndex - 1]} cast={castOf(shot.beatIndex)} assets={assets} focusNonce={focus?.beatIndex === shot.beatIndex ? focus.nonce : undefined} />
+    ));
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -76,7 +105,7 @@ export function ShotsTab() {
           <NativeSelect value={content.id} onChange={(event) => choose(event.target.value)} aria-label="Content piece">
             {view.contents.map((entry) => <NativeSelectOption key={entry.id} value={entry.id}>{pieceOptionLabel(entry)}</NativeSelectOption>)}
           </NativeSelect>
-        ) : <h2 className="text-sm font-medium">{content.title}</h2>}
+        ) : <h2 className="text-sm font-medium">{episodeLabel(content)}</h2>}
         <Badge variant="outline">{PIECE_LABELS[content.type]} · {formatLabel(content.format)}</Badge>
         <span className="text-xs text-muted-foreground">Script version {content.scriptVersion} · {totals.text}</span>
       </div>
@@ -88,9 +117,9 @@ export function ShotsTab() {
   );
 }
 
-/** "Spring kitchen video (Video)" in the piece selectors. */
-export function pieceOptionLabel(content: Pick<ContentPiece, "title" | "type">): string {
-  return `${content.title} (${PIECE_LABELS[content.type]})`;
+/** "Spring kitchen video (Video)" in the piece selectors; an episode is "Episode 1: The key". */
+export function pieceOptionLabel(content: Pick<ContentPiece, "title" | "type"> & { episode?: { number: number } }): string {
+  return content.episode ? episodeLabel(content) : `${content.title} (${PIECE_LABELS[content.type]})`;
 }
 
 /** "horizontal 16:9" or "vertical 9:16". */
@@ -161,12 +190,15 @@ function ShotRow({
   shot,
   content,
   beat,
+  cast,
   assets,
   focusNonce,
 }: {
   shot: Shot;
   content: ContentPiece;
   beat?: { type: string; purpose: string; spokenLine: string; visual: string; onScreenText: string; section?: string };
+  /** Who is in frame and who speaks, when the beat names its cast or the piece is an episode. */
+  cast?: BeatCastRow;
   assets: Map<string, Asset>;
   /** Set while a toast's link points at this beat: the row scrolls into view and is highlighted. */
   focusNonce?: number;
@@ -236,6 +268,7 @@ function ShotRow({
             {beat ? <Badge variant="outline">{beat.type === "broll" ? "b-roll" : beat.type}</Badge> : null}
             {beat ? <Badge variant="secondary">{beat.purpose}</Badge> : null}
             {path ? <Badge variant="outline">{PATH_HINTS[path].label}</Badge> : null}
+            {cast && cast.inFrame.length >= 2 ? <Badge variant="outline" data-testid="two-in-frame">{MICRODRAMA_COPY.twoInFrame}</Badge> : null}
             <span className="text-xs font-normal text-muted-foreground">{shotStatus(shot, beat)}</span>
           </div>
           {beat ? (
@@ -243,6 +276,12 @@ function ShotRow({
               {beat.spokenLine ? `${beat.type === "talking" ? "" : "Voice-over: "}“${beat.spokenLine}” · ` : ""}{beat.visual}
             </p>
           ) : null}
+          {cast ? (
+            <p className="mt-1 text-xs" data-testid="beat-cast-line">
+              {castLine(cast, beat)}
+            </p>
+          ) : null}
+          {cast?.problem ? <p className="mt-1 text-xs text-destructive">{cast.problem}</p> : null}
           {shot.reframe ? (
             <p className="mt-1 text-xs text-muted-foreground">
               Plays the Video&apos;s horizontal clip, reframed to vertical at export around {Math.round(shot.reframe.focusX * 100)}% across. Move the crop on the Shorts tab.
@@ -317,6 +356,12 @@ function ShotRow({
           {!stills.length && !clips.length && !voices.length && !stillPending.length && !clipPending.length && !voicePending.length ? <p className="text-xs text-muted-foreground">No candidates yet.</p> : null}
         </div>
       </div>
+      {content.type === "episode" && beat?.type === "talking" ? (
+        // The read in the speaker's voice goes here once task A48 lands; nothing is built for it yet.
+        <div className="mt-3 rounded-lg border border-dashed p-2 text-xs text-muted-foreground" data-testid="read-slot" role="note" aria-label={`Read for beat ${shot.beatIndex}`}>
+          {MICRODRAMA_COPY.readSlot(cast?.speaker?.name ?? "the speaker")}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -23,6 +23,7 @@ import type { ExportRecord } from "@/lib/client/types";
 import { type AssemblyStrategy, type Chapter, PIECE_LABELS } from "@creator-lab/core/domain/content";
 import { exportSize } from "@creator-lab/core/domain/format";
 import { chapterLines, pieceTotals } from "@/lib/client/video";
+import { episodeLabel } from "@/lib/client/microdrama";
 import { cn } from "@creator-lab/ui/utils";
 
 /** A recording with cutaways is one recording of up to 60 s with up to 8 b-roll windows. */
@@ -48,8 +49,10 @@ export function ExportTab() {
   // A Video or Short takes a recording with cutaways only within one recording's limits; the
   // server refuses a longer one (an Ad keeps its own checks).
   const cutawaysFit = content.type === "ad" || (content.shots.length <= CUTAWAYS_MAX_BEATS && totals.seconds <= CUTAWAYS_MAX_SECONDS);
+  // An episode is one clip per beat, each in its speaker's voice: it takes no recording with cutaways.
+  const oneBuild = content.type === "episode";
   // A drafted EDL means the person chose take then cutaways for this Ad, until they switch back.
-  const build: AssemblyStrategy = strategy ?? (content.edl ? "take_cutaways" : "component");
+  const build: AssemblyStrategy = oneBuild ? "component" : (strategy ?? (content.edl ? "take_cutaways" : "component"));
   const cutaways = build === "take_cutaways";
   const ready = cutaways ? cutawaysReady(content) : content.shots.every((shot) => shot.clip.state === "approved");
   const exports = view.exports.filter((record) => record.contentId === content.id);
@@ -102,19 +105,22 @@ export function ExportTab() {
           <NativeSelect value={content.id} onChange={(event) => choose(event.target.value)} aria-label="Content piece">
             {view.contents.map((entry) => <NativeSelectOption key={entry.id} value={entry.id}>{pieceOptionLabel(entry)}</NativeSelectOption>)}
           </NativeSelect>
-        ) : <h2 className="text-sm font-medium">{content.title}</h2>}
+        ) : <h2 className="text-sm font-medium">{episodeLabel(content)}</h2>}
         <Badge variant="outline" data-testid="export-format">{PIECE_LABELS[content.type]} · {formatLabel(content.format)} · {size.width} x {size.height}</Badge>
         <span className="text-xs text-muted-foreground">{totals.text}</span>
       </div>
-      <section className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="font-semibold">Build</span>
-        <NativeSelect value={build} onChange={(event) => setStrategy(event.target.value as AssemblyStrategy)} aria-label="Build">
-          <NativeSelectOption value="component">One clip per beat</NativeSelectOption>
-          <NativeSelectOption value="take_cutaways" disabled={!cutawaysFit && build !== "take_cutaways"}>
-            {cutawaysFit ? "Recording with cutaways" : "Recording with cutaways (up to 60 s and 8 beats)"}
-          </NativeSelectOption>
-        </NativeSelect>
-      </section>
+      {/* An episode has one build, so no choice is shown. */}
+      {oneBuild ? null : (
+        <section className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-semibold">Build</span>
+          <NativeSelect value={build} onChange={(event) => setStrategy(event.target.value as AssemblyStrategy)} aria-label="Build">
+            <NativeSelectOption value="component">One clip per beat</NativeSelectOption>
+            <NativeSelectOption value="take_cutaways" disabled={!cutawaysFit && build !== "take_cutaways"}>
+              {cutawaysFit ? "Recording with cutaways" : "Recording with cutaways (up to 60 s and 8 beats)"}
+            </NativeSelectOption>
+          </NativeSelect>
+        </section>
+      )}
       {cutaways && !cutawaysFit ? <Notice tone="warn">A recording with cutaways covers up to 60 s and 8 beats. Export this {PIECE_LABELS[content.type]} one clip per beat.</Notice> : null}
       {cutaways ? <CutawaysPanel content={content} /> : null}
       <section className={cutaways ? "hidden" : undefined}>
