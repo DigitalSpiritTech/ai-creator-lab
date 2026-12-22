@@ -214,28 +214,34 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     defaults: { width: 480, height: 832, length: 77 },
     notes: "The still is the reference frame and the approved voice recording drives the mouth; the length follows the recording, 4.8 s per run (longer ones are chained).",
   },
-  // B41: the B40 spike graph as a recipe. Unverified: the spike's runs (docs/VERIFICATION.md, December
-  // 21 12:41) used the same graph built in the spike script, not this recipe through the app, so no
-  // date and no verified ratio until one logged run through the app.
+  // B41: the B40 spike graph as a recipe. VERIFICATION: the December 22 13:01 run through the app
+  // (TASKS B41), a recording from a read in three chained segments at 576x1024 (9:16), 24 fps, of 121,
+  // 73, and 81 frames (121, 68, and 75 kept), each job passing on its first try in 67, 35, and 26 s.
   //
   // One run makes at most 121 frames, the length ltx-2.5-i2v is verified at on the same model, canvas,
-  // and sampler; the spike ran 65 and 73 frames only, and longer runs are unmeasured for both graphs.
-  // The frames cover the recording (8n+1, rounded up; the sidecar's `cover`), so the speech never runs
-  // past the last frame: one run takes at most 5.04 s (120.96 frames, so 121; 121 / 24 = 5.042 would
-  // round up to 129), with no half-second slack, and anything longer is chained, driven by the audio.
+  // and sampler; the December 22 run made one of 121. The frames cover the recording (8n+1, rounded up;
+  // the sidecar's `cover`), so the speech never runs past the last frame: one run takes at most 5.04 s
+  // (120.96 frames, so 121; 121 / 24 = 5.042 would round up to 129), with no half-second slack, and
+  // anything longer is chained, driven by the audio.
   //
-  // Ceiling: the dearest spike run per frame was 7.49 credits for 73 frames (0.103 a frame; the others
-  // 4.64 for 65, and 1.89 to 4.62 for 65-frame chain segments). Scaled to 121 frames that is 12.4
-  // credits (ltx-2.5-i2v measured about 10 at 121); 1.5 times is 18.6 credits, 0.089 USD at 210
-  // credits per USD, rounded up to 0.09 USD (18.9 credits) per run.
+  // Ceiling: set before the run from the dearest spike run per frame, 7.49 credits for 73 frames (0.103
+  // a frame; the others 4.64 for 65, and 1.89 to 4.62 for 65-frame chain segments). Scaled to 121
+  // frames that is 12.4 credits (ltx-2.5-i2v measured about 10 at 121); 1.5 times is 18.6 credits,
+  // 0.089 USD at 210 credits per USD, rounded up to 0.09 USD (18.9 credits) per run. The December 22
+  // run cost about 13 credits by the balance (whole credits) for its 275 frames, about 0.047 a frame,
+  // so about 5.7 for 121: under half the spike's dearest rate, from one recording whose per-job cost
+  // was not read. Cloud bills GPU time and the first segment took twice as long as the others, so the
+  // ceiling stays at 0.09 USD until more runs show the spike's rate was the outlier.
   "ltx-2.5-a2v": {
     title: "LTX 2.5 audio to video on Comfy Cloud",
-    verified: null,
-    costHint: "Expected up to about 12 credits for 121 frames at 576x1024; the B40 spike graph cost 1.89 to 7.49 credits for 65 to 73 frames. Not yet run as a recipe through the app.",
+    verified: "2026-12-22",
+    // VERIFICATION: the December 22 13:01 recording from a read, 576x1024.
+    verifiedAspectRatios: ["9:16"],
+    costHint: "About 13 credits for three runs of 121, 73, and 81 frames at 576x1024 (December 22, 2026), so about 5.7 for a full 121-frame run. Reserves up to 0.09 USD (18.9 credits) a run.",
     ceilingUsd: 0.09,
     fitImages: true,
     defaults: { width: 576, height: 1024, length: 121 },
-    // Listed before its logged run, and the default for a recording made from a read (A41).
+    // Tagged `offered` so the selector listed it before its logged run; the default for a recording made from a read (A41).
     tags: ["offered", "read_recording"],
     length: { nativeMaxSeconds: 5.04 },
     notes:
@@ -673,19 +679,16 @@ export const DEFAULT_RECIPE_IDS: Partial<Record<Capability, { primary: string; s
  * WORKFLOW_META entry, with its ceilingUsd set to about 1.5 times the measured cost.
  *
  * `read_recording` is the talking recording made from an approved read (A41): LTX 2.5 audio to video,
- * chosen by the B40 spike for following a long read in segments. It is the one purpose default that
- * counts before its logged run ({@link UNVERIFIED_PURPOSES}); its card says it is not verified yet.
+ * chosen by the B40 spike for following a long read in segments, verified through the app on
+ * December 22, 2026 (B41).
  */
 export const DEFAULT_PURPOSE_RECIPE_IDS: Partial<Record<RecipeTag, string>> = { read_recording: "ltx-2.5-a2v" };
 
-/** Purposes whose default counts while its recipe is unverified (the card says so). */
-export const UNVERIFIED_PURPOSES: ReadonlySet<RecipeTag> = new Set<RecipeTag>(["read_recording"]);
-
-/** The purpose default among loaded recipes, when it is configured, verified (or its purpose allows unverified), and tagged. */
+/** The purpose default among loaded recipes, when it is configured, verified, and tagged. */
 export function purposeRecipe(recipes: readonly Recipe[], purpose: RecipeTag, ids: Partial<Record<RecipeTag, string>> = DEFAULT_PURPOSE_RECIPE_IDS): Recipe | undefined {
   const id = ids[purpose];
   const recipe = id ? recipes.find((entry) => entry.id === id) : undefined;
-  return (recipe?.verified || (recipe && UNVERIFIED_PURPOSES.has(purpose))) && recipe.tags?.includes(purpose) ? recipe : undefined;
+  return recipe?.verified && recipe.tags?.includes(purpose) ? recipe : undefined;
 }
 
 /**
@@ -703,7 +706,7 @@ export function purposeRecipeId(
   const hosted = router.find((recipe) => recipe.id === id);
   const verified = meta[id]?.verified ?? hosted?.verified;
   const tags = meta[id]?.tags ?? hosted?.tags;
-  return (verified || UNVERIFIED_PURPOSES.has(purpose)) && tags?.includes(purpose) ? id : undefined;
+  return verified && tags?.includes(purpose) ? id : undefined;
 }
 
 /**

@@ -118,6 +118,8 @@ describe("B36: the reset-day window holds worst cases to the ceiling amount", ()
 const SNAPSHOTS = JSON.parse(readFileSync(new URL("./fixtures/recipe-snapshots-9db97bc.json", import.meta.url), "utf8")) as Record<string, string>;
 /** A28 gave these two `limits.voiceSample*` after 9db97bc, on purpose. */
 const CHANGED_BY_A28 = ["starter:chatterbox-turbo-tts", "starter:qwen3-tts-voice-clone"];
+/** B43 gave Wan 2.2 S2V's sidecar the cover rule (`limits.length.cover`) and a note to match, on purpose. */
+const CHANGED_BY_B43 = ["starter:wan-2.2-s2v"];
 
 /** The Router models 9db97bc's fixture was generated with. */
 const ADAPTER_MODELS = [
@@ -142,6 +144,6 @@ describe("B37: recipe snapshots match the build before B34", () => {
       for (const recipe of list) now.set(`${from}:${recipe.id}`, createHash("sha256").update(JSON.stringify(RecipeSchema.parse(recipe))).digest("hex").slice(0, 16));
     }
     const changed = Object.entries(SNAPSHOTS).filter(([key, hash]) => now.get(key) !== hash).map(([key]) => key);
-    assert.deepEqual(changed.sort(), CHANGED_BY_A28);
+    assert.deepEqual(changed.sort(), [...CHANGED_BY_A28, ...CHANGED_BY_B43].sort());
   });
 });

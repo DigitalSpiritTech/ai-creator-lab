@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { RunResult } from "@comfyorg/sdk";
 import sharp from "sharp";
-import { type WorkflowRecipe, VOICE_ID_SLOT, coveringLength, snapLength } from "@creator-lab/core/catalog";
+import { type WorkflowRecipe, VOICE_ID_SLOT, WorkflowGraphSchema, coveringLength, snapLength } from "@creator-lab/core/catalog";
 import type { GenerationProposal, Job } from "@creator-lab/core/domain/job";
 import type { ProviderVoice } from "@creator-lab/core/domain/library";
 import type { BeatInput } from "@creator-lab/core/domain/script";
@@ -31,8 +31,9 @@ import { RouterExecutor } from "@creator-lab/executors";
 import { decodedAudioSeconds, ffmpegPath, probeVideo } from "@creator-lab/executors/media";
 import type { RouterModelsPort } from "@creator-lab/executors/router";
 import type { GenerationRequest } from "@creator-lab/executors/types";
-import { type CloudJobHandle, type WorkflowClient, WorkflowExecutor, type WorkflowHandle, scaleByLength } from "@creator-lab/executors/workflow";
+import { type CloudJobHandle, type WorkflowClient, WorkflowExecutor, type WorkflowHandle, planWorkflow, scaleByLength } from "@creator-lab/executors/workflow";
 import { CONTINUES_FROM, SETS_UP } from "@creator-lab/recipes/chain";
+import { defaultRecipes } from "@creator-lab/recipes/defaults";
 import { FISH_S3_PRO_ID } from "@creator-lab/recipes/voices";
 import { resolveMediaPath } from "@/server/media/paths";
 import { audioCodecOf } from "@/server/media/read";
@@ -154,8 +155,10 @@ class FakeComfy implements WorkflowClient {
                   const frames = Number(this.slot(sent, "length"));
                   const width = Number(this.slot(sent, "width"));
                   const height = Number(this.slot(sent, "height"));
-                  // Every frame differs (a moving test pattern), so the handover frame can be checked by its pixels.
-                  await run(ffmpegPath(), ["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", `testsrc2=size=${width}x${height}:rate=${fps}`, "-frames:v", String(frames), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-f", "mp4", path]);
+                  // Every frame is one grey, three levels from the next (repeating every 53 frames), so a frame
+                  // is told by its pixels: the handover frame, and where a segment sits in a stitch.
+                  const frameGrey = `color=c=gray:size=16x16:rate=${fps},geq=lum='60+mod(N*3,159)':cb=128:cr=128,scale=${width}:${height}:flags=neighbor`;
+                  await run(ffmpegPath(), ["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", frameGrey, "-frames:v", String(frames), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-f", "mp4", path]);
                   return path;
                 },
               },
@@ -204,7 +207,11 @@ async function studio(videoRecipeId: string) {
   assert.equal(video.kind, "workflow");
   const comfy = new FakeComfy(video, keep);
   const log: { step: string; requestId: string; job?: Job; request?: GenerationRequest }[] = [];
-  const answer = await fishAnswer(join(keep, "fish.mp3"), [2.2, 2.1, 2.0], [0.6, 0.6]);
+  let answer = await fishAnswer(join(keep, "fish.mp3"), [2.2, 2.1, 2.0], [0.6, 0.6]);
+  /** What Fish answers from now on: speech in `bursts` with `gaps` between them. */
+  const fishSays = async (bursts: number[], gaps: number[]) => {
+    answer = await fishAnswer(join(keep, `fish-${randomUUID()}.mp3`), bursts, gaps);
+  };
   const fishCalls: { model: string; body: Record<string, unknown>; key: string }[] = [];
   const models: RouterModelsPort = {
     async run(model, body, options) {
@@ -263,7 +270,7 @@ async function studio(videoRecipeId: string) {
     return results.flatMap((entry) => entry.assetIds);
   };
   const summary = async () => (await ok<{ summaries: PieceSummary[] }>("get_project_state", { projectId: project.id })).summaries.find((entry) => entry.contentId === contentId)!;
-  return { store, tools, project, contentId, ok, submit, summary, comfy, log, fishCalls, video, recipes, keep };
+  return { store, tools, project, contentId, ok, submit, summary, comfy, log, fishCalls, video, recipes, keep, fishSays };
 }
 
 type Studio = Awaited<ReturnType<typeof studio>>;
@@ -277,6 +284,10 @@ async function readOnRouter(s: Studio): Promise<string> {
   // Router has no pre-flight price for Fish: the ceiling is reserved after the person confirms it.
   assert.equal(card.estimate.kind, "unquoted");
   assert.equal(card.estimate.usd, 0.02);
+  // Verified by the December 22, 2026 run through the app (B35): the card states the cost, not "not verified".
+  assert.match(card.estimate.note ?? "", /^Read in Sarah, Avery Lane's hosted voice; no voice sample is used\. A recording made from a read is at most 60 s;/);
+  assert.match(card.estimate.note ?? "", /0\.47 credits for an 11 s four-line read through the app \(December 22, 2026\)/);
+  assert.doesNotMatch(card.estimate.note ?? "", /not verified/i);
   const [readId] = await s.submit(card);
   assert.equal(s.fishCalls.length, 1, "one Router call");
   const [call] = s.fishCalls;
@@ -309,6 +320,9 @@ async function recordingOnWorkflow(s: Studio, readId: string, recipeId?: string)
   const card = await s.ok("generate_take", { contentId: s.contentId, ...(recipeId ? { recipeId } : {}) });
   assert.equal(card.recipeId, s.video.id);
   assert.equal(card.capability, "speech_to_video");
+  // Both video recipes are verified (Wan S2V October 28, LTX 2.5 audio to video December 22, B41): the card leads with the cuts.
+  assert.match(card.estimate.note ?? "", /^Recording from the approved read: \d+ segments, cut in the read's pauses at /);
+  assert.doesNotMatch(card.estimate.note ?? "", /not verified|not yet run/i);
   const fps = s.video.sidecar.limits.fps!;
   const lengthRule = s.video.sidecar.limits.length!;
   const before = s.log.length;
@@ -439,11 +453,30 @@ describe("A50: the first real run of one voice, up to the network", () => {
     const readId = await readOnRouter(s);
     const { frames } = await recordingOnWorkflow(s, readId, "wan-2.2-s2v");
     t.diagnostic(`Wan frames asked and kept per segment: ${JSON.stringify(frames)}`);
-    // Wan's sidecar snaps the length to 4n+1 without the cover rule, so a segment can come back up to
-    // two frames short of its slice; the join then holds its last frame (reported in A50).
-    for (const { asked, kept } of frames) assert.ok(kept - asked <= 2, `${asked} frames made for ${kept} kept`);
-    // For instance a 74-frame slice asks for 73 frames: one short, held at the join.
-    assert.equal(snapLength(74, "4n+1", 77), 73);
+    // B43: Wan's frames cover each slice too (4n+1, rounded up): the join trims, never holds a frame.
+    assert.equal(s.video.sidecar.limits.length?.cover, true);
+    for (const { asked, kept } of frames) assert.ok(asked >= kept, `${asked} frames made for ${kept} kept`);
+  });
+
+  test("B43: every slice of a read Wan 2.2 S2V can be given is covered, so a 74-frame slice asks for at least 74", async () => {
+    const recipes = await defaultRecipes(workflowsDir, { mocks: false });
+    const wan = recipes.find((recipe) => recipe.id === "wan-2.2-s2v") as WorkflowRecipe;
+    const graph = WorkflowGraphSchema.parse(JSON.parse(await readFile(join(workflowsDir, wan.file), "utf8")));
+    const fps = wan.sidecar.limits.fps!;
+    const max = wan.sidecar.limits.length!.max!;
+    // A segment's length as the read's cuts give it (whole frames, in seconds to the millisecond) and as the join keeps it.
+    const asked = (slice: number) => planWorkflow(wan, { prompt: "Talk.", images: ["still.png"], audio: "slice.wav", aspectRatio: "9:16", durationSeconds: Math.round((slice / fps) * 1000) / 1000 }, graph, 1).length!;
+    assert.ok(asked(74) >= 74, `a 74-frame slice asks for ${asked(74)}`);
+    assert.equal(asked(74), 77);
+    assert.equal(snapLength(74, "4n+1", 77), 73, "the nearest 4n+1 is one short: what the join held before B43");
+    for (let slice = 1; slice <= max; slice++) {
+      const frames = asked(slice);
+      const kept = Math.max(1, Math.round((Math.round((slice / fps) * 1000) / 1000) * fps));
+      assert.equal(kept, slice);
+      assert.ok(frames >= kept && frames <= max && (frames - 1) % 4 === 0 && frames - kept < 4, `${slice} frames: asks for ${frames}`);
+    }
+    // Past one run it is refused, never cut: a longer recording is chained.
+    assert.throws(() => planWorkflow(wan, { prompt: "Talk.", images: ["still.png"], audio: "slice.wav", aspectRatio: "9:16", durationSeconds: 78 / fps }, graph, 1), /needs 81 frames; Wan 2\.2 S2V speech to video on Comfy Cloud makes at most 77/);
   });
 
   test("an audio-driven chain from before reads (a long talking beat in speech mode) is estimated on a workflow too", async () => {
@@ -469,5 +502,173 @@ describe("A50: the first real run of one voice, up to the network", () => {
     const estimates = s.log.slice(before).filter((entry) => entry.step === "estimate" && chain.segments.some((segment) => segment.requestId === entry.requestId));
     assert.equal(estimates.length >= chain.segments.length, true, "every segment priced");
     for (const segment of chain.segments) assert.ok(segment.audio && segment.jobId, `segment ${segment.index} ran on its slice`);
+    // B43 on this older path: each segment's frames cover its slice of the voice (rounded up to 4n+1),
+    // where before they snapped to the nearest. Since A52 the crossfade stitch places each segment by
+    // its slice, not by the length it came back at (the A52 tests below read it off the picture).
+    const sent = s.comfy.sent.slice(-chain.segments.length);
+    const fps = s.video.sidecar.limits.fps!;
+    for (const [position, segment] of chain.segments.entries()) {
+      const asked = Number(s.comfy.slot(sent[position], "length"));
+      assert.equal(asked, coveringLength(segment.durationSeconds, fps, "4n+1"), `segment ${segment.index}`);
+      assert.ok(asked / fps >= segment.durationSeconds && asked / fps - segment.durationSeconds < 4 / fps, `segment ${segment.index}: ${asked} frames for ${segment.durationSeconds} s`);
+    }
+  });
+});
+
+/**
+ * A52: a long talking beat in speech mode, the beat's own voice-over driving the clip, on a recipe
+ * that covers its slice. Beat 1 lasts `beatSeconds`; Fish answers with `bursts` of speech and `gaps`.
+ */
+async function speechBeat(s: Studio, beatSeconds: number, bursts: number[], gaps: number[]) {
+  const [line] = LINES;
+  const content = s.store.content.getRequired(s.contentId);
+  await s.ok("save_script", {
+    projectId: s.project.id,
+    scriptId: content.scriptId,
+    baseVersion: s.store.scripts.getRequired(content.scriptId).version,
+    title: "Cold all day",
+    beats: [{ ...line, durationSeconds: beatSeconds }, ...LINES.slice(1)],
+  });
+  await s.fishSays(bursts, gaps);
+  const [voiceId] = await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, beatIndex: 1 }));
+  await s.ok("approve", { kind: "voice", contentId: s.contentId, beatIndex: 1, assetId: voiceId });
+  return s.store.assets.getRequired(voiceId);
+}
+
+/**
+ * Where each segment's picture starts in a stitched crossfade chain, in seconds, read off the
+ * pixels: a frame half a second past the segment's crossfade is matched against that segment's own
+ * frames, and the picture's start is the frame's time less the matched frame's time in the segment.
+ */
+async function pictureStarts(s: Studio, chain: { segments: { index: number; startSeconds: number; assetId: string | null }[]; overlapSeconds: number }, stitched: string, fps: number) {
+  const starts: number[] = [0];
+  for (const segment of chain.segments.slice(1)) {
+    const own = resolveMediaPath(s.store.dataDir, s.store.assets.getRequired(segment.assetId!).relativePath);
+    const at = Math.round((segment.startSeconds + chain.overlapSeconds + 0.5) * fps);
+    const shown = await frameOf(stitched, at, join(s.keep, `stitched-${segment.index}-${at}.png`));
+    const guess = Math.round(at - segment.startSeconds * fps);
+    const distances: { frame: number; distance: number }[] = [];
+    for (let frame = guess - 16; frame <= guess + 16; frame++) {
+      if (frame < 0) continue;
+      distances.push({ frame, distance: await pixelDistance(shown, await frameOf(own, frame, join(s.keep, `own-${segment.index}-${frame}.png`))) });
+    }
+    const best = distances.reduce((a, b) => (b.distance < a.distance ? b : a));
+    starts.push((at - best.frame) / fps);
+  }
+  return starts;
+}
+
+describe("A52: speech-mode chains on a recipe that covers its slice", () => {
+  // Lengths chosen so each segment comes back well past its slice: Wan's 4.375 s slices are 70 frames
+  // and come back 73 (4n+1), LTX's 4.05 s slices are 97.2 frames and come back 105 (8n+1).
+  for (const [recipeId, bursts, gaps, durationSeconds] of [
+    ["wan-2.2-s2v", [3.6, 3.5, 3.5], [0.7, 0.7], 12.625],
+    ["ltx-2.5-a2v", [3.4, 3.3, 3.3], [0.6, 0.6], 11.65],
+  ] as [string, number[], number[], number][]) {
+    test(`${recipeId}: a ${durationSeconds} s clip from the voice in three crossfaded segments, every picture within one frame of its slice of the voice`, async (t) => {
+      const s = await studio(recipeId);
+      const voice = await speechBeat(s, 15, bursts, gaps);
+      const clip = await s.ok("generate_clip", { contentId: s.contentId, beatIndex: 1, mode: "speech", recipeId, durationSeconds });
+      const [clipId] = await s.submit(clip);
+      const chain = s.store.chains.listByProject(s.project.id).find((entry) => entry.outputAssetId === clipId)!;
+      assert.equal(chain.drive, "audio");
+      assert.notEqual(chain.join, "cut", "crossfades, not the read's hard cuts");
+      assert.equal(chain.segments.length, 3);
+      const fps = s.video.sidecar.limits.fps!;
+      const sent = s.comfy.sent.slice(-3);
+      const made = sent.map((entry) => Number(s.comfy.slot(entry, "length")));
+      // Read off the stitched picture: where each segment starts against where its slice of the voice does.
+      const stitched = resolveMediaPath(s.store.dataDir, s.store.assets.getRequired(clipId).relativePath);
+      const starts = await pictureStarts(s, chain, stitched, fps);
+      const drift = starts.map((start, position) => start - chain.segments[position].startSeconds);
+      t.diagnostic(`${recipeId}: slices start at ${chain.segments.map((segment) => segment.startSeconds).join(", ")} s (${chain.segments.map((segment) => segment.durationSeconds).join(", ")} s long, ${chain.overlapSeconds} s crossfades); frames made ${made.join(", ")} for ${chain.segments.map((segment) => Math.round(segment.durationSeconds * fps)).join(", ")} kept; pictures start at ${starts.map((start) => start.toFixed(3)).join(", ")} s; drift ${drift.map((value) => value.toFixed(3)).join(", ")} s`);
+      for (const [position, value] of drift.entries()) assert.ok(Math.abs(value) <= 1 / fps + 0.001, `segment ${position + 1} starts ${value.toFixed(3)} s off its slice`);
+      // Each segment came back covering its slice, more than a frame longer than it.
+      for (const [position, segment] of chain.segments.entries()) {
+        assert.ok(made[position] - segment.durationSeconds * fps > 1, `segment ${segment.index}: ${made[position]} frames for ${segment.durationSeconds} s`);
+      }
+      // Every slice overlaps the next by the crossfade: slice k+1 starts at slice k's start plus its length less the crossfade.
+      for (const [position, segment] of chain.segments.slice(1).entries()) {
+        const previous = chain.segments[position];
+        assert.ok(Math.abs(segment.startSeconds - (previous.startSeconds + previous.durationSeconds - chain.overlapSeconds)) < 0.002);
+      }
+      // The seams sit in the middle of each crossfade, by the slices (to the frame), not by the lengths made.
+      for (const [position, seam] of chain.seams.entries()) {
+        const next = chain.segments[position + 1];
+        assert.ok(Math.abs(seam.seconds - (next.startSeconds + chain.overlapSeconds / 2)) <= 1 / fps + 0.001, `seam ${position + 1} at ${seam.seconds} s, slice ${next.startSeconds} s`);
+      }
+      // Segment k+1 starts from segment k's frame just before the crossfade begins, counted on its slice.
+      for (const segment of chain.segments.slice(1)) {
+        const previous = chain.segments[segment.index - 2];
+        const own = resolveMediaPath(s.store.dataDir, s.store.assets.getRequired(previous.assetId!).relativePath);
+        const expected = Math.round(previous.durationSeconds * fps) - 1 - Math.round(chain.overlapSeconds * fps);
+        const startFrame = resolveMediaPath(s.store.dataDir, segment.startFrame!.relativePath);
+        const distances: number[] = [];
+        for (let frame = expected - 2; frame <= expected + 2; frame++) distances.push(await pixelDistance(startFrame, await frameOf(own, frame, join(s.keep, `hand-${segment.index}-${frame}.png`))));
+        assert.equal(distances.indexOf(Math.min(...distances)) - 2, 0, `segment ${segment.index} starts from frame ${expected} of segment ${previous.index}`);
+      }
+      // None of the voice is cut: the clip lasts the plan, which reaches past the voice's end, and its sound is the voice.
+      const info = await probeVideo(stitched);
+      const voiceSeconds = voice.audio!.durationSeconds;
+      assert.ok(chain.totalSeconds >= voiceSeconds, `the plan (${chain.totalSeconds} s) covers the voice (${voiceSeconds} s)`);
+      assert.ok(Math.abs(info.durationSeconds - chain.totalSeconds) <= 1 / fps + 0.01, `the clip lasts ${info.durationSeconds} s, the plan ${chain.totalSeconds} s`);
+      assert.ok(info.hasAudio);
+    });
+  }
+
+  test("a 4.5 s line in a 5 s beat is one run on Wan 2.2 S2V and on LTX 2.5 audio to video, the breath shortened to fit", async (t) => {
+    for (const recipeId of ["wan-2.2-s2v", "ltx-2.5-a2v"]) {
+      const s = await studio(recipeId);
+      const voice = await speechBeat(s, 5, [2.0, 2.1], [0.4]);
+      const voiceSeconds = voice.audio!.durationSeconds;
+      assert.ok(voiceSeconds >= 4.5 && voiceSeconds < 4.6, `the voice lasts ${voiceSeconds} s`);
+      const card = await s.ok("generate_clip", { contentId: s.contentId, beatIndex: 1, mode: "speech", recipeId });
+      const fps = s.video.sidecar.limits.fps!;
+      const max = s.video.sidecar.limits.length!.max!;
+      assert.ok(card.durationSeconds! >= voiceSeconds, "the voice is never cut");
+      assert.ok(coveringLength(card.durationSeconds!, fps, s.video.sidecar.limits.length!.rule) <= max, `${card.durationSeconds} s is one run`);
+      assert.doesNotMatch(card.estimate.note ?? "", /segments/, "not a chained recording");
+      if (recipeId === "wan-2.2-s2v") {
+        // Voice plus the 0.4 s breath is 4.95 s, past Wan's 4.813 s run: the breath is shortened, and the card says so.
+        assert.equal(card.durationSeconds, 4.813);
+        assert.equal((card.spec as { durationSeconds: number }).durationSeconds, 4.813);
+        assert.ok(card.estimate.note!.includes(`The voice lasts ${voiceSeconds.toFixed(2)} s; the pause after it is shortened to ${(4.813 - voiceSeconds).toFixed(2)} s so the clip is one run (4.81 s).`), card.estimate.note);
+      } else {
+        // On LTX the voice and its breath already fit one run of 5.04 s: nothing changes, and the card says nothing about it.
+        assert.equal(card.durationSeconds, Math.round((voiceSeconds + 0.4) * 100) / 100);
+        assert.doesNotMatch(card.estimate.note ?? "", /pause after it/);
+      }
+      const before = s.comfy.sent.length;
+      const [clipId] = await s.submit(card);
+      assert.equal(s.comfy.sent.length - before, 1, "one run");
+      assert.equal(s.store.chains.listByProject(s.project.id).length, 0, "no chain");
+      const [sent] = s.comfy.sent.slice(-1);
+      const frames = Number(s.comfy.slot(sent, "length"));
+      assert.ok(frames <= max && frames / fps >= voiceSeconds, `${frames} frames cover the ${voiceSeconds} s voice`);
+      const audioSlot = Object.entries(s.video.sidecar.slots).find(([, binding]) => one(binding).kind === "audio")![0];
+      assert.deepEqual(s.comfy.slot(sent, audioSlot), { upload: resolveMediaPath(s.store.dataDir, voice.relativePath) }, "the whole voice is sent");
+      const clip = s.store.assets.getRequired(clipId);
+      t.diagnostic(`${recipeId}: a ${voiceSeconds} s voice in a 5 s beat is one run of ${frames} frames (${clip.video!.durationSeconds} s), the card at ${card.durationSeconds} s`);
+    }
+  });
+
+  test("an Ad's talking beat in speech mode at 4.5 s, 5.2 s, and 12 s of voice, on both recipes", async (t) => {
+    const rows: string[] = [];
+    for (const recipeId of ["wan-2.2-s2v", "ltx-2.5-a2v"]) {
+      for (const [beatSeconds, bursts, gaps, runs] of [
+        [5, [2.0, 2.1], [0.4], 1],
+        [5, [2.4, 2.4], [0.4], 2],
+        [12, [3.6, 3.5, 3.5], [0.7, 0.7], 3],
+      ] as [number, number[], number[], number][]) {
+        const s = await studio(recipeId);
+        const voice = await speechBeat(s, beatSeconds, bursts, gaps);
+        const card = await s.ok("generate_clip", { contentId: s.contentId, beatIndex: 1, mode: "speech", recipeId });
+        const segments = Number(/Chained recording: (\d+) segments/.exec(card.estimate.note ?? "")?.[1] ?? 1);
+        rows.push(`${recipeId}, ${voice.audio!.durationSeconds} s voice in a ${beatSeconds} s beat: ${card.durationSeconds} s, ${segments} run${segments === 1 ? "" : "s"}`);
+        assert.equal(segments, runs, rows.at(-1));
+        assert.ok(card.durationSeconds! >= voice.audio!.durationSeconds, "the voice is never cut");
+      }
+    }
+    t.diagnostic(rows.join("; "));
   });
 });

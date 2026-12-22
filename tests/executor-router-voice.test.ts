@@ -115,13 +115,19 @@ test("the body carries the line and the voice id, is the B40 body, and fits the 
   assert.deepEqual(extra, body);
 });
 
-test("the recipe: text to speech, Fish Audio, unverified, mp3 output as bytes, a fixed 0.02 USD ceiling", () => {
+test("the recipe: text to speech, Fish Audio, verified December 22, 2026, mp3 output as bytes, a fixed 0.02 USD ceiling", () => {
   assert.equal(recipe.id, FISH_S3_PRO_ID);
   assert.equal(recipe.id, "router-fish-s3-pro");
   assert.equal(recipe.capability, "text_to_speech");
   assert.equal(recipe.provider, "fishaudio");
   assert.equal(recipe.model, "fishaudio/s3-pro");
-  assert.equal(recipe.verified, null);
+  // The first logged run through the app (docs/VERIFICATION.md, 2026-12-22 13:01): two reads in Sarah.
+  assert.equal(recipe.verified, "2026-12-22");
+  assert.equal(recipe.verifiedAspectRatios, undefined, "no picture, so no ratio is recorded");
+  assert.ok(recipe.costHint.length <= 200, `${recipe.costHint.length} characters`);
+  assert.match(recipe.costHint, /^0\.47 credits for an 11 s four-line read through the app \(December 22, 2026\)/, "what the run cost");
+  assert.match(recipe.costHint, /Reserves 0\.02 USD \(4\.2 credits\), 1\.5 times a 60 s read\.$/, "the ceiling, unchanged");
+  assert.doesNotMatch(`${recipe.costHint} ${recipe.notes}`, /not (yet )?(verified|run|measured)|unverified/i);
   assert.equal(recipe.openWeights, false);
   assert.equal(recipe.fieldMap.output, "binary");
   assert.equal(recipe.ceilingUsd, 0.02);

@@ -392,14 +392,15 @@ describe("generate_take from an approved read", () => {
     const named = await callTool(s.tools, "generate_take", { contentId: s.contentId, recipeId: "ltx-2.5-a2v" });
     assert.equal(named.ok, false);
     assert.match(named.ok ? "" : named.failure.message, /LTX 2\.5 audio to video/);
-    // With a Comfy key it is the default, before Wan S2V (the capability default), and the card says it is untried.
+    // With a Comfy key it is the default, before Wan S2V (the capability default); verified December 22, 2026 (B41), so the card no longer says it is untried.
     writeSecrets(s.store.dataDir, { comfyApiKey: "comfy-placeholder-key-not-real" });
     const keyed: ToolContext = { ...s.tools, generation: { ...createGenerationContext(s.store, { workflowsDir }), allowanceUsd: () => 5 } };
     const result = await callTool(keyed, "generate_take", { contentId: s.contentId });
     assert.ok(result.ok, result.ok ? "" : result.failure.message);
     const ltx = result.output as GenerationProposal;
     assert.equal(ltx.recipeId, "ltx-2.5-a2v");
-    assert.match(ltx.estimate.note, /Not verified on a real account yet\./);
+    assert.doesNotMatch(ltx.estimate.note, /Not verified on a real account yet\./);
+    assert.match(ltx.estimate.note, /^Recording from the approved read: /);
     assert.match(ltx.estimate.note, /Recording from the approved read: 3 segments, cut in the read's pauses/);
     // A segment of LTX is at most 5.04 s (121 frames at 24 fps).
     assert.ok((ltx.prompt.match(/\[Segment \d of 3, [\d.]+ to [\d.]+ s\]/g) ?? []).length === 3);

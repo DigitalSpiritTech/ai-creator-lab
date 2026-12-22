@@ -273,7 +273,9 @@ describe("generate_voice_over in a hosted voice", () => {
     assert.equal(proposal.recipeId, FISH_S3_PRO_ID);
     assert.deepEqual(proposal.references, [], "no voice sample is sent");
     assert.deepEqual(proposal.slots, { [VOICE_ID_SLOT]: SARAH.id });
-    assert.match(proposal.estimate.note, /^Read in Sarah, Avery Lane's hosted voice; no voice sample is used\. Fish Audio S3 Pro voice is not verified on a real account yet\./);
+    // Verified December 22, 2026 (B35), so the card no longer says it is not.
+    assert.match(proposal.estimate.note, /^Read in Sarah, Avery Lane's hosted voice; no voice sample is used\. 0\.47 credits for an 11 s four-line read through the app \(December 22, 2026\)/);
+    assert.doesNotMatch(proposal.estimate.note, /not verified/i);
     const request = await proposalRequest(s.tools, proposal);
     assert.equal(request.input.audio, undefined);
     assert.deepEqual(request.inputs, []);

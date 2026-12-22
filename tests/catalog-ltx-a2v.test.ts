@@ -1,8 +1,8 @@
 /**
  * LTX 2.5 audio to video as a recipe (TASKS B41), offline: the workflow against Comfy Cloud's saved
  * object_info and against the B40 spike graph it came from, the sidecar's slots, the catalog entry
- * (listed for speech to video, unverified, 9:16 only, not the default), the frames that cover a
- * recording, and the audio-driven chain.
+ * (listed for speech to video, verified at 9:16 by the December 22, 2026 run through the app, 9:16
+ * only, not the capability default), the frames that cover a recording, and the audio-driven chain.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -28,7 +28,7 @@ import {
   WorkflowGraphSchema,
   type WorkflowRecipe,
 } from "@creator-lab/core/catalog";
-import { DEFAULT_RECIPE_IDS, defaultRecipes, purposeRecipe, recipesFor } from "@creator-lab/recipes/defaults";
+import { DEFAULT_RECIPE_IDS, defaultRecipes, purposeRecipe, purposeRecipeId, recipesFor } from "@creator-lab/recipes/defaults";
 import { planWorkflow } from "@creator-lab/executors/workflow";
 import { A2V_NODES, ltxA2vGraph } from "../apps/creator/scripts/spike/voice-plan";
 
@@ -109,24 +109,40 @@ describe("the sidecar", () => {
 });
 
 describe("the recipe", () => {
-  test("listed for speech to video after the verified Wan S2V, which stays the default", async () => {
+  test("listed for speech to video beside Wan S2V, which stays the capability default", async () => {
     const recipes = await defaultRecipes(workflowsDir, { mocks: true });
-    assert.deepEqual(recipesFor(recipes, "speech_to_video").map((entry) => entry.id), ["wan-2.2-s2v", "ltx-2.5-a2v", "mock-speech-to-video"]);
+    // Both verified now, so they keep catalog order (the sidecars load by file name), mocks last.
+    assert.deepEqual(recipesFor(recipes, "speech_to_video").map((entry) => entry.id), ["ltx-2.5-a2v", "wan-2.2-s2v", "mock-speech-to-video"]);
     assert.deepEqual(DEFAULT_RECIPE_IDS.speech_to_video, { primary: "wan-2.2-s2v", mock: "mock-speech-to-video" });
     const ltx = await recipe();
     assert.equal(ltx.title, "LTX 2.5 audio to video on Comfy Cloud");
     assert.ok(ltx.openWeights && ltx.fitImages);
     assert.equal(ltx.ceilingUsd, 0.09);
-    // Listed to be tried and never picked over Wan S2V for a clip; A41 makes it the default for a recording made from a read only.
+    // Never picked over Wan S2V for a clip; A41 makes it the default for a recording made from a read only.
     assert.deepEqual(ltx.tags, ["offered", "read_recording"]);
     assert.equal(purposeRecipe(recipes, "read_recording")?.id, "ltx-2.5-a2v");
   });
 
-  test("unverified until a logged run through the app: no date, no verified ratio", async () => {
+  test("verified by the December 22, 2026 run through the app: its date, 9:16 verified, the run's cost in its hint", async () => {
     const ltx = await recipe();
-    assert.equal(ltx.verified, null);
-    assert.equal(ltx.verifiedAspectRatios, undefined);
-    assert.equal(isAspectRatioVerified(ltx, "9:16"), false);
+    // docs/VERIFICATION.md, 2026-12-22 13:01: a recording from a read, three segments at 576x1024.
+    assert.equal(ltx.verified, "2026-12-22");
+    assert.deepEqual(ltx.verifiedAspectRatios, ["9:16"]);
+    assert.equal(isAspectRatioVerified(ltx, "9:16"), true);
+    assert.equal(isAspectRatioVerified(ltx, "16:9"), false);
+    assert.ok(ltx.costHint.length <= 200, `${ltx.costHint.length} characters`);
+    assert.match(ltx.costHint, /^About 13 credits for three runs of 121, 73, and 81 frames at 576x1024 \(December 22, 2026\), so about 5\.7 for a full 121-frame run\./);
+    // One run is thin evidence: the ceiling set from the B40 spike's dearest run per frame stays.
+    assert.equal(ltx.ceilingUsd, 0.09);
+    assert.match(ltx.costHint, /Reserves up to 0\.09 USD \(18\.9 credits\) a run\.$/);
+    assert.doesNotMatch(`${ltx.costHint} ${ltx.notes}`, /not (yet )?(verified|run)|unverified|expected/i);
+  });
+
+  test("the read recording's default counts only while its recipe is verified", async () => {
+    const recipes = await defaultRecipes(workflowsDir, { mocks: true });
+    const unverified = recipes.map((entry) => (entry.id === "ltx-2.5-a2v" ? { ...entry, verified: null } : entry));
+    assert.equal(purposeRecipe(unverified, "read_recording"), undefined, "no purpose counts before its recipe's logged run");
+    assert.equal(purposeRecipeId("read_recording"), "ltx-2.5-a2v");
   });
 
   test("9:16 at 576x1024 only", async () => {
@@ -200,10 +216,24 @@ describe("the audio-driven chain", () => {
     assert.equal(resolveLengthStrategy(ltx, 60).kind, "chained", "a 60 s recording fits 13 segments");
   });
 
-  test("other recipes keep their half second of slack", async () => {
+  test("Wan 2.2 S2V covers its recording too (B43); recipes without the rule keep their half second of slack", async () => {
     const recipes = await defaultRecipes(workflowsDir, { mocks: true });
-    const wan = recipes.find((entry) => entry.id === "wan-2.2-s2v")!;
-    assert.equal(coversRecording(wan), false);
-    assert.equal(resolveLengthStrategy(wan, 5).kind, "native");
+    const byId = (id: string) => recipes.find((entry) => entry.id === id)!;
+    const wan = byId("wan-2.2-s2v");
+    assert.equal(coversRecording(wan), true);
+    assert.equal(resolveLengthStrategy(wan, 4.81).kind, "native", "77 frames at 16 fps");
+    assert.equal(resolveLengthStrategy(wan, 5).kind, "chained", "past 77 frames the speech would run past the last frame");
+    // A single speech-mode clip rounds up to the next 4n+1 instead of to the nearest: 3.1 s is 53 frames (49 before).
+    assert.ok(wan.kind === "workflow");
+    const wanGraph = WorkflowGraphSchema.parse(read("wan-2.2-s2v.api.json"));
+    const wanFrames = (seconds: number) => planWorkflow(wan, speechInput(seconds), wanGraph, 1).length;
+    assert.equal(wanFrames(3.1), 53);
+    assert.equal(snapLength(3.1 * 16, "4n+1", 77), 49);
+    assert.equal(wanFrames(4.81), 77);
+    assert.throws(() => planWorkflow(wan, speechInput(4.9), wanGraph, 1), /4\.9 s needs 81 frames; Wan 2\.2 S2V speech to video on Comfy Cloud makes at most 77 \(4\.81 s\)/);
+    for (const id of ["ltx-2.5-i2v", "wan-2.2-i2v", "minimax-h3-i2v"]) {
+      assert.equal(coversRecording(byId(id)), false, id);
+      assert.equal(resolveLengthStrategy(byId(id), nativeMaxSeconds(byId(id))! + 0.4).kind, "native", id);
+    }
   });
 });

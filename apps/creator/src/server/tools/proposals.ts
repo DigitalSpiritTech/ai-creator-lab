@@ -27,7 +27,7 @@ import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
 import type { ToolContext } from "@/server/tools/registry";
 import { requireGeneration } from "@/server/tools/registry";
-import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput, readTake } from "@/server/tools/chain";
+import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput, readTake, speechClipLength } from "@/server/tools/chain";
 import { linkedReferenceIds, referenceableIn } from "@/server/tools/shared";
 import { sampleRefusal, sampleSkipNote, slotsFor, voiceSampleOf } from "@/server/tools/voice-sample";
 
@@ -435,13 +435,17 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
   const skipped = voice && !spec.recipeId ? sampleSkipNote(await proposalRecipe(context, spec, images), picked, voice) : "";
   const placed = placeForProposal(context, picked);
   const recipe = placed.recipe;
-  const shot = shotOf(spec);
+  const asked = shotOf(spec);
+  // A recording made from a read follows the read (its own length, cut in its pauses).
+  const fromRead = await readTake(context, { projectId: spec.projectId, recipe, shot: asked, assets, target: spec.target });
+  // Any other lip-synced clip whose voice fits one run stays one run: the breath after it is shortened (A52).
+  const fitted = fromRead ? undefined : speechClipLength(context, { recipe, shot: asked, durationSeconds: spec.durationSeconds, assets });
+  if (fitted) spec = { ...spec, durationSeconds: fitted.durationSeconds };
+  const shot: ShotSpec = fitted && asked.kind === "clip" ? { ...asked, durationSeconds: Math.min(asked.durationSeconds, fitted.durationSeconds) } : asked;
   // A clip longer than the recipe makes in one run is a chained recording: one prompt per segment,
   // priced as a whole. Any other video proposal must fit one run.
   assertOneRunLength(context, recipe, shot, spec.durationSeconds);
-  const take =
-    (await readTake(context, { projectId: spec.projectId, recipe, shot, assets, target: spec.target })) ??
-    chainedTake(context, { projectId: spec.projectId, recipe, shot, durationSeconds: spec.durationSeconds, target: spec.target, assets });
+  const take = fromRead ?? chainedTake(context, { projectId: spec.projectId, recipe, shot, durationSeconds: spec.durationSeconds, target: spec.target, assets });
   const { prompt, style } = take ? { prompt: chainPromptSummary(take.plan, take.prompts), style: inferPromptStyle(recipe) } : renderFor(recipe, shot);
   const id = context.newId();
   const executor = generation.executors.forRecipe(recipe) ?? fail("invalid", `${placed.title} cannot run with the keys and backends configured now.`);
@@ -450,10 +454,9 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
     ? await estimateTake(executor, { requestId: id, projectId: spec.projectId, recipe, take, base: { aspectRatio: spec.aspectRatio, seed: spec.seed, slots } })
     : summarizeEstimate(await executor.estimate({ requestId: id, projectId: spec.projectId, recipe, input: generationInput({ ...spec, prompt, slots }, assets), spec: shot }));
   // The card's selector does not list an unverified recipe, so a mode default without a logged run says so here.
-  const purposeDefault = isReadRecording(spec, context.store) && !!recipe.tags?.includes("read_recording");
-  const untried = !recipe.verified && (recipe.id === modeDefault(context.store, spec)?.id || purposeDefault) ? "Not verified on a real account yet." : "";
+  const untried = !recipe.verified && recipe.id === modeDefault(context.store, spec)?.id ? "Not verified on a real account yet." : "";
   // Where it runs comes first, so a fallback to Comfy Cloud is never silent.
-  const lead = [spec.lead, skipped, placed.note, untried].filter(Boolean).join(" ");
+  const lead = [spec.lead, skipped, placed.note, untried, fitted?.note].filter(Boolean).join(" ");
   const estimate = lead ? { ...estimated, note: withLead(lead, estimated.note) } : estimated;
   return GenerationProposalSchema.parse({
     id,
