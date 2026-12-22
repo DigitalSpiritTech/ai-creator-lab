@@ -606,7 +606,7 @@ interface PostExport {
 }
 
 /** A Social Post, the plugin content type: brief, copy, a 4:5 still proposed and approved through the gate, and the export. */
-async function runSocialPost(client: Client) {
+async function runSocialPost(client: Client, flow: Awaited<ReturnType<typeof runFlow>>) {
   const project = await client.createProject("Cup holder post", SOCIAL_POST_APP.id);
   const projectId = project.id;
   const brief = { productSummary: "Ridgeline 32 oz insulated bottle", audience: "Commuters who drive to work", platforms: ["Instagram"], tone: "Warm and direct" };
@@ -637,6 +637,16 @@ async function runSocialPost(client: Client) {
   const bytes = await client.download(exported.stills[0].assetId);
   check(hash(bytes) === exported.stills[0].sha256, "the exported still downloads intact");
   step(client, "social post: exported the 4:5 still and the copy");
+
+  // A33: the Library character whose face was locked in the UGC Creator project, linked to the post,
+  // is the reference of the post's next still, which lands in the post and nowhere else.
+  await client.tool("link_library_item", { projectId, itemId: flow.characterId }, projectId);
+  const withFace = await client.tool<GenerationProposal>(SOCIAL_POST_TOOLS.proposeStill, { contentId, aspectRatio: "1:1", recipeId: "mock-image-edit", count: 1 }, projectId);
+  check(withFace.projectId === projectId && withFace.references.map((reference) => reference.assetId).join() === flow.faceId, "the linked character's face, made in the UGC Creator project, is the still's reference");
+  check(withFace.target.kind === "piece" && withFace.target.contentId === contentId && withFace.target.slot === "1:1", "the still with the linked face aims at the post's 1:1 slot");
+  const square = await client.submit(projectId, withFace);
+  check(square.length === 1, "one 1:1 candidate was made from the linked face with the mock executor");
+  step(client, "social post: a still from a character linked from a UGC Creator project");
   return { projectId, contentId, exported };
 }
 
@@ -685,7 +695,7 @@ async function runLayer(client: Client): Promise<void> {
     const flow = await runFlow(client);
     const quick = await runQuickAd(client);
     const cutaways = await runCutaways(client, flow);
-    const post = await runSocialPost(client);
+    const post = await runSocialPost(client, flow);
     const studio = await runVideoStudio(client);
     const take = await runChainedTake(client);
     await checkBudget(client);

@@ -222,6 +222,21 @@ describe("a Quick Ad with only a Comfy key", () => {
     await assertOnRouter(await ok("compose_still", { contentId, beatIndex: 1 }), HOSTED.text_to_image);
   });
 
+  test("with a bible and no locked face, the frame's prompt describes the creator from the visual core and the project wardrobe (C14)", async () => {
+    // As the gallery's ridgeline-quick-ad starts: the character's bible and wardrobe, a product card with no photo.
+    const { ok, project, quickAd, assertOnRouter } = studio();
+    const bible = averyBible();
+    await ok("save_character_bible", { projectId: project.id, wardrobe: "Olive utility jacket over a white tee", bible });
+    await ok("save_product", { projectId: project.id, product: ridgelineProduct() });
+    const frame = await ok("compose_still", { contentId: (await quickAd()).content.id, beatIndex: 1 });
+    await assertOnRouter(frame, HOSTED.text_to_image);
+    assert.deepEqual(frame.references, [], "no image of the creator or the product exists yet");
+    assert.ok(frame.prompt.includes(`Subject: ${bible.visualCore} The only person in the frame, wearing olive utility jacket over a white tee;`), frame.prompt);
+    assert.match(frame.prompt, /^Action: The creator holds the product up beside their face/m);
+    assert.match(frame.prompt, /^Product: a matte dark green 32 oz insulated steel bottle with a black screw cap, clearly visible/m);
+    assert.doesNotMatch(frame.prompt, /no faces in frame|Ridgeline/i);
+  });
+
   test("a script edit leaves it a Quick Ad on Router", async () => {
     const { ok, project, store, quickAd, assertOnRouter } = studio();
     const { content } = await quickAd();

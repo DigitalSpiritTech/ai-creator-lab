@@ -157,12 +157,16 @@ export function gptStillPrompt(spec: StillSpec): string {
   if (spec.recompose) return gptRecomposePrompt(spec);
   const { beat, character, product, set } = spec;
   const format = formatOf(spec);
-  const inFrame = !!(spec.visualCore && character);
+  // The visual core puts the person in the frame; with no image of them (a bible and no locked
+  // face), the subject is described in words alone.
+  const inFrame = !!spec.visualCore;
   const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
   const scene = set?.image ? `the place in Image ${set.image}` : set ? clause(set.name) : beat.setting ? clause(beat.setting) : undefined;
+  const wearing = spec.wardrobe ? `, wearing ${inline(spec.wardrobe)}` : "";
   let subject: string | undefined;
-  if (inFrame && character) {
-    subject = `Subject: ${sentence(spec.visualCore!)} This is ${who(character)}${spec.wardrobe ? `, wearing ${inline(spec.wardrobe)}` : ""}; ${ACTIONS[format][beat.type]}.`;
+  if (spec.visualCore) {
+    const person = character ? `This is ${who(character)}` : "The only person in the frame";
+    subject = `Subject: ${sentence(spec.visualCore)} ${person}${wearing}; ${ACTIONS[format][beat.type]}.`;
   }
   return lines(
     FRAME[format].use,

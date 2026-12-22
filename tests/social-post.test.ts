@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import sharp from "sharp";
 import {
   SOCIAL_POST_APP,
   SOCIAL_POST_CONTENT_TYPE,
@@ -31,10 +32,12 @@ import { WorkspacePanels } from "@/components/project/workspace-panels";
 import { appPlugins } from "@/plugins/panels";
 import { appChoices } from "@/plugins/registry";
 import { serverDefinitions, serverPlugins } from "@/plugins/server";
-import { AGENT_TOOLS, PLUGIN_TOOLS, TOOLS, type ToolContext, agentToolsFor, callTool, createGenerationContext } from "@/server/tools";
+import { AGENT_TOOLS, PLUGIN_TOOLS, TOOLS, type ToolContext, agentToolsFor, callTool, createGenerationContext, pluginScope } from "@/server/tools";
+import { pluginPort } from "@/server/tools/plugins";
+import { importImage } from "@/server/media/images";
 import { startProject } from "@/server/tools/project";
 import { scriptedModel, say } from "@/server/agent";
-import { ridgelineProduct, clock, tempStore } from "./support/domain-fixtures";
+import { averyBible, generateAssets, ridgelineProduct, clock, tempStore } from "./support/domain-fixtures";
 import { runTurn } from "./support/agent-harness";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -67,12 +70,14 @@ const COPY = {
 };
 
 describe("Social Post exists only as a plugin", () => {
-  test("its id appears nowhere outside its package, the app's composition files, package manifests, docs, and tests", () => {
+  test("its id appears nowhere outside its package, the app's composition files, package manifests, docs, gallery examples, and tests", () => {
     const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean);
     const allowed = (file: string) =>
       file.startsWith("packages/content-social-post/") ||
       file.startsWith("tests/") ||
       file.startsWith("docs/") ||
+      // A gallery example made in the Social Post App names its appId; an example.json is data the Gallery reads, not shell code.
+      /^examples\/[^/]+\/example\.json$/.test(file) ||
       file.endsWith(".md") ||
       file.endsWith("package.json") ||
       file === "package-lock.json" ||
@@ -245,5 +250,103 @@ describe("Social Post flow with the mock executor", () => {
     const lastUser = JSON.stringify(call.messages.at(-1));
     assert.match(lastUser, /Next step: 1\. Brief/);
     assert.match(lastUser, /Social post: none yet/);
+  });
+});
+
+describe("A Library character from another App in a Social Post (A33)", () => {
+  /** Avery with her face locked in a UGC Creator project, an unrelated image there, and a post project with copy. */
+  async function averyFromUgc() {
+    const { store, now, tools } = setup();
+    const ugc = startProject(tools, { name: "Cup holder ad" }).project;
+    assert.notEqual(ugc.appId, SOCIAL_POST_APP.id);
+    const { character } = await run<{ character: { id: string } }>(tools, "save_character_bible", { projectId: ugc.id, bible: averyBible() });
+    const faces = await generateAssets(store, now, { projectId: ugc.id, target: { kind: "character_reference", characterId: character.id, slot: "face" }, count: 2 });
+    const face = faces.assetIds[0];
+    await run(tools, "select_reference", { characterId: character.id, slot: "face", assetId: face });
+    const unrelated = (await generateAssets(store, now, { projectId: ugc.id })).assetIds[0];
+    const { project } = startProject(tools, { name: "Cup holder post", appId: SOCIAL_POST_APP.id });
+    const { post } = await run<{ post: PluginPiece }>(tools, SOCIAL_POST_TOOLS.saveCopy, { projectId: project.id, copy: COPY });
+    return { store, now, tools, ugc, characterId: character.id, face, unrelated, project, post };
+  }
+
+  test("a post project that links the character proposes a still with her face, and the candidates land only in the post", async () => {
+    const { store, tools, ugc, characterId, face, project, post } = await averyFromUgc();
+    await run(tools, "link_library_item", { projectId: project.id, itemId: characterId });
+    const proposal = await run<GenerationProposal>(tools, SOCIAL_POST_TOOLS.proposeStill, { contentId: post.id, aspectRatio: "4:5", recipeId: "mock-image-edit", count: 1 });
+    assert.equal(proposal.projectId, project.id);
+    assert.equal(proposal.capability, "image_edit");
+    assert.deepEqual(proposal.references, [{ role: "image1", assetId: face }], "the linked character's face, made in the UGC Creator project, is the reference");
+    assert.deepEqual(proposal.target, { kind: "piece", contentId: post.id, slot: "4:5" });
+    assert.match(proposal.prompt, /The person is the one in image 1/);
+    // Passing the face explicitly works the same way.
+    const explicit = await run<GenerationProposal>(tools, SOCIAL_POST_TOOLS.proposeStill, { contentId: post.id, aspectRatio: "1:1", recipeId: "mock-image-edit", referenceAssetIds: [face], count: 1 });
+    assert.deepEqual(explicit.references, [{ role: "image1", assetId: face }]);
+
+    const ugcJobs = store.jobs.listByProject(ugc.id).length;
+    const submitted = await run<{ results: { outcome: string; assetIds: string[] }[] }>(tools, "submit_proposal", { proposal, wait: true });
+    const [made] = submitted.results.flatMap((result) => result.assetIds);
+    const slot = store.pieces.getRequired(post.id).slots["4:5"];
+    assert.deepEqual(slot.state === "open" && slot.candidateIds, [made], "the still lands in the post's own slot");
+    assert.equal(store.assets.getRequired(made).projectId, project.id);
+    assert.equal(store.jobs.listByProject(ugc.id).length, ugcJobs, "nothing ran in the UGC Creator project");
+    const avery = store.library.get(characterId);
+    assert.equal(avery?.kind === "character" && avery.bible.references.faceAssetId, face, "the face lock is unchanged");
+  });
+
+  test("the face is refused when the character is not linked; an unrelated UGC image and another owner's image are refused even when it is", async () => {
+    const { store, now, tools, characterId, face, unrelated, project, post } = await averyFromUgc();
+    const propose = (referenceAssetIds: string[]) => callTool(tools, SOCIAL_POST_TOOLS.proposeStill, { contentId: post.id, aspectRatio: "4:5", recipeId: "mock-image-edit", referenceAssetIds, count: 1 });
+    const unlinked = await propose([face]);
+    assert.ok(!unlinked.ok && unlinked.failure.code === "invalid" && /another App's project.*Link the item first/.test(unlinked.failure.message), JSON.stringify(unlinked));
+    // Without the link, the post's own default references leave Avery out entirely.
+    const plain = await run<GenerationProposal>(tools, SOCIAL_POST_TOOLS.proposeStill, { contentId: post.id, aspectRatio: "4:5", recipeId: "mock-text-to-image", count: 1 });
+    assert.deepEqual(plain.references, []);
+
+    await run(tools, "link_library_item", { projectId: project.id, itemId: characterId });
+    const stray = await propose([unrelated]);
+    assert.ok(!stray.ok && /another App's project/.test(stray.failure.message), "an image of the UGC project that no linked item holds");
+    const theirs = store.projects.create(createProject({ name: "Their post", appId: SOCIAL_POST_APP.id }, randomUUID(), now(), { ownerId: "team-a" }));
+    const image = (background: string) => sharp({ create: { width: 48, height: 64, channels: 3, background } }).png().toBuffer();
+    const inTheirProject = await importImage(store, { projectId: theirs.id, name: "their-still.png", bytes: await image("#4a5a6a") }, { now: now(), newId: randomUUID });
+    const inTheirLibrary = await importImage(store, { projectId: null, ownerId: "team-a", name: "their-face.png", bytes: await image("#8a6f5a") }, { now: now(), newId: randomUUID });
+    for (const foreign of [inTheirProject, inTheirLibrary]) {
+      assert.equal(foreign.ownerId, "team-a");
+      const other = await propose([foreign.id]);
+      assert.ok(!other.ok && other.failure.code === "not_found", "another owner's image does not exist for this owner, in a project or in the Library");
+    }
+    const mixed = await propose([face, unrelated]);
+    assert.equal(mixed.ok, false, "one stray reference refuses the whole call");
+    assert.equal(store.jobs.listByProject(project.id).length, 0);
+  });
+
+  test("through the port a linked image is only a reference: never a target, nor an asset to refine, redo, approve, archive, or file in a set or product", async () => {
+    const { store, now, tools, ugc, characterId, face, project, post } = await averyFromUgc();
+    await run(tools, "link_library_item", { projectId: project.id, itemId: characterId });
+    const port = pluginPort(tools, pluginScope(socialPostPlugin.id), callTool);
+    const refused = (name: string, input: Record<string, unknown>, pattern: RegExp) =>
+      assert.rejects(port.callTool(name, input), (error: unknown) => error instanceof Error && pattern.test(error.message), `${name} is refused`);
+    const base = { projectId: project.id, capability: "image_edit", recipeId: "mock-image-edit", prompt: "Avery holding the bottle", referenceAssetIds: [face], count: 1 };
+    await refused("propose_candidates", { ...base, target: { kind: "character_reference", characterId, slot: "face" } }, /only at its own content pieces/);
+    // With no project named, a reference falls back to the strict rule.
+    await refused("propose_candidates", { ...base, target: { kind: "loose" }, projectId: undefined }, /another App/);
+    await refused("refine_still", { assetId: face, projectId: project.id, instruction: "Warmer light" }, /another App/);
+    await refused("regenerate_with", { assetId: face, recipeId: "mock-image-edit" }, /another App/);
+    await refused("approve", { kind: "slot", contentId: post.id, slot: "4:5", assetId: face }, /another App/);
+    await refused("archive_asset", { assetId: face }, /another App/);
+    await refused("create_set", { projectId: project.id, set: { name: "Avery's car", imageAssetIds: [face] } }, /another App/);
+    assert.equal(store.assets.getRequired(face).state.state, "active", "the face was not archived");
+    // A product made in the UGC project keeps its own photo when the post re-saves it, and gains no other image.
+    const { product } = await run<{ product: { id: string } }>(tools, "save_product", { product: ridgelineProduct(), projectId: ugc.id });
+    const [photo] = (await generateAssets(store, now, { projectId: ugc.id, target: { kind: "product_image", productId: product.id } })).assetIds;
+    await run(tools, "save_product", { productId: product.id, product: ridgelineProduct([photo]) });
+    await run(tools, "link_library_item", { projectId: project.id, itemId: product.id });
+    await port.callTool("save_product", { productId: product.id, product: { ...ridgelineProduct([photo]), appearance: "a matte dark green 32 oz steel bottle" } });
+    await refused("save_product", { productId: product.id, product: ridgelineProduct([photo, face]) }, /another App/);
+    const stored = store.library.get(product.id);
+    assert.deepEqual(stored?.kind === "product" && stored.imageAssetIds, [photo]);
+
+    const own = await port.callTool<GenerationProposal>("propose_candidates", { ...base, target: { kind: "piece", contentId: post.id, slot: "9:16" } });
+    assert.deepEqual(own.target, { kind: "piece", contentId: post.id, slot: "9:16" });
+    assert.deepEqual(own.references, [{ role: "image1", assetId: face }]);
   });
 });

@@ -1,6 +1,6 @@
 # AI Creator Lab 0.3.1 (draft release notes)
 
-Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0.3.md)): dependency upgrades, the Next.js security fix first (task A22), the Quick Ad fix (task A26), new Router image models with a Seedance fix (task B31), and a recording with cutaways that runs on a real account (transcription, the assistant's guidance, and the fixes its first whole run found). No database migration.
+Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0.3.md)): dependency upgrades, the Next.js security fix first (task A22), the Quick Ad fix (task A26), new Router image models with a Seedance fix (task B31), a recording with cutaways that runs on a real account (transcription, the assistant's guidance, and the fixes its first whole run found), and a gallery of six examples made on a real account, with the fixes those runs found. No database migration.
 
 ## Security
 
@@ -13,11 +13,15 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 - A Quick Ad works on credits alone, as the quickstart says. With a Comfy key its frame and Refine default to GPT Image 2.6 Sunburst and its clip to Kling 3.0 Omni, on Comfy Router; before, they went to Comfy Cloud, which needs a plan.
 - **This costs more if you have a Cloud plan or your own ComfyUI:** the four-second clip now reserves 0.56 USD where it reserved 0.06, a composed frame or a Refine 0.40 where it reserved 0.05, and runs that were free on your own ComfyUI use credits. Set a default in Settings or for the project to keep the old models.
 - What a Quick Ad reserves at Router's prices of December 17, 2026: about 0.59 USD from text and 0.96 composed, for one frame and one clip. Each Refine reserves 0.40 more. It is not always under 1 USD: when Router cannot price the clip (0.64 reserved) the composed path is 1.04, and composed with a Refine it is 1.36, or 1.44 without a clip price.
-- What it is likely to cost: about 0.59 USD from text, about 0.60 composed (well under the 0.96 reserved), and about 0.04 more for each Refine. These come from one measured image of each kind and Router's clip price, not from a whole run.
+- What it is likely to cost: about 0.59 USD from text, about 0.60 composed (well under the 0.96 reserved), and about 0.04 more for each Refine. Two whole runs from text on December 20, 2026 cost 124 and 125 credits (0.59 and 0.60 USD) by the balance; the composed figure still comes from one measured image and Router's clip price.
 - When a Quick Ad's default model cannot run, the step is refused with the reason instead of switching to Comfy Cloud.
 - A line or caption that is too long for a Quick Ad says so, with the limit, instead of "Something went wrong while saving your work."
 - Voice-overs check the sample before spending (task A28). Chatterbox Turbo needs more than 5 seconds (no four-second clip gives that) and used to fail as "a black or empty output" and pay twice. Qwen3-TTS needs the sample's transcript and used to fail with "ref_text is required" after a switch from Chatterbox or on any uploaded recording; the transcript now comes from the sample itself on every path, cards saved before this fix included. Without a chosen model the one that can use the sample is picked and the card says why; otherwise the step is refused with the fix, and the recipe menu shows why a recipe does not fit. An upload of 5 seconds or less cannot be used by either. Audio too short to be speech fails as "returned no speech", with no automatic retry.
 - The quickstart and README give the repository's clone address.
+- A still made with no reference image of the character now describes them from the bible (task C14). Before, a Quick Ad whose character had no locked face drew a stranger: the frame's prompt never said who she was.
+- "Start from this example" carries the example character's wardrobe into the new project (task A30).
+- A Social Post can use a linked Library character's face and a product's photo that were made in another App's project (task A33). Before, its first still was refused.
+- The build reads class names from the app and the workspace packages only (task A37). Before, it read the whole repository folder, and a symlink with an absolute target anywhere in it (in another checkout kept inside the folder, for example) stopped `next build` with a `WasmHash` error that came back after the build cache was cleared.
 
 ## Models
 
@@ -26,6 +30,12 @@ Not released yet. A patch release on top of `v0.3.0` ([RELEASE-0.3.md](RELEASE-0
 - Switching builds: a Nano Banana card admitted on a `develop` build from between B34 and its fix does not resubmit on this one ("already used for a different generation"). No released version is affected.
 - GPT Image 2 and later offer 9:16, 16:9, and 4:5.
 - Seedance 2.5 from a first frame sends an adaptive ratio, which is the only one Router accepts there. Before, every such request was one Router refuses.
+
+## Gallery
+
+- Six examples made on a real account are in `examples/`, in the app's Gallery page, and on the static site: a Quick Ad (125 credits), an Ad from an empty Library (61), a 16:9 Video (50.52), a Short cut from it (63.69), a Social Post in four ratios (22), and an Ad built as a recording with cutaways (91). Each shows its outputs, the models used, what it cost by the credit balance before and after, and what is wrong with it. The creator and the products are invented.
+- Nobody has listened to the examples yet. Every check of their sound was a transcription (the words, in order) or a measurement, so how the voices sound is not known.
+- Outputs show in their own shape, in the app and on the static site: a 16:9 Video is no longer letterboxed into a 9:16 box, and the static page fits a phone (task D18).
 
 ## Recording with cutaways
 
@@ -72,7 +82,7 @@ Known limits of a chained recording, from that run: each segment is its own mode
 
 ## Known limits
 
-The limits in the 0.3.0 notes still apply, except the first-build stop. On the new versions, one real assistant turn, the free backend checks, and one image on Comfy Cloud passed (docs/VERIFICATION.md, 2026-12-13). The Router image and voice calls of 2026-12-17 ran on the new Comfy SDK from the comparison script. No clip, no Router generation through the app, and no whole Quick Ad on its new defaults has been run yet; offline tests cover those.
+The limits in the 0.3.0 notes still apply, except the first-build stop. On the new versions, one real assistant turn, the free backend checks, and one image on Comfy Cloud passed (docs/VERIFICATION.md, 2026-12-13). The Router image and voice calls of 2026-12-17 ran on the new Comfy SDK from the comparison script. A whole Quick Ad on its new defaults ran from a fresh clone on December 20, 2026, and the six gallery examples ran through the app's tools on December 20 and 21 (docs/VERIFICATION.md). What those runs found and this release does not fix: a Short's automatic crop focus can miss the subject, so set the focus by hand and look at the crop before an upscale (task A34); and a talking beat's still can show a phone or a tripod, which a text-guided edit removes (task C16).
 
 ## Upgrading from 0.3.0
 

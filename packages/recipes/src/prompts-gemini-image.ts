@@ -109,7 +109,7 @@ export function geminiStillPrompt(spec: StillSpec): string {
   const { beat, character, product } = spec;
   const look = LOOK[formatOf(spec)];
   const lines: string[] = [OPENINGS[formatOf(spec)][beat.type]];
-  const identity = geminiIdentity(spec);
+  const identity = geminiIdentity(spec) ?? geminiDescribedPerson(spec);
   if (identity) {
     lines.push(identity);
     if (beat.type === "talking") lines.push(look.talking);
@@ -149,6 +149,16 @@ function geminiIdentity(spec: StillSpec): string | undefined {
   if (character.mode === "sheet") return `The person is the one in ${nthImage(character.image)}, the character reference sheet${wearing}. ${sentence(spec.visualCore)}`;
   const body = character.body ? `, with the build of the person in ${nthImage(character.body)}` : "";
   return `The person is the one in ${nthImage(character.face)}${body}${wearing}. ${sentence(spec.visualCore)}`;
+}
+
+/**
+ * The person in words when the visual core puts them in the frame and no image of them exists yet
+ * (a bible and no locked face): the visual core, then the wardrobe.
+ */
+function geminiDescribedPerson(spec: StillSpec): string | undefined {
+  if (!spec.visualCore || spec.character) return undefined;
+  const wearing = spec.wardrobe ? `, wearing ${inline(spec.wardrobe)}` : "";
+  return `${sentence(spec.visualCore)} They are the only person in the frame${wearing}.`;
 }
 
 function geminiSettingAndProduct({ beat, product, set }: StillSpec): string[] {

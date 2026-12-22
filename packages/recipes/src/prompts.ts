@@ -298,18 +298,19 @@ export const RECOMPOSE = [
  * A start-frame prompt for one beat. Reference images are numbered as the tool attaches them: the
  * approved sheet as image 1 (or the face, then the body), then the product, then the set. The
  * framing and the look follow the format (vertical by default); a recompose renders
- * {@link recomposePrompt} instead.
+ * {@link recomposePrompt} instead. A person in the frame with no reference image (a bible and no
+ * locked face) is described from the visual core and the wardrobe.
  */
 export function stillPrompt(parts: StillPromptParts): string {
   if (parts.recompose) return recomposePrompt(parts);
   const { beat, bible, character, product } = parts;
   const format = parts.format ?? "9:16";
-  const lines: string[] = [...stillIdentity(parts)];
+  const lines: string[] = [...stillIdentity(parts), ...stillDescribedPerson(parts)];
   const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
   lines.push(STILL_FRAMING[format][beat.type], sentence(visual));
   lines.push(...stillSettingAndProduct(parts));
   lines.push(onlyDescribedObjects(visual));
-  if (!character && beat.type !== "talking") lines.push("No faces in frame.");
+  if (!character && !bible && beat.type !== "talking") lines.push("No faces in frame.");
   lines.push(STILL_LOOK[format], NO_TEXT);
   if (bible && character) lines.push(...stillPreserve(character));
   return lines.join(" ");
@@ -336,6 +337,17 @@ function stillIdentity({ bible, character, wardrobe }: StillPromptParts): string
   if (character.mode === "sheet") return [sentence(bible.visualCore), `The person shown in the character reference sheet, reference image ${character.image}${wearing}.`];
   const body = character.body ? ` with the build of reference image ${character.body}` : "";
   return [sentence(bible.visualCore), `The person in reference image ${character.face}${body}${wearing}.`];
+}
+
+/**
+ * The person in words when the spec puts them in the frame (the bible is passed) but no image of
+ * them exists yet, as when a linked character has a bible and no locked face: the visual core and
+ * the project wardrobe carry the identity. Nothing when a reference image does.
+ */
+function stillDescribedPerson({ bible, character, wardrobe }: StillPromptParts): string[] {
+  if (!bible || character) return [];
+  const wearing = wardrobe ? `, wearing ${inline(wardrobe)}` : "";
+  return [sentence(bible.visualCore), `The only person in the frame${wearing}.`];
 }
 
 function stillSettingAndProduct({ beat, product, set }: StillPromptParts): string[] {

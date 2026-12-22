@@ -8,7 +8,8 @@
  * A `draft` example has no outputs and no cost: it is a brief and a cast waiting for a real run,
  * and the app and the static site show it as "not yet generated". A `published` example has both.
  * The in-app gallery's "Start from this example" turns an example into an inbound context
- * (`exampleInbound`): the brief and the example's Library items, linked to a new project.
+ * (`exampleInbound`): the brief and the example's Library items, linked to a new project, with
+ * each character's wardrobe on its project link.
  * @packageDocumentation
  */
 import { z } from "zod";
@@ -52,6 +53,7 @@ export type ExampleRecipeChoice = z.infer<typeof ExampleRecipeChoiceSchema>;
 const LibraryKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 export const ExampleLibrarySchema = z
   .object({
+    /** `wardrobe`: what the character wears in this example; "Start from this example" records it on the new project's character link. */
     characters: z.array(z.object({ key: LibraryKeySchema, bible: CharacterBibleFieldsSchema, wardrobe: text(200).optional() }).strict()).max(3).default([]),
     products: z.array(z.object({ key: LibraryKeySchema, product: ProductFieldsSchema.omit({ imageAssetIds: true }) }).strict()).max(3).default([]),
     sets: z.array(z.object({ key: LibraryKeySchema, set: SetFieldsSchema.omit({ imageAssetIds: true }) }).strict()).max(6).default([]),
@@ -144,13 +146,17 @@ export function exampleLibraryItems(example: Pick<GalleryExample, "library">): {
 
 /**
  * The inbound context that starts a project from an example: its brief, the Library items it uses
- * (by the ids they have in this Library, keyed by the example's keys), and the gallery as the source.
+ * (by the ids they have in this Library, keyed by the example's keys), each character's wardrobe
+ * when the example gives one (it lands on the new project's character link), and the gallery as the
+ * source.
  */
 export function exampleInbound(example: Pick<GalleryExample, "id" | "brief" | "library">, libraryIds: Readonly<Record<string, string>>): InboundContextInput {
-  const libraryRefs = exampleLibraryItems(example).map((item) => {
+  const wardrobes = new Map(example.library.characters.flatMap((entry) => (entry.wardrobe ? [[entry.key, entry.wardrobe] as const] : [])));
+  const libraryRefs = exampleLibraryItems(example).map((item): LibraryRef => {
     const id = libraryIds[`${item.kind}:${item.key}`];
     if (!id) throw new Error(`No Library ${item.kind} for ${item.key} in example ${example.id}.`);
-    return { kind: item.kind, id };
+    const wardrobe = item.kind === "character" ? wardrobes.get(item.key) : undefined;
+    return wardrobe ? { kind: "character", id, wardrobe } : { kind: item.kind, id };
   });
   return { brief: example.brief, libraryRefs, source: { kind: "gallery", ref: example.id } };
 }

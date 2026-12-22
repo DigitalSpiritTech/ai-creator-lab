@@ -7,13 +7,15 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
-import { inferPromptStyle } from "@creator-lab/core/catalog";
+import { type PromptStyle, inferPromptStyle } from "@creator-lab/core/catalog";
+import { ShotSpecSchema } from "@creator-lab/core/domain/shot-spec";
 import { defaultRecipes } from "@creator-lab/recipes/defaults";
 import { adapterRecipes } from "@creator-lab/recipes/router-adapters";
 import { H3_PROMPT_LIMIT } from "@creator-lab/recipes/prompts-minimax-h3";
 import { PROMPT_LIMIT, clipPrompt, facePrompt, kreaFacePrompt, stillPrompt } from "@creator-lab/recipes/prompts";
 import { clampWords, h3ClipSpec, renderPrompt, rendersNatively } from "@creator-lab/recipes/render";
 import { RIDGELINE_APPEARANCE } from "./support/domain-fixtures";
+import { fixtureBible } from "./support/prompt-cases";
 import { CLIP_CASES, IMAGE_CASES, IMAGE_STYLES, renderCases, renderSpecs, styleRecipe } from "./support/render-cases";
 
 const workflowsDir = fileURLToPath(new URL("../packages/recipes/workflows/", import.meta.url));
@@ -38,6 +40,10 @@ const EXPECTED: Record<string, string> = {
     "A candid vertical phone photo for a UGC video ad, the start frame of a talking moment. The person is the one in the first image, with the build of the person in the second image, wearing olive utility jacket over a white tee. Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings. They are mid-sentence, talking to a phone camera held at arm's length, with a relaxed, natural expression and lips slightly parted as if speaking. Avery at a kitchen counter, bottle open, condensation. The setting is the place in the fourth image (bright kitchen counter by a window), with the same layout, furniture, and light. The product from the third image, a matte dark green 32 oz insulated steel bottle with a black screw cap, is clearly visible and true to its shape, color, and materials, with a plain, unmarked surface. The frame holds only the objects described here, in natural light with real-world textures, like an unedited photo taken on a phone. The photo itself fills the whole frame, with no camera app interface or phone border. A clean image without added text, captions, logos, or watermarks. Keep the person's face and hair exactly as in the first image. Match the real person's features exactly as photographed.",
   "gemini-image:stillBrollNoProduct":
     "A candid vertical close-up phone photo for a UGC video ad, a detail shot framed on hands and objects. Hands pulling a warm plastic bottle from a hot car console. The setting is a car interior. The product from the first image stays out of this shot. The frame holds only the objects described here, in natural light with real-world textures, like an unedited photo taken on a phone. The photo itself fills the whole frame, with no camera app interface or phone border. A clean image without added text, captions, logos, or watermarks.",
+  "gemini-image:stillTalkingDescribed":
+    "A candid vertical phone photo for a UGC video ad, the start frame of a talking moment. Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings. They are the only person in the frame, wearing olive utility jacket over a white tee. They are mid-sentence, talking to a phone camera held at arm's length, with a relaxed, natural expression and lips slightly parted as if speaking. Avery in the driver's seat holding the bottle, morning light. The setting is a car interior. The product, a matte dark green 32 oz insulated steel bottle with a black screw cap, is clearly visible and true to its shape, color, and materials, with a plain, unmarked surface. The frame holds only the objects described here, in natural light with real-world textures, like an unedited photo taken on a phone. The photo itself fills the whole frame, with no camera app interface or phone border. A clean image without added text, captions, logos, or watermarks.",
+  "gemini-image:stillTalkingDescribedProductPhoto":
+    "A candid vertical phone photo for a UGC video ad, the start frame of a talking moment. Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings. They are the only person in the frame. They are mid-sentence, talking to a phone camera held at arm's length, with a relaxed, natural expression and lips slightly parted as if speaking. Avery at a kitchen counter, bottle open, condensation. The setting is a bright kitchen counter by a window. The product from the first image, a matte dark green 32 oz insulated steel bottle with a black screw cap, is clearly visible and true to its shape, color, and materials, with a plain, unmarked surface. The frame holds only the objects described here, in natural light with real-world textures, like an unedited photo taken on a phone. The photo itself fills the whole frame, with no camera app interface or phone border. A clean image without added text, captions, logos, or watermarks.",
   "gemini-image:stillBrollProduct":
     "A candid vertical close-up phone photo for a UGC video ad, a detail shot framed on hands and objects. The bottle going into a dishwasher rack. The setting is a bright kitchen counter by a window. The product from the first image, a matte dark green 32 oz insulated steel bottle with a black screw cap, is clearly visible and true to its shape, color, and materials, with a plain, unmarked surface. The frame holds only the objects described here, in natural light with real-world textures, like an unedited photo taken on a phone. The photo itself fills the whole frame, with no camera app interface or phone border. A clean image without added text, captions, logos, or watermarks.",
   "gemini-image:stillTextcardSet":
@@ -64,6 +70,10 @@ const EXPECTED: Record<string, string> = {
     "Intended use: the start frame of one beat in a vertical 9:16 UGC video ad, a candid phone photo rather than a studio shot.\nReference images:\n- Image 1: the person's face (identity)\n- Image 2: the person's full body (build)\n- Image 3: product photo; reproduce this exact product\n- Image 4: photo of the real place (bright kitchen counter by a window); match its layout, furniture, and lighting\nScene: the place in Image 4.\nSubject: Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings. This is the person in Image 1 with the build of Image 2, wearing olive utility jacket over a white tee; mid-sentence, talking to a phone camera held at arm's length, relaxed natural expression, mouth slightly open as if speaking.\nAction: Avery at a kitchen counter, bottle open, condensation.\nProduct: a matte dark green 32 oz insulated steel bottle with a black screw cap, the product from Image 3, clearly visible, true to its shape, color, and materials.\nStyle: photorealistic phone photo, natural light, real-world textures, candid UGC look, the photo itself filling the frame.\nConstraints: keep the person's face and hair exactly as in Image 1, matching the real person exactly as photographed; only the objects described; no additional phones or props, and no bottles beyond those described; no text, lettering, or logo on the product; no text, captions, logos, or watermarks; no camera app interface, buttons, icons, or phone frame.",
   "gpt-image:stillBrollNoProduct":
     "Intended use: the start frame of one beat in a vertical 9:16 UGC video ad, a candid phone photo rather than a studio shot.\nReference images:\n- Image 1: product photo, for reference only; the product is not in this shot\nScene: a car interior.\nAction: a close detail shot. Hands pulling a warm plastic bottle from a hot car console.\nStyle: photorealistic phone photo, natural light, real-world textures, candid UGC look, the photo itself filling the frame.\nConstraints: only the objects described; no additional phones or props, and no bottles beyond those described; no faces in frame; no text, lettering, or logo on the product; no text, captions, logos, or watermarks; no camera app interface, buttons, icons, or phone frame.",
+  "gpt-image:stillTalkingDescribed":
+    "Intended use: the start frame of one beat in a vertical 9:16 UGC video ad, a candid phone photo rather than a studio shot.\nScene: a car interior.\nSubject: Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings. The only person in the frame, wearing olive utility jacket over a white tee; mid-sentence, talking to a phone camera held at arm's length, relaxed natural expression, mouth slightly open as if speaking.\nAction: Avery in the driver's seat holding the bottle, morning light.\nProduct: a matte dark green 32 oz insulated steel bottle with a black screw cap, clearly visible, true to its shape, color, and materials.\nStyle: photorealistic phone photo, natural light, real-world textures, candid UGC look, the photo itself filling the frame.\nConstraints: only the objects described; no additional phones or props, and no bottles beyond those described; no text, lettering, or logo on the product; no text, captions, logos, or watermarks; no camera app interface, buttons, icons, or phone frame.",
+  "gpt-image:stillTalkingDescribedProductPhoto":
+    "Intended use: the start frame of one beat in a vertical 9:16 UGC video ad, a candid phone photo rather than a studio shot.\nReference images:\n- Image 1: product photo; reproduce this exact product\nScene: a bright kitchen counter by a window.\nSubject: Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings. The only person in the frame; mid-sentence, talking to a phone camera held at arm's length, relaxed natural expression, mouth slightly open as if speaking.\nAction: Avery at a kitchen counter, bottle open, condensation.\nProduct: a matte dark green 32 oz insulated steel bottle with a black screw cap, the product from Image 1, clearly visible, true to its shape, color, and materials.\nStyle: photorealistic phone photo, natural light, real-world textures, candid UGC look, the photo itself filling the frame.\nConstraints: only the objects described; no additional phones or props, and no bottles beyond those described; no text, lettering, or logo on the product; no text, captions, logos, or watermarks; no camera app interface, buttons, icons, or phone frame.",
   "gpt-image:stillBrollProduct":
     "Intended use: the start frame of one beat in a vertical 9:16 UGC video ad, a candid phone photo rather than a studio shot.\nReference images:\n- Image 1: product photo; reproduce this exact product\nScene: a bright kitchen counter by a window.\nAction: a close detail shot. The bottle going into a dishwasher rack.\nProduct: a matte dark green 32 oz insulated steel bottle with a black screw cap, the product from Image 1, clearly visible, true to its shape, color, and materials.\nStyle: photorealistic phone photo, natural light, real-world textures, candid UGC look, the photo itself filling the frame.\nConstraints: only the objects described; no additional phones or props, and no bottles beyond those described; no faces in frame; no text, lettering, or logo on the product; no text, captions, logos, or watermarks; no camera app interface, buttons, icons, or phone frame.",
   "gpt-image:stillTextcardSet":
@@ -138,6 +148,38 @@ describe("prompt renderers", () => {
     }
     assert.match(cases["minimax-h3:clipTalking"], /says: <d>\[English\] I stopped buying bottled water the day this fit my cup holder\.<\/d>/);
     assert.match(cases["minimax-h3:clipFirstLast"], /^How the reference pictures align with the target video — Picture 1/);
+  });
+
+  test("a person in the frame with no image of them is described from the visual core and the wardrobe, in every still style and format (C14)", () => {
+    const specs = renderSpecs();
+    const { visualCore } = fixtureBible();
+    for (const style of ["standard", ...IMAGE_STYLES] as PromptStyle[]) {
+      for (const format of ["9:16", "16:9"] as const) {
+        for (const name of ["stillTalkingDescribed", "stillTalkingDescribedProductPhoto"]) {
+          const spec = ShotSpecSchema.parse({ ...specs[name], format });
+          const rendered = renderPrompt(spec, styleRecipe(style));
+          assert.ok(rendered.ok && rendered.style === style, `${style}:${format}:${name}`);
+          const label = `${style}:${format}:${name}`;
+          assert.ok(rendered.prompt.includes(visualCore), `${label} carries the visual core verbatim`);
+          assert.match(rendered.prompt, /only person in the frame/, label);
+          assert.doesNotMatch(rendered.prompt, /no faces in frame/i, label);
+          assert.doesNotMatch(rendered.prompt, /character reference sheet|the person in (reference )?image|the person's face|exactly as in/i, `${label} points at no image of the person`);
+          assert.equal(rendered.prompt.includes("olive utility jacket over a white tee"), name === "stillTalkingDescribed", `${label} names the wardrobe only when the spec has one`);
+        }
+      }
+    }
+    assert.match(renderCases()["gpt-image:stillTalkingDescribed"], /^Subject: Avery Lane, .* The only person in the frame, wearing olive utility jacket over a white tee; mid-sentence, talking to a phone camera/m);
+    // The rule follows the visual core: a b-roll beat that puts the person in the frame keeps faces, one that does not drops them.
+    const broll = specs.stillBrollProduct;
+    assert.ok(broll.kind === "still");
+    for (const style of ["standard", "gpt-image"] as PromptStyle[]) {
+      const without = renderPrompt(broll, styleRecipe(style));
+      const withPerson = renderPrompt({ ...broll, visualCore }, styleRecipe(style));
+      assert.ok(without.ok && withPerson.ok);
+      assert.match(without.prompt, /no faces in frame/i, style);
+      assert.doesNotMatch(withPerson.prompt, /no faces in frame/i, style);
+      assert.ok(withPerson.prompt.includes(visualCore), style);
+    }
   });
 
   test("a style without its own renderer for a kind uses the house prompt", () => {

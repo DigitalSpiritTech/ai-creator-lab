@@ -10,7 +10,7 @@
 import { Loader2, Play } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
-import { type GalleryExample, exampleLibraryItems } from "@creator-lab/core/domain/gallery";
+import { type ExampleOutput, type GalleryExample, exampleLibraryItems } from "@creator-lab/core/domain/gallery";
 import type { InboundContextInput } from "@creator-lab/core/domain/inbound";
 import { EmptyState, Notice, PageHeader } from "@/components/shell/page-header";
 import { Badge } from "@creator-lab/ui/badge";
@@ -92,16 +92,7 @@ function ExampleCard({ example }: { example: Listed }) {
         {draft ? (
           <Notice tone="muted">Not yet generated. This example has its brief, recipes, and Library items, but no outputs or cost until it is run on a real Comfy account.</Notice>
         ) : (
-          <div className="flex flex-wrap gap-3">
-            {example.outputs.map((output) =>
-              output.file.endsWith(".mp4") ? (
-                <video key={output.file} src={`/api/gallery/${example.id}/files/${output.file}`} controls preload="metadata" className="aspect-[9/16] w-40 rounded-lg bg-muted" aria-label={output.caption} />
-              ) : (
-                // eslint-disable-next-line @next/next/no-img-element -- example files come from a local route, not the image optimizer
-                <img key={output.file} src={`/api/gallery/${example.id}/files/${output.file}`} alt={output.caption} className="h-40 w-auto rounded-lg bg-muted object-cover" />
-              ),
-            )}
-          </div>
+          <ExampleOutputs exampleId={example.id} outputs={example.outputs} />
         )}
         <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
           <div>
@@ -144,5 +135,45 @@ function ExampleCard({ example }: { example: Listed }) {
         {error ? <Notice>{error}</Notice> : null}
       </CardContent>
     </Card>
+  );
+}
+
+/** Heights in CSS pixels: the export, and the common height every other output shares. */
+export const EXPORT_HEIGHT = 360;
+export const OUTPUT_HEIGHT = 160;
+
+/**
+ * An example's outputs, each in its own shape from its recorded width and height (so nothing
+ * letterboxes and nothing jumps when the file loads). The export comes first at
+ * {@link EXPORT_HEIGHT}; the rest share a common height of {@link OUTPUT_HEIGHT} in their own
+ * wrapping group, widths following their ratios. That group sits beside a tall export when there is
+ * room and below a wide one (or at a phone width). No output is ever wider than its row, so a wide
+ * one narrows, keeping its ratio, instead of overflowing the page.
+ */
+export function ExampleOutputs({ exampleId, outputs }: { exampleId: string; outputs: readonly ExampleOutput[] }) {
+  const lead = outputs.filter((output) => output.kind === "export");
+  const rest = outputs.filter((output) => output.kind !== "export");
+  return (
+    <div className="flex flex-wrap items-start gap-3" data-outputs>
+      {lead.map((output) => <OutputMedia key={output.file} exampleId={exampleId} output={output} height={EXPORT_HEIGHT} />)}
+      {rest.length ? (
+        <div className="flex min-w-[min(16rem,100%)] flex-1 flex-wrap items-start gap-3">
+          {rest.map((output) => <OutputMedia key={output.file} exampleId={exampleId} output={output} height={OUTPUT_HEIGHT} />)}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function OutputMedia({ exampleId, output, height }: { exampleId: string; output: ExampleOutput; height: number }) {
+  const src = `/api/gallery/${exampleId}/files/${output.file}`;
+  const width = Math.round((height * output.width) / output.height);
+  const style = { width: `min(${width}px, 100%)`, aspectRatio: `${output.width} / ${output.height}` };
+  const className = "h-auto max-w-full shrink-0 rounded-lg bg-muted";
+  return output.file.endsWith(".mp4") ? (
+    <video src={src} width={output.width} height={output.height} controls preload="metadata" className={className} style={style} aria-label={output.caption} />
+  ) : (
+    // eslint-disable-next-line @next/next/no-img-element -- example files come from a local route, not the image optimizer
+    <img src={src} alt={output.caption} width={output.width} height={output.height} loading="lazy" className={`${className} object-cover`} style={style} />
   );
 }
