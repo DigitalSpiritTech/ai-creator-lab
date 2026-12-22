@@ -17,6 +17,28 @@ import { VOICE_PROVIDER_LABELS } from "@/lib/client/voices";
 /** An Ad's read and recording as the project view carries them. */
 export type RecordingSummary = NonNullable<ProjectState["summaries"][number]["recording"]>;
 
+/**
+ * The approved recording as the panel reads it. `readVoice` is the voice of the read the approved
+ * recording was made from (D24); it is optional so a view from before the server carried it still
+ * parses, and a missing or null value never stands in for another read's voice.
+ */
+export type RecordingTakeView = RecordingSummary["take"] & { readVoice?: ProviderVoice | null };
+
+/**
+ * How the approved recording relates to the approved read: none approved (`none`), made from this
+ * read (`follows`), made without any read in the video model's own voice (`own_voice`, A42), or made
+ * from an earlier read that is no longer the approved one (`earlier`).
+ */
+export type TakeRelation = "none" | "follows" | "own_voice" | "earlier";
+
+/** The voice of the read an approved recording was made from: its own `readVoice`, or the approved read's when it is that same read. */
+export function takeReadVoice(recording: RecordingSummary): ProviderVoice | null {
+  const take = recording.take as RecordingTakeView;
+  if (take.state !== "approved" || !take.fromRead) return null;
+  if (take.readVoice) return take.readVoice;
+  return take.readAssetId !== null && take.readAssetId === recording.read.assetId ? recording.read.voice : null;
+}
+
 /** How many reads a "Make the read" click proposes, so there is a choice to listen to. */
 export const READ_COUNT = 2;
 
@@ -50,15 +72,22 @@ export type ReadStepState =
   | { kind: "empty"; voice: ProviderVoice | null }
   | { kind: "candidates"; voice: ProviderVoice | null }
   | { kind: "stale"; voice: ProviderVoice | null; staleBeats: number[] }
-  /** `bypassed`: the approved recording was made without the read (in the video model's own voice, A42). */
-  | { kind: "approved"; voice: ProviderVoice | null; readVoice: ProviderVoice | null; bypassed: boolean };
+  /**
+   * `take`: how the approved recording relates to this read; `takeVoice`: the voice of the read it
+   * was made from, when known (null for an earlier read whose voice the view does not carry).
+   */
+  | { kind: "approved"; voice: ProviderVoice | null; readVoice: ProviderVoice | null; take: TakeRelation; takeVoice: ProviderVoice | null };
 
 export function readStepState(recording: RecordingSummary | null | undefined): ReadStepState {
   if (!recording) return { kind: "none" };
   const { read, voice } = recording;
   if (!voice && read.state === "empty") return { kind: "none" };
   if (read.state !== "empty" && read.staleBeats.length) return { kind: "stale", voice, staleBeats: [...read.staleBeats] };
-  if (read.state === "approved") return { kind: "approved", voice, readVoice: read.voice, bypassed: recording.take.state === "approved" && !recording.take.fromRead };
+  if (read.state === "approved") {
+    const take = recording.take;
+    const relation: TakeRelation = take.state !== "approved" ? "none" : !take.fromRead ? "own_voice" : take.readAssetId === read.assetId ? "follows" : "earlier";
+    return { kind: "approved", voice, readVoice: read.voice, take: relation, takeVoice: takeReadVoice(recording) };
+  }
   if (read.state === "open" && read.candidateIds.length) return { kind: "candidates", voice };
   return { kind: "empty", voice };
 }
@@ -92,7 +121,12 @@ export function readStepCopy(state: ReadStepState): { status: string; action: st
         state.voice && state.readVoice && state.voice.id !== state.readVoice.id
           ? ` The character's voice is now ${state.voice.label}; make the read again to use it.`
           : "";
-      const follows = state.bypassed ? " The approved recording does not use it: it was made in the video model's own voice." : " The recording follows it.";
+      const follows =
+        state.take === "own_voice"
+          ? " The approved recording does not use it: it was made in the video model's own voice."
+          : state.take === "earlier"
+            ? ` The approved recording was made from an earlier read${state.takeVoice ? ` in ${voiceOf(state.takeVoice)}` : ""}; making the recording again will use this read.`
+            : " The recording follows it.";
       return { status: `Read approved${made}.${follows}${moved}`, action: "Make another read" };
     }
   }
@@ -117,9 +151,12 @@ export function recordingStepCopy(recording: RecordingSummary | null | undefined
   const voice = recording?.voice ?? null;
   const take = recording?.take;
   const readVoice = state.kind === "approved" ? state.readVoice : null;
+  const earlier = state.kind === "approved" && state.take === "earlier";
+  // The voice of the read the approved recording was made from, never the approved read's unless it is that read.
+  const madeIn = recording ? takeReadVoice(recording) : null;
   let approved: string | null = null;
   if (take?.state === "approved") {
-    if (take.fromRead) approved = `Recording approved: made from the read${readVoice ? ` in ${voiceOf(readVoice)}` : ""}.`;
+    if (take.fromRead) approved = `Recording approved: made from ${earlier ? "an earlier read" : "the read"}${madeIn ? ` in ${voiceOf(madeIn)}` : ""}.`;
     else approved = `Recording approved: it carries the video model's own voice, not a read${voice ? ` in ${voiceOf(voice)}` : ""}.`;
   }
   const another = hasCandidates;
@@ -130,11 +167,14 @@ export function recordingStepCopy(recording: RecordingSummary | null | undefined
     const carried = readVoice ? voiceOf(readVoice) : "the read's voice";
     return {
       // An approved recording made without the read (A42) is not what the read step offers; say how to get back to it.
-      status: state.bypassed
-        ? `The approved recording was made without the read. A recording made from the read carries ${carried} from the first line to the last.`
-        : `The recording follows the approved read, so it carries ${carried} from the first line to the last.`,
+      status:
+        state.take === "own_voice"
+          ? `The approved recording was made without the read. A recording made from the read carries ${carried} from the first line to the last.`
+          : state.take === "earlier"
+            ? `The approved recording was made from an earlier read${madeIn ? ` in ${voiceOf(madeIn)}` : ""}. A recording made from the approved read carries ${carried} from the first line to the last.`
+            : `The recording follows the approved read, so it carries ${carried} from the first line to the last.`,
       approved,
-      primary: another && !state.bypassed ? "Another recording from the read" : "Make the recording from the read",
+      primary: state.take === "earlier" ? "Make the recording again from the approved read" : another && state.take !== "own_voice" ? "Another recording from the read" : "Make the recording from the read",
       secondary: "Make it in the model's own voice instead",
     };
   }

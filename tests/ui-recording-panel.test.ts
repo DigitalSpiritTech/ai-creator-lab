@@ -394,3 +394,77 @@ describe("D23: the read's card says it is sent as written", () => {
     assert.match(promptNote({ spec: { kind: "still" }, promptStyle: "gpt-image" } as never) ?? "", /^Written for /);
   });
 });
+
+describe("D24: the voice of the read an approved recording was made from", () => {
+  /** Sarah's read A made the approved recording; then the voice became Adrian and read B was approved (A archived). */
+  const later = (readVoice?: ProviderVoice | null): RecordingSummary =>
+    ({
+      read: { state: "approved", assetId: READ_B, candidateIds: [READ_B], staleBeats: [], voice: ADRIAN },
+      take: { state: "approved", assetId: TAKE, fromRead: true, readAssetId: READ_A, ...(readVoice !== undefined ? { readVoice } : {}) },
+      voice: ADRIAN,
+    }) as RecordingSummary;
+
+  test("a later read in another voice: the recording is named by its own read's voice and nothing says it follows the new read", () => {
+    const summary = later(SARAH);
+    const state = readStepState(summary);
+    assert.equal(readStepCopy(state).status, "Read approved in Adrian's voice. The approved recording was made from an earlier read in Sarah's voice; making the recording again will use this read.");
+    assert.deepEqual(recordingStepCopy(summary, state, true), {
+      status: "The approved recording was made from an earlier read in Sarah's voice. A recording made from the approved read carries Adrian's voice from the first line to the last.",
+      approved: "Recording approved: made from an earlier read in Sarah's voice.",
+      primary: "Make the recording again from the approved read",
+      secondary: "Make it in the model's own voice instead",
+    });
+    const html = text(panel(summary, { takeApproved: true }));
+    assert.doesNotMatch(html, /The recording follows/);
+    assert.doesNotMatch(html, /made from the read in Adrian's voice/);
+    assert.match(html, /Recording approved: made from an earlier read in Sarah's voice\./);
+  });
+
+  for (const [name, readVoice] of [["null", null], ["missing (a view from before the field)", undefined]] as const) {
+    test(`readVoice ${name}: an earlier read, with no voice named and never the current read's`, () => {
+      const summary = later(readVoice);
+      const state = readStepState(summary);
+      assert.equal(readStepCopy(state).status, "Read approved in Adrian's voice. The approved recording was made from an earlier read; making the recording again will use this read.");
+      const copy = recordingStepCopy(summary, state, true);
+      assert.equal(copy.approved, "Recording approved: made from an earlier read.");
+      assert.equal(copy.status, "The approved recording was made from an earlier read. A recording made from the approved read carries Adrian's voice from the first line to the last.");
+      assert.equal(copy.primary, "Make the recording again from the approved read");
+      assert.doesNotMatch(JSON.stringify(copy) + readStepCopy(state).status, /follows|earlier read in Adrian/);
+    });
+  }
+
+  test("the same read: the wording is unchanged, with or without readVoice", () => {
+    for (const readVoice of [SARAH, undefined]) {
+      const summary = {
+        read: { state: "approved", assetId: READ_A, candidateIds: [READ_A], staleBeats: [], voice: SARAH },
+        take: { state: "approved", assetId: TAKE, fromRead: true, readAssetId: READ_A, ...(readVoice ? { readVoice } : {}) },
+        voice: SARAH,
+      } as RecordingSummary;
+      const state = readStepState(summary);
+      assert.equal(readStepCopy(state).status, "Read approved in Sarah's voice. The recording follows it.");
+      assert.deepEqual(recordingStepCopy(summary, state, true), {
+        status: "The recording follows the approved read, so it carries Sarah's voice from the first line to the last.",
+        approved: "Recording approved: made from the read in Sarah's voice.",
+        primary: "Another recording from the read",
+        secondary: "Make it in the model's own voice instead",
+      });
+    }
+  });
+
+  test("the recording's own read voice wins over the approved read's even when the read is not approved", () => {
+    const summary = { read: { ...EMPTY_READ, state: "open", candidateIds: [READ_B], voice: ADRIAN }, take: { state: "approved", assetId: TAKE, fromRead: true, readAssetId: READ_A, readVoice: SARAH }, voice: ADRIAN } as RecordingSummary;
+    assert.equal(recordingStepCopy(summary, readStepState(summary), true).approved, "Recording approved: made from the read in Sarah's voice.");
+  });
+
+  test("the own-voice case from D23 is as it was", () => {
+    const summary = recording(SARAH, { state: "approved", assetId: READ_A, candidateIds: [READ_A], voice: SARAH }, { state: "approved", assetId: TAKE, fromRead: false });
+    const state = readStepState(summary);
+    assert.equal(readStepCopy(state).status, "Read approved in Sarah's voice. The approved recording does not use it: it was made in the video model's own voice.");
+    assert.deepEqual(recordingStepCopy(summary, state, true), {
+      status: "The approved recording was made without the read. A recording made from the read carries Sarah's voice from the first line to the last.",
+      approved: "Recording approved: it carries the video model's own voice, not a read in Sarah's voice.",
+      primary: "Make the recording from the read",
+      secondary: "Make it in the model's own voice instead",
+    });
+  });
+});
