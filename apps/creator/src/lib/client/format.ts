@@ -98,7 +98,7 @@ export function describeTarget(target: GenerationTarget): string {
     case "piece":
       return `${target.slot} still`;
     case "take":
-      return target.slot === "clip" ? "Talking recording" : "Recording transcript";
+      return target.slot === "clip" ? "Talking recording" : target.slot === "read" ? "The read: every line in one voice" : "Recording transcript";
     case "loose":
       return "Loose generation";
   }

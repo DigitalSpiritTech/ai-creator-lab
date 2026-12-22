@@ -667,6 +667,28 @@ describe("the recipe selector shows what cannot take this sample", () => {
     });
   }
 
+  test("D22: a hosted-voice card's voiceId goes through the route, so cloning recipes are not listed as fitting", async () => {
+    const { project, store } = await studio();
+    process.env.STUDIO_DATA_DIR = store.dataDir;
+    const runtime = await import("@/server/runtime");
+    cleanups.push(() => runtime.closeStore());
+    const route = await import("@/app/api/projects/[id]/recipe-options/route");
+    const ask = async (extra: Record<string, string>) => {
+      const query = new URLSearchParams({ capability: "text_to_speech", references: "0", ...extra });
+      const response = await route.GET(new Request(`http://localhost/api/projects/${project.id}/recipe-options?${query}`), { params: Promise.resolve({ id: project.id }) });
+      assert.equal(response.status, 200);
+      return (await response.json()) as Options;
+    };
+    const hosted = await ask({ voiceId: "933563129e564b19a115bedd57b7406a" });
+    for (const id of RECIPES) {
+      const option = hosted.options.find((entry) => entry.id === id);
+      assert.equal(option?.fits, false, `${id} clones a sample, so it does not fit a read in a hosted voice`);
+      assert.match(option?.reason ?? "", /clones the character's voice sample, and this step reads in the character's hosted voice/);
+    }
+    const plain = await ask({});
+    for (const id of RECIPES) assert.doesNotMatch(plain.options.find((entry) => entry.id === id)?.reason ?? "", /hosted voice/, `${id} without a voice id`);
+  });
+
   test("a card with its own refText fits Qwen3-TTS on an upload", async () => {
     const { sample, ok, project } = await studio();
     const voiceAssetId = await sample(4.99, false);

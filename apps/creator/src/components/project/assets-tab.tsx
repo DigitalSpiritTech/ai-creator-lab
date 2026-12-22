@@ -16,6 +16,7 @@ import { PhotoUpload } from "@/components/references/photo-upload";
 import { ProviderVoiceControl } from "@/components/references/provider-voice";
 import { ReferenceSlot } from "@/components/references/reference-slot";
 import { approveOwnSheet } from "@/lib/client/references";
+import { voiceSampleLine } from "@/lib/client/voices";
 import { AssetMedia, AssetThumb } from "@/components/media/asset-media";
 import { pendingTiles, useProject } from "@/components/project/project-context";
 import { SheetChecklist, sheetChecklist } from "@/components/project/sheet-checklist";
@@ -275,7 +276,7 @@ function VoiceSlot({ character }: { character: CharacterItem }) {
     <div className="space-y-2 rounded-lg border border-dashed p-3" data-testid="voice-slot">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-xs font-medium">Voice sample</h3>
-        <span className="text-[11px] text-muted-foreground">Voice-overs on b-roll beats are read in this voice.</span>
+        <span className="text-[11px] text-muted-foreground">{voiceSampleLine(character.bible.references.providerVoice)}</span>
       </div>
       {voice ? <AssetMedia asset={voice} className="max-w-md" /> : <p className="text-xs text-muted-foreground">No voice sample yet. The first voice-over lifts it from the first approved talking clip, or upload a recording of the creator.</p>}
       <div className="flex flex-wrap items-center gap-2">

@@ -1,6 +1,7 @@
 /**
  * What the proposal card's recipe selector lists (`recipe_options`): recipes available on the
- * configured backends for a capability, reference count, aspect ratio, and voice sample, or for the
+ * configured backends for a capability, reference count, aspect ratio, and voice sample or hosted
+ * voice, or for the
  * job behind a candidate.
  * @packageDocumentation
  */
@@ -20,6 +21,8 @@ const QuerySchema = z.object({
   assetId: IdSchema.optional(),
   voiceAssetId: IdSchema.optional(),
   refTextGiven: z.literal("1").transform(() => true).optional(),
+  /** The hosted voice a voice-over is read in (the proposal's slots.voiceId); the tool checks it. */
+  voiceId: z.string().trim().min(1).max(200).optional(),
 });
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {

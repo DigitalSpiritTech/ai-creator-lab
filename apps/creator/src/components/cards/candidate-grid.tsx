@@ -37,13 +37,15 @@ export interface CandidateGridProps {
   /** The tiles' shape: vertical 9:16 (the default) or horizontal 16:9 for a Video's stills and clips. */
   format?: ContentFormat;
   className?: string;
+  /** The id of a message about approving (such as a refusal), tied to each Approve button. */
+  approveDescribedBy?: string;
 }
 
 function tileClass(format: ContentFormat): string {
   return format === "16:9" ? "aspect-video" : "aspect-[9/16] max-h-64";
 }
 
-export function CandidateGrid({ assets, approvedId, approveLabel = "Approve", onApprove, inspection, pending = [], extra, compact = false, format = "9:16", className }: CandidateGridProps) {
+export function CandidateGrid({ assets, approvedId, approveLabel = "Approve", onApprove, inspection, pending = [], extra, compact = false, format = "9:16", className, approveDescribedBy }: CandidateGridProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [viewing, setViewing] = useState<Asset | null>(null);
   if (assets.length === 0 && pending.length === 0) return null;
@@ -63,6 +65,7 @@ export function CandidateGrid({ assets, approvedId, approveLabel = "Approve", on
             onApprove={onApprove}
             extra={extra?.(asset)}
             format={format}
+            approveDescribedBy={approveDescribedBy}
           />
         ))}
       </div>
@@ -111,6 +114,7 @@ function CandidateCard({
   onApprove,
   extra,
   format,
+  approveDescribedBy,
 }: {
   asset: Asset;
   approved: boolean;
@@ -121,6 +125,7 @@ function CandidateCard({
   onApprove?: (asset: Asset) => Promise<void>;
   extra?: React.ReactNode;
   format: ContentFormat;
+  approveDescribedBy?: string;
 }) {
   const { refresh, propose, notify } = useProject();
   const [busy, setBusy] = useState<string | null>(null);
@@ -175,7 +180,7 @@ function CandidateCard({
             {selected ? "Selected" : "Select"}
           </Button>
           {onApprove && !approved ? (
-            <Button size="xs" disabled={busy !== null} onClick={() => void act("approve", () => onApprove(asset))}>
+            <Button size="xs" disabled={busy !== null} aria-describedby={approveDescribedBy} onClick={() => void act("approve", () => onApprove(asset))}>
               <Check /> {approveLabel}
             </Button>
           ) : null}

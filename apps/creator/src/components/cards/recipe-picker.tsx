@@ -20,7 +20,7 @@ import { PROMPT_STYLE_LABELS } from "@creator-lab/core/catalog/prompt-style";
 export function useRecipeOptions(projectId: string | undefined, query: RecipeOptionsQuery, enabled: boolean) {
   const [view, setView] = useState<RecipeOptionsView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const key = "assetId" in query ? `asset:${query.assetId}` : `${query.capability}:${query.references}:${query.aspectRatio ?? ""}:${query.voiceAssetId ?? ""}:${query.refTextGiven ?? ""}`;
+  const key = "assetId" in query ? `asset:${query.assetId}` : `${query.capability}:${query.references}:${query.aspectRatio ?? ""}:${query.voiceAssetId ?? ""}:${query.refTextGiven ?? ""}:${query.voiceId ?? ""}`;
   const load = useCallback(async () => {
     if (!enabled || !projectId) return;
     try {

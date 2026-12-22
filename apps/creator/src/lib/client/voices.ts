@@ -124,3 +124,12 @@ function fieldOf(path: string | undefined): VoiceErrorField {
   if (path === "voice.label") return "label";
   return null;
 }
+
+/**
+ * What the voice sample is used for. Without a hosted voice, voice-overs are cloned from it; with one,
+ * they are read in the hosted voice while it can run (a Comfy key), and the sample is the fallback.
+ */
+export function voiceSampleLine(hosted: ProviderVoice | null | undefined): string {
+  if (!hosted) return "Voice-overs on b-roll beats are read in this voice.";
+  return `With a Comfy key, voice-overs are read in ${hosted.label}, the hosted voice below; this sample is cloned only when that voice cannot run.`;
+}
