@@ -103,6 +103,12 @@ const TITLES: Record<string, (input: Dict, output: Dict) => string> = {
     return `Cut the Short${title ? ` ${title}` : ""} from the Video${beats ? `, ${beats} beat${beats === 1 ? "" : "s"}` : ""}${upscales ? `, ${upscales} upscale${upscales === 1 ? "" : "s"} to approve` : ""}`;
   },
   set_reframe: (input) => join(["Moved the vertical crop", beat(input)]).replace(" · ", " for "),
+  set_character_voice: (input, output) => {
+    const name = str(dict(dict(output.character).bible).name);
+    const whose = name ? `${name}'s voice` : "the character's voice";
+    const label = str(dict(input.voice).label);
+    return input.voice === null ? `Cleared ${whose}` : `Set ${whose}${label ? ` to ${label}` : ""}`;
+  },
   generate_take: () => "Proposed the full talking recording",
   transcribe_take: () => "Proposed a transcription of the recording",
   save_edl: (input, output) => {

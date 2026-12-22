@@ -181,6 +181,11 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     "Move the 9:16 crop of a reframed beat in a Short: contentId is the Short, focusX from 0 (left edge) to 1 (right edge), 0.5 the center. Also sets a crop on a Short beat whose approved clip is still horizontal but has none. Refused on a vertical clip and on a Video's beats. Nothing is generated.",
     'Example: the user says "beat 2 cuts off her hand on the right", so move its focusX a little right.',
   ].join(" "),
+  set_character_voice: [
+    'Set the hosted voice a Library character\'s spoken lines are read in: voice { provider: "fishaudio", id, label }, with the id exactly as the user or the voice list gives it and label the name they know it by; voice null clears it. Nothing is generated or spent, and the bible and the voice sample stay as they are.',
+    "Never invent a voice id. Use one the user pasted or one from a list of voices the app shows.",
+    'Example: the user pastes a Fish Audio voice id and says "call it Sarah", so pass that id with label Sarah.',
+  ].join(" "),
 };
 
 /**

@@ -1,5 +1,5 @@
 /**
- * The domain tool registry. The agent loop and the MCP server read this one list: the 39 core
+ * The domain tool registry. The agent loop and the MCP server read this one list: the 40 core
  * roster tools, then the tools content plugins register (named with their plugin's id as a prefix,
  * `<plugin_id>_<action>`), each offered to the assistant only in projects of its own content type.
  * @packageDocumentation
@@ -30,6 +30,7 @@ import {
   saveCharacterBible,
   saveProduct,
   selectReference,
+  setCharacterVoice,
   unlinkLibraryItem,
 } from "@/server/tools/library";
 import { recipeOptions, regenerateWith, rerenderProposal, setRecipePreferenceTool } from "@/server/tools/overrides";
@@ -56,7 +57,8 @@ export { type TranscriptionAvailability, transcriptionAvailability } from "@/ser
  * the document tools list_document_versions and restore_document_version, the model override
  * tools set_recipe_preference and regenerate_with, start_quick_ad (the Quick Ad, v0.2 F11), and the
  * take-then-cutaways tools generate_take, transcribe_take, and save_edl (v0.2 F5), and the Shorts
- * tools derive_short and set_reframe (F14).
+ * tools derive_short and set_reframe (F14), and set_character_voice (a Library character's hosted
+ * voice, A39).
  */
 export const TOOLS: readonly Tool[] = [
   getProjectState,
@@ -98,6 +100,7 @@ export const TOOLS: readonly Tool[] = [
   saveEdl,
   deriveShortTool,
   setReframeTool,
+  setCharacterVoice,
 ];
 
 /**
@@ -145,6 +148,7 @@ export const WORKSPACE_TOOL_NAMES: readonly string[] = [
   "unlink_library_item",
   "archive_library_item",
   "create_set",
+  "set_character_voice",
   "list_document_versions",
   "restore_document_version",
   "set_recipe_preference",

@@ -101,7 +101,7 @@ export const listDocumentVersions = defineTool({
 export const restoreDocumentVersion = defineTool({
   name: "restore_document_version",
   description:
-    "Restore an earlier version of a document: its content is saved again as the newest version, through the same rules as an edit, and every later step reads it. A restored bible keeps the locked face, body, and voice; a restored product card keeps only photos that are still active; a restored script withdraws approvals the way an edit would. Refused when that version is already current. Nothing is deleted, so a restore can itself be undone by restoring the version before it.",
+    "Restore an earlier version of a document: its content is saved again as the newest version, through the same rules as an edit, and every later step reads it. A restored bible keeps the locked face, body, and voice sample, and the provider voice; a restored product card keeps only photos that are still active; a restored script withdraws approvals the way an edit would. Refused when that version is already current. Nothing is deleted, so a restore can itself be undone by restoring the version before it.",
   input: ListInputSchema.extend({ version: z.number().int().positive() }).strict(),
   output: z.object({
     document: DocumentVersionSchema,

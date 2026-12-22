@@ -15,6 +15,7 @@ import {
   ProductItemSchema,
   LibraryItemSchema,
   ProjectLinkSchema,
+  ProviderVoiceSchema,
   type SetItem,
   SetFieldsSchema,
   SetItemSchema,
@@ -27,6 +28,7 @@ import {
   linkToProject,
   reviseCharacterBible,
   setCharacterReference,
+  setProviderVoice,
   updateProduct,
 } from "@creator-lab/core/domain/library";
 import { bibleContent, productContent } from "@creator-lab/core/domain/document";
@@ -105,6 +107,30 @@ export const selectReference = defineTool({
       const character = store.library.update(setCharacterReference(current, input.slot, asset, time)) as CharacterItem;
       const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, jobSiblings(store, asset), time) : [];
       return { character, archivedAssetIds };
+    }),
+});
+
+export const setCharacterVoice = defineTool({
+  name: "set_character_voice",
+  description:
+    "Set the hosted voice a Library character's lines are read in ({ provider: \"fishaudio\", id, label }: the provider's voice id and the name a person sees), or clear it with voice null. Nothing is generated and nothing is spent. The bible and the voice sample are not changed; setting the voice the character already has changes nothing.",
+  input: z
+    .object({
+      characterId: IdSchema,
+      voice: ProviderVoiceSchema.nullable().describe("The voice, or null to clear it."),
+      revision: RevisionSchema.optional().describe("The character revision you read; omit to overwrite."),
+    })
+    .strict(),
+  output: z.object({ character: CharacterItemSchema }),
+  run: (context, input) =>
+    context.store.transaction(() => {
+      const { store, now } = context;
+      // Another owner's item is not found, as on the inbound path and the plugin port.
+      if (store.library.getRequired(input.characterId).ownerId !== ownerOf(context)) fail("not_found", "This Library item could not be found.");
+      const current = requireCharacter(store, input.characterId);
+      checkRevision(current.revision, input.revision, "character");
+      const next = setProviderVoice(current, input.voice, now());
+      return { character: next === current ? current : (store.library.update(next) as CharacterItem) };
     }),
 });
 

@@ -121,7 +121,7 @@ describe("Social Post exists only as a plugin", () => {
     assert.deepEqual(serverPlugins.tools(SOCIAL_POST_CONTENT_TYPE).map((tool) => tool.name), Object.values(SOCIAL_POST_TOOLS));
     assert.ok(serverPlugins.pieceType(socialPostPlugin.contentTypes[0].pieceType));
     assert.ok(serverPlugins.assistant(SOCIAL_POST_CONTENT_TYPE)?.systemPrompt.includes("no video"));
-    assert.equal(TOOLS.length, 39, "the core roster: the 33 tools, start_quick_ad (F11), generate_take, transcribe_take, save_edl (F5), and derive_short, set_reframe (F14)");
+    assert.equal(TOOLS.length, 40, "the core roster: the 33 tools, start_quick_ad (F11), generate_take, transcribe_take, save_edl (F5), derive_short, set_reframe (F14), and set_character_voice (A39)");
     assert.deepEqual(PLUGIN_TOOLS.map((tool) => tool.name), Object.values(SOCIAL_POST_TOOLS));
   });
 
@@ -130,7 +130,7 @@ describe("Social Post exists only as a plugin", () => {
     const shorts = ["derive_short", "set_reframe"];
     assert.deepEqual(agentToolsFor("ad").map((tool) => tool.name), AGENT_TOOLS.map((tool) => tool.name).filter((name) => !shorts.includes(name)));
     const post = agentToolsFor(SOCIAL_POST_CONTENT_TYPE).map((tool) => tool.name);
-    for (const name of ["get_project_state", "save_brief", "link_library_item", "propose_candidates", "approve", "archive_asset", "list_document_versions", "restore_document_version", ...Object.values(SOCIAL_POST_TOOLS)]) {
+    for (const name of ["get_project_state", "save_brief", "link_library_item", "set_character_voice", "propose_candidates", "approve", "archive_asset", "list_document_versions", "restore_document_version", ...Object.values(SOCIAL_POST_TOOLS)]) {
       assert.ok(post.includes(name), `${name} is offered`);
     }
     for (const name of ["save_script", "plan_shots", "compose_still", "generate_clip", "assemble_ad", "delete_asset_everywhere", "submit_proposal"]) {
