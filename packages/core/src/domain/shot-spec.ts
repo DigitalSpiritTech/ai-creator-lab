@@ -160,7 +160,7 @@ const ClipSpecSchema = z
  * The voice a beat's read is made in (A53): the hosted voice by provider, id, and label, or a clone
  * of a voice sample by its asset id. Set on an episode's reads only.
  */
-const ReadVoiceSchema = z.discriminatedUnion("kind", [
+export const ReadVoiceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("hosted"), provider: z.string().min(1).max(40), id: z.string().min(1).max(200), label: text(120) }).strict(),
   z.object({ kind: z.literal("sample"), assetId: IdSchema }).strict(),
 ]);

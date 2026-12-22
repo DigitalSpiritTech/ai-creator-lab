@@ -104,11 +104,18 @@ export interface SpeakerVoice {
   sampleAssetId: string | null;
 }
 
-/** The beat a read is compared with: its number, its line, and its speaker (resolved, by id and name, with the speaker's voice when known). */
+/**
+ * The beat a read is compared with: its number, its line, and its speaker (resolved, by id and name,
+ * with the speaker's voice when known). For an episode's b-roll or text-card beat with a line (A55),
+ * `voiceOver` is set: the read is that beat's off-screen voice-over, its speaker is who reads it
+ * (`speakerNamed` false when the beat names none and the project's first character reads it, or
+ * null when the project has no character to read it), and the sentences say "voice-over".
+ */
 export interface BeatNow {
   index: number;
   spokenLine: string;
   speaker: { id: string; name: string; voice?: SpeakerVoice } | null;
+  voiceOver?: { speakerNamed: boolean };
 }
 
 /**
@@ -141,15 +148,24 @@ function voiceNowLabel(now: SpeakerVoice, name: string): string {
  * the beat's line in its speaker's voice. `nameOf` names the speaker it was read for.
  */
 export function beatReadProblem(read: BeatRead, beat: BeatNow, nameOf: (id: string) => string): string | null {
-  const again = `Make a new read of beat ${beat.index} (generate_voice_over with beatIndex ${beat.index}) and approve it.`;
+  const n = beat.index;
+  const what = beat.voiceOver ? "voice-over" : "read";
+  const again = beat.voiceOver ? `Make the voice-over again (generate_voice_over with beatIndex ${n}) and approve it.` : `Make a new read of beat ${n} (generate_voice_over with beatIndex ${n}) and approve it.`;
   if (normalized(read.line) !== normalized(beat.spokenLine)) {
-    return `Beat ${beat.index}'s read says "${normalized(read.line)}", and its line is now "${normalized(beat.spokenLine)}", so the read no longer matches the script. ${again}`;
+    return `Beat ${n}'s ${what} says "${normalized(read.line)}", and its line is now "${normalized(beat.spokenLine)}", so the ${what} no longer matches the script. ${again}`;
+  }
+  // A voice-over whose reader is gone (the project links no character now, A55).
+  if (beat.voiceOver && read.speakerId && !beat.speaker) {
+    return `Beat ${n}'s voice-over is in ${nameOf(read.speakerId)}'s voice, and no character of the project reads beat ${n} now. Link a character (link_library_item), then make the voice-over again (generate_voice_over with beatIndex ${n}) and approve it.`;
   }
   if (read.speakerId && beat.speaker && read.speakerId !== beat.speaker.id) {
-    return `Beat ${beat.index}'s read is in ${nameOf(read.speakerId)}'s voice, and beat ${beat.index} is now spoken by ${beat.speaker.name}. ${again}`;
+    if (beat.voiceOver && !beat.voiceOver.speakerNamed) {
+      return `Beat ${n}'s voice-over is in ${nameOf(read.speakerId)}'s voice, and beat ${n} names no speaker, so it is now read by ${beat.speaker.name}, the project's first character. ${again}`;
+    }
+    return `Beat ${n}'s ${what} is in ${nameOf(read.speakerId)}'s voice, and beat ${n} is now spoken by ${beat.speaker.name}. ${again}`;
   }
   const changed = read.voice && beat.speaker?.voice ? voiceChange(read.voice, beat.speaker.name, beat.speaker.voice) : null;
-  if (changed) return `Beat ${beat.index}'s read ${changed}, so the read no longer matches ${beat.speaker!.name}'s voice. ${again}`;
+  if (changed) return `Beat ${n}'s ${what} ${changed}, so the ${what} no longer matches ${beat.speaker!.name}'s voice. ${again}`;
   return null;
 }
 
@@ -158,14 +174,15 @@ export function beatReadProblem(read: BeatRead, beat: BeatNow, nameOf: (id: stri
  * twin of `staleCardMessage`); null when the card's line and speaker are the beat's. Checked at
  * submit, before anything is reserved or sent.
  */
-export function staleBeatCardMessage(kind: "read" | "clip", card: { line: string; speakerId?: string; voice?: ReadVoice }, beat: BeatNow, nameOf: (id: string) => string): string | null {
-  const what = kind === "read" ? "read" : "clip";
-  const again = kind === "read" ? `Propose the read again (generate_voice_over with beatIndex ${beat.index})` : `Propose the clip again (generate_clip with beatIndex ${beat.index})`;
+export function staleBeatCardMessage(kind: "read" | "clip" | "voice-over", card: { line: string; speakerId?: string; voice?: ReadVoice }, beat: BeatNow, nameOf: (id: string) => string): string | null {
+  const what = kind;
+  const again = kind === "clip" ? `Propose the clip again (generate_clip with beatIndex ${beat.index})` : `Propose the ${what} again (generate_voice_over with beatIndex ${beat.index})`;
   if (normalized(card.line) !== normalized(beat.spokenLine)) {
     return `This ${what} card for beat ${beat.index} was made for the line as it was before it changed, so it no longer matches the script. ${again}; nothing was spent on this card.`;
   }
   if (card.speakerId && beat.speaker && card.speakerId !== beat.speaker.id) {
-    return `This ${what} card for beat ${beat.index} was made for ${nameOf(card.speakerId)}, and beat ${beat.index} is now spoken by ${beat.speaker.name}. ${again}; nothing was spent on this card.`;
+    const now = beat.voiceOver && !beat.voiceOver.speakerNamed ? `names no speaker, so it is now read by ${beat.speaker.name}, the project's first character` : `is now spoken by ${beat.speaker.name}`;
+    return `This ${what} card for beat ${beat.index} was made for ${nameOf(card.speakerId)}, and beat ${beat.index} ${now}. ${again}; nothing was spent on this card.`;
   }
   // A read card made in a voice the speaker no longer has (A53).
   if (card.voice && beat.speaker?.voice && voiceChange(card.voice, beat.speaker.name, beat.speaker.voice)) {

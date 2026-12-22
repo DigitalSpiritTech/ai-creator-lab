@@ -19,7 +19,7 @@ import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
 import { assertReadMatches, assertRecordingMatches, pieceScript } from "@/server/tools/read";
-import { assertBeatReadMatches, beatNow, beatReadOf, characterName, clipReadProblem, isEpisodeTalking } from "@/server/tools/beat-read";
+import { assertBeatReadMatches, beatNow, beatReadOf, characterName, clipReadProblem, isEpisodeTalking, isEpisodeVoiceOver, voiceOverProblem } from "@/server/tools/beat-read";
 import { defineTool } from "@/server/tools/registry";
 import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
 
@@ -110,9 +110,15 @@ export const approve = defineTool({
       // longer has is never approved, nor a clip made from another read than the beat's approved one.
       const beat = content.type === "episode" && (input.kind === "voice" || input.kind === "clip") ? pieceScript(store, content).beats[input.beatIndex! - 1] : undefined;
       const talking = !!beat && isEpisodeTalking(content, beat);
-      if (talking && input.kind === "voice") refuseArchivedRead(store, content, beat!, input.assetId);
+      // A b-roll or text-card beat's off-screen voice-over, judged the same way (A55).
+      const voiceOver = input.kind === "voice" && !!beat && isEpisodeVoiceOver(content, beat);
+      if ((talking || voiceOver) && input.kind === "voice") refuseArchivedRead(store, content, beat!, input.assetId);
       const asset = requireActiveAsset(store, input.assetId, [...kinds]);
       if (talking && input.kind === "voice") assertBeatReadMatches(store, content, beat!, asset);
+      if (voiceOver) {
+        const problem = voiceOverProblem(store, content, beat!, asset);
+        if (problem) fail("conflict", problem);
+      }
       if (talking && input.kind === "clip") {
         const problem = clipReadProblem(store, content, beat!, asset);
         if (problem) fail("conflict", problem);
@@ -224,6 +230,9 @@ function refuseArchivedRead(store: Store, content: ContentPiece, beat: Beat, ass
     problem = read ? beatReadProblem(read, beatNow(store, content.projectId, beat), characterName(store)) : null;
   } catch {
     problem = null;
+  }
+  if (beat.type !== "talking") {
+    fail("conflict", problem ? `This voice-over is archived and no longer matches beat ${n}. ${problem}` : `This voice-over of beat ${n} is archived. Restore it first (archive_asset with restore true, or on the Archive page), then approve it, or make a new one (generate_voice_over with beatIndex ${n}).`);
   }
   fail("conflict", problem ? `This read is archived and no longer matches beat ${n}. ${problem}` : `This read of beat ${n} is archived. Restore it first (archive_asset with restore true, or on the Archive page), then approve it, or make a new read (generate_voice_over with beatIndex ${n}).`);
 }

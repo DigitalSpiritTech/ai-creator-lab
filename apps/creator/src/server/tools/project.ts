@@ -51,7 +51,7 @@ import { RecordingViewSchema, recordingView } from "@/server/tools/read";
 import { castMembers, libraryLookup, linkedCharacters } from "@/server/tools/cast";
 import { projectPieceType } from "@/server/tools/script";
 import { OutlineEpisodeViewSchema, ScriptEpisodeViewSchema, outlineViews } from "@/server/tools/outline";
-import { BeatVoiceViewSchema, type WouldRead, beatVoiceViews, episodeLength } from "@/server/tools/beat-read";
+import { BeatVoiceViewSchema, VoiceOverViewSchema, type WouldRead, beatVoiceViews, episodeLength, voiceOverViews } from "@/server/tools/beat-read";
 import { wouldReadIn } from "@/server/tools/voice";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
@@ -84,6 +84,12 @@ export const PieceSummarySchema = z.object({
    * the read (and in whose voice). Set by get_project_state on episodes only.
    */
   beatVoices: z.array(BeatVoiceViewSchema).optional(),
+  /**
+   * An episode's b-roll and text-card beats with a line (A55), in beat order: each beat's reader (its
+   * speaker, or the project's first character when it names none), its voice-over's state, the voice
+   * it was made in, and whether it still matches. Set by get_project_state on episodes only.
+   */
+  voiceOvers: z.array(VoiceOverViewSchema).optional(),
 });
 export type PieceSummary = z.infer<typeof PieceSummarySchema>;
 
@@ -122,7 +128,7 @@ async function withBeatVoices(context: ToolContext, contents: ContentPiece[], su
         voices.set(character.id, known);
         return known;
       });
-      return { ...summary, beatVoices };
+      return { ...summary, beatVoices, voiceOvers: voiceOverViews(store, content, script) };
     }),
   );
 }
