@@ -6,7 +6,10 @@
  * with one gain (a limiter only for the peaks), AAC, and the join with hard cuts. End to end with
  * the mock voice and the mock speech to video model: the proposal, the chain, the finished
  * recording (every cut in a silence of the read, AAC sound matching the read, at the target level),
- * the project view, and the old path without a read. No provider is called.
+ * the project view, and the old path without a read. A42: an image to video model chosen for the
+ * run makes the recording without the read (the read stays approved), and on a recording made from a
+ * read a black segment is retried once and the whole recording is reserved before segment 1. No
+ * provider is called.
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -22,11 +25,20 @@ import type { ContentPiece } from "@creator-lab/core/domain/content";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import type { ProviderVoice } from "@creator-lab/core/domain/library";
 import type { BeatInput } from "@creator-lab/core/domain/script";
-import { ffmpegPath } from "@creator-lab/executors/media";
+import type { Recipe } from "@creator-lab/core/catalog";
+import type { Executor, ExecutorSet } from "@creator-lab/executors";
+import { MockExecutor } from "@creator-lab/executors";
+import { failJob, jobError } from "@creator-lab/executors/jobs";
+import { EMPTY_OUTPUT_CODE, EMPTY_OUTPUT_MESSAGE, EMPTY_OUTPUT_NOTICE, ffmpegPath } from "@creator-lab/executors/media";
+import { currentSpendPolicy } from "@creator-lab/executors/spend";
+import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
+import { retryRequestId } from "@/server/generation/run";
 import { resolveMediaPath } from "@/server/media/paths";
 import { writeSecrets } from "@/server/secrets";
 import { READ_LOUDNESS, READ_TRUE_PEAK, audioCodecOf, joinCuts, levelRead, measureLoudness, readPauses } from "@/server/media/read";
 import { type ToolContext, callTool, createGenerationContext } from "@/server/tools";
+import { OWN_VOICE_LEAD } from "@/server/tools/cutaways";
+import { runDeps } from "@/server/tools/proposals";
 import type { PieceSummary } from "@/server/tools/project";
 import { averyBible, clock, generateAssets, seedProject, tempStore } from "./support/domain-fixtures";
 
@@ -394,5 +406,179 @@ describe("generate_take from an approved read", () => {
     assert.equal(preferred.ok && (preferred.output as GenerationProposal).recipeId, "mock-speech-to-video", "the project's preference comes first");
     const piece = s.store.content.getRequired(s.contentId) as ContentPiece;
     assert.equal(piece.read.state, "approved");
+  });
+});
+
+describe("a recording in the video model's own voice while a read is approved (A42)", () => {
+  async function withRead() {
+    const s = await studio(THREE);
+    const [readId] = await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    await s.ok("approve", { kind: "read", contentId: s.contentId, assetId: readId });
+    return { ...s, readId };
+  }
+
+  test("an image to video model chosen for the run makes the recording as before, says it does not use the read, and the read stays approved", async () => {
+    const s = await withRead();
+    const proposal = await s.ok("generate_take", { contentId: s.contentId, recipeId: "mock-image-to-video" });
+    assert.equal(proposal.capability, "image_to_video");
+    assert.equal(proposal.recipeId, "mock-image-to-video");
+    assert.deepEqual(proposal.references.map((reference) => reference.role), ["image1"], "the read is not a reference");
+    assert.equal(proposal.durationSeconds, 12, "as long as the beats, not the read");
+    assert.equal(
+      OWN_VOICE_LEAD,
+      "This recording will carry the video model's own voice and will not use the approved read. The read stays approved: to make the recording from it, propose the recording again without choosing a model.",
+    );
+    assert.ok(proposal.estimate.note.startsWith(OWN_VOICE_LEAD), proposal.estimate.note);
+    assert.match(proposal.estimate.note, /Chained recording: 3 segments/);
+    assert.doesNotMatch(proposal.estimate.note, /Recording from the approved read|make the read first|approve one of the reads/);
+
+    const [takeId] = await s.submit(proposal);
+    const chain = s.store.chains.listByProject(s.project.id).find((entry) => entry.outputAssetId === takeId)!;
+    assert.equal(chain.join, undefined, "the crossfade path, as before reads");
+    assert.equal(chain.spine, null);
+    await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: takeId });
+    const view = (await s.summary()).recording!;
+    assert.deepEqual(view.take, { state: "approved", assetId: takeId, fromRead: false, readAssetId: null });
+    assert.equal(view.read.state, "approved");
+    assert.equal(view.read.assetId, s.readId, "the read stays approved");
+    assert.equal(s.store.content.getRequired(s.contentId).read.state, "approved");
+    assert.equal(s.store.assets.getRequired(s.readId).state.state, "active");
+
+    // Leaving the model out makes the recording from the read again, exactly as in A41.
+    const again = await s.ok("generate_take", { contentId: s.contentId });
+    assert.equal(again.capability, "speech_to_video");
+    assert.deepEqual(again.references.map((reference) => reference.role), ["image1", "voice"]);
+    assert.ok(!again.estimate.note.includes(OWN_VOICE_LEAD));
+  });
+
+  test("only the per-run choice does it: a project preference or Settings default for image to video does not, nor a speech to video model", async () => {
+    const s = await withRead();
+    await s.ok("set_recipe_preference", { projectId: s.project.id, capability: "image_to_video", recipeId: "mock-image-to-video" });
+    s.store.workspace.update({ defaultRecipes: { image_to_video: "mock-image-to-video" } }, s.now());
+    const preferred = await s.ok("generate_take", { contentId: s.contentId });
+    assert.equal(preferred.capability, "speech_to_video");
+    assert.deepEqual(preferred.references.map((reference) => reference.role), ["image1", "voice"]);
+    assert.match(preferred.estimate.note, /^Recording from the approved read:/);
+    assert.ok(!preferred.estimate.note.includes(OWN_VOICE_LEAD));
+    const named = await s.ok("generate_take", { contentId: s.contentId, recipeId: "mock-speech-to-video" });
+    assert.equal(named.capability, "speech_to_video");
+    assert.ok(!named.estimate.note.includes(OWN_VOICE_LEAD));
+  });
+});
+
+describe("a recording made from a read on a model that takes a seed (A42)", () => {
+  /**
+   * The studio with a Comfy key, so LTX 2.5 audio to video (a workflow with a seed slot, the read
+   * recording's default) is picked, run by a mock that makes real MP4 segments. `black` fails the
+   * first retrieve with the black-output error the real executors raise; `priceUsd` quotes each
+   * segment; `hold` keeps segment 1 running. Nothing reaches a provider.
+   */
+  async function seeded(options: { black?: boolean; priceUsd?: number; allowanceUsd?: number; hold?: boolean } = {}) {
+    const s = await studio(THREE);
+    const [readId] = await s.submit(await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.contentId, read: true, recipeId: "mock-text-to-speech" }));
+    await s.ok("approve", { kind: "read", contentId: s.contentId, assetId: readId });
+    writeSecrets(s.store.dataDir, { comfyApiKey: "comfy-placeholder-key-not-real" });
+    const keyed = createGenerationContext(s.store, { workflowsDir });
+    const mockRecipe = MOCK_RECIPES.find((recipe) => recipe.id === "mock-speech-to-video") as Recipe;
+    const inner = new MockExecutor({ jobs: s.store.jobs, video: "mp4", now: s.now });
+    const retrieved: string[] = [];
+    const held = new Set<string>();
+    const ltx: Executor = {
+      kind: "workflow",
+      estimate: async () =>
+        options.priceUsd ? { kind: "quoted", usd: options.priceUsd, credits: Math.round(options.priceUsd * 210), source: "live", note: "Simulated price." } : { kind: "free", note: "Simulated, free." },
+      submit: (job) => inner.submit({ ...job, request: { ...job.request, recipe: mockRecipe } }),
+      poll: async (jobId) => {
+        const job = s.store.jobs.getRequired(jobId);
+        if (options.hold && held.has(job.requestId)) return { kind: "pending", job, retryAfterMs: 1000, queuePosition: null };
+        return inner.poll(jobId);
+      },
+      retrieve: async (jobId, destination) => {
+        const job = s.store.jobs.getRequired(jobId);
+        retrieved.push(job.requestId);
+        if (options.black && retrieved.length === 1 && job.status === "retrieving") {
+          const error = jobError("provider", EMPTY_OUTPUT_MESSAGE, true, EMPTY_OUTPUT_CODE);
+          return { kind: "failed", job: failJob(s.store.jobs, job, error, s.now(), EMPTY_OUTPUT_NOTICE), error };
+        }
+        return inner.retrieve(jobId, destination);
+      },
+      cancel: (jobId) => inner.cancel(jobId),
+    };
+    const executors: ExecutorSet = { ...keyed.executors, forRecipe: (recipe) => ((recipe as { id?: string }).id === "ltx-2.5-a2v" ? ltx : keyed.executors.forRecipe(recipe)) };
+    // A loop asleep when the test ends stops with it, as when the app stops.
+    const sleepers: (() => void)[] = [];
+    cleanups.push(() => sleepers.splice(0).forEach((stop) => stop()));
+    const sleep = options.hold ? () => new Promise<void>((_, reject) => sleepers.push(() => reject(new Error("The process stopped.")))) : async () => undefined;
+    const tools: ToolContext = { ...s.tools, generation: { ...keyed, executors, allowanceUsd: () => options.allowanceUsd ?? 5, sleep } };
+    const proposal = (await callTool(tools, "generate_take", { contentId: s.contentId })) as { ok: true; output: GenerationProposal };
+    assert.ok(proposal.ok);
+    assert.equal(proposal.output.recipeId, "ltx-2.5-a2v");
+    assert.equal(proposal.output.capability, "speech_to_video");
+    return { ...s, tools, readId, proposal: proposal.output, retrieved, held };
+  }
+
+  test("a black segment is retried once with a new seed on the same slice of the read, and the chain goes on from the retry", async () => {
+    const s = await seeded({ black: true });
+    const submitted = await callTool(s.tools, "submit_proposal", { proposal: s.proposal, wait: true, confirmUnquoted: true });
+    assert.ok(submitted.ok, submitted.ok ? "" : submitted.failure.message);
+    const [result] = (submitted.output as { results: { outcome: string; assetIds: string[]; message: string | null }[] }).results;
+    assert.equal(result.outcome, "completed", result.message ?? "");
+    const chain = s.store.chains.listByProject(s.project.id).find((entry) => entry.outputAssetId === result.assetIds[0])!;
+    assert.equal(chain.status, "completed");
+    assert.equal(chain.join, "cut");
+    assert.equal(chain.segments.length, 3);
+    const first = chain.segments[0];
+    const black = s.store.jobs.getByRequest(first.requestId)!;
+    assert.equal(black.status, "failed");
+    assert.equal(black.status === "failed" && black.error.providerCode, EMPTY_OUTPUT_CODE);
+    const retry = s.store.jobs.getRequired(first.jobId!);
+    assert.notEqual(retry.id, black.id);
+    assert.equal(retry.requestId, retryRequestId(first.requestId), "segment 1 now points at the one automatic retry");
+    assert.equal(retry.status, "completed");
+    assert.match(retry.notice ?? "", new RegExp(`Automatic retry with a new seed after job ${black.id} returned a black or empty output\\.`));
+    assert.notEqual(retry.request.input.seed, black.request.input.seed, "a new seed");
+    assert.equal(retry.request.input.audio, black.request.input.audio, "the same slice of the read");
+    assert.equal(retry.request.input.durationSeconds, black.request.input.durationSeconds);
+    assert.equal(first.assetId, retry.outputs[0]);
+    assert.ok(chain.segments[1].startFrame, "segment 2 starts from the retry's kept frame");
+    // Exactly one retry: one black retrieve, then one per segment.
+    assert.equal(s.retrieved.length, 4);
+    assert.equal(s.store.jobs.listByProject(s.project.id).filter((job) => job.capability === "speech_to_video").length, 4);
+    // The recording is still the read's: AAC, and the project view says it was made from it.
+    const take = s.store.assets.getRequired(result.assetIds[0]);
+    assert.equal(await audioCodecOf(resolveMediaPath(s.store.dataDir, take.relativePath)), "aac");
+    await s.ok("approve", { kind: "take", contentId: s.contentId, assetId: take.id });
+    assert.deepEqual((await s.summary()).recording!.take, { state: "approved", assetId: take.id, fromRead: true, readAssetId: s.readId });
+  });
+
+  test("the whole recording is reserved before segment 1: one that does not fit starts nothing", async () => {
+    const s = await seeded({ priceUsd: 1, allowanceUsd: 2.5 });
+    assert.equal(s.proposal.estimate.usd, 3, "three segments at $1 each, priced as a whole");
+    assert.match(s.proposal.estimate.note, /The whole recording is reserved before segment 1 starts\./);
+    const submitted = await callTool(s.tools, "submit_proposal", { proposal: s.proposal, wait: true, confirmUnquoted: true });
+    assert.ok(submitted.ok, submitted.ok ? "" : submitted.failure.message);
+    const [result] = (submitted.output as { results: { outcome: string; message: string | null; budget: unknown }[] }).results;
+    assert.equal(result.outcome, "blocked");
+    assert.match(result.message ?? "", /The whole recording is reserved before segment 1 runs\./);
+    assert.ok(result.budget, "the extend dialog gets the crossing");
+    assert.equal(s.store.chains.listByProject(s.project.id).length, 0);
+    assert.equal(s.store.jobs.listByProject(s.project.id).filter((job) => job.capability === "speech_to_video").length, 0, "segment 1 never ran");
+    assert.deepEqual(s.retrieved, []);
+  });
+
+  test("the whole recording is reserved before segment 1: while segment 1 runs, the segments not admitted yet are held", async () => {
+    const s = await seeded({ priceUsd: 1, allowanceUsd: 10, hold: true });
+    const firstSegment = () => s.store.chains.listByProject(s.project.id)[0]?.segments[0].requestId;
+    s.held.has = (requestId: string) => requestId === firstSegment();
+    const started = await callTool(s.tools, "submit_proposal", { proposal: s.proposal, confirmUnquoted: true });
+    assert.ok(started.ok, started.ok ? "" : started.failure.message);
+    const [result] = (started.output as { results: { outcome: string; reserveUsd: number | null }[] }).results;
+    assert.equal(result.outcome, "started");
+    assert.equal(result.reserveUsd, 3);
+    const chain = s.store.chains.listByProject(s.project.id)[0];
+    assert.equal(chain.join, "cut");
+    assert.deepEqual(chain.segments.map((segment) => segment.reserveUsd), [1, 1, 1]);
+    assert.ok(chain.segments[0].jobId && !chain.segments[1].jobId && !chain.segments[2].jobId, "only segment 1 is running");
+    assert.equal(currentSpendPolicy(runDeps(s.tools)).reservedUsd, 3, "segment 1's job reserves $1 and segments 2 and 3 hold $2");
   });
 });
