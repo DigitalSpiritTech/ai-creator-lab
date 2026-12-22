@@ -1,0 +1,56 @@
+/**
+ * The recording's read (A40): every line of a content piece, in beat order, read once in one voice,
+ * so a recording made from it (A41) carries one voice from its first word to its last. The lines are
+ * the ones a talking recording says (every beat with a spoken line, b-roll and text cards included:
+ * their picture is cut over the recording later). Pure: which lines, the text a voice model reads,
+ * and which beats changed since a read was made.
+ * @packageDocumentation
+ */
+import type { Script } from "./script";
+import type { SpokenLine } from "./shot-spec";
+
+/** Every beat's spoken line in beat order, trimmed; beats without a line are left out. */
+export function scriptReadLines(script: Pick<Script, "beats">): SpokenLine[] {
+  return script.beats.filter((beat) => beat.spokenLine.trim()).map((beat) => ({ beatIndex: beat.index, text: beat.spokenLine.trim() }));
+}
+
+/** A line as one sentence: whitespace collapsed, and a period added when it ends without one. */
+export function asSentence(line: string): string {
+  const words = line.replace(/\s+/g, " ").trim();
+  return /[.!?…]["')\]]*$/.test(words) ? words : `${words}.`;
+}
+
+/**
+ * The text a voice model reads for the lines: each line its own sentence and its own paragraph, so
+ * the voice pauses between lines and a recording can be cut in those pauses.
+ */
+export function readText(lines: readonly Pick<SpokenLine, "text">[]): string {
+  return lines.map((line) => asSentence(line.text)).join("\n\n");
+}
+
+const normalized = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * The beats whose line differs between a read and the script now: a changed line, a line added, or
+ * a line removed, by beat number, ascending. Empty when the read says exactly the script's lines.
+ */
+export function readMismatch(read: readonly SpokenLine[], script: readonly SpokenLine[]): number[] {
+  const before = new Map(read.map((line) => [line.beatIndex, normalized(line.text)]));
+  const now = new Map(script.map((line) => [line.beatIndex, normalized(line.text)]));
+  const beats = new Set([...before.keys(), ...now.keys()]);
+  return [...beats].filter((beat) => before.get(beat) !== now.get(beat)).sort((a, b) => a - b);
+}
+
+/** Beat numbers in words: "beat 2", "beats 2 and 4", "beats 1, 3, and 5". */
+export function beatList(beats: readonly number[]): string {
+  if (beats.length === 1) return `beat ${beats[0]}`;
+  if (beats.length === 2) return `beats ${beats[0]} and ${beats[1]}`;
+  return `beats ${beats.slice(0, -1).join(", ")}, and ${beats[beats.length - 1]}`;
+}
+
+/** Why a read cannot be used for the script now, in words a person can act on; null when it matches. */
+export function staleReadMessage(read: readonly SpokenLine[], script: readonly SpokenLine[]): string | null {
+  const changed = readMismatch(read, script);
+  if (!changed.length) return null;
+  return `The read says the lines as they were before ${beatList(changed)} changed, so it no longer matches the script. Make a new read (generate_voice_over with read true) and approve it.`;
+}

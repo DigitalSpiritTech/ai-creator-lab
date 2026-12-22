@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 import { createHash } from "node:crypto";
-import { type AspectRatio, type BackendRouting, type Capability, type PromptStyle, type Recipe, type VoiceSample, bindRecipe, capabilityMedia, imageSlotNames, inferPromptStyle, placeRecipe, placedTitle, placementNote, supportsAspectRatio, voiceSampleGap } from "@creator-lab/core/catalog";
+import { type AspectRatio, type BackendRouting, type Capability, type PromptStyle, type Recipe, type VoiceSample, bindRecipe, capabilityMedia, imageSlotNames, inferPromptStyle, inputVoiceId, placeRecipe, placedTitle, placementNote, recipeVoiceInput, supportsAspectRatio, voiceSampleGap } from "@creator-lab/core/catalog";
 import { AspectRatioSchema } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import { fail } from "@creator-lab/core/domain/failure";
@@ -48,6 +48,8 @@ export interface ProposalSpec {
   slots?: Record<string, string | number | boolean>;
   /** A fixed workflow seed, so two proposals can differ only in prompt or settings. */
   seed?: number;
+  /** A sentence the card leads with, before where it runs (such as the voice a read is made in). */
+  lead?: string;
 }
 
 /** How many reference images a recipe accepts, as [min, max]. */
@@ -96,6 +98,10 @@ type RecipeChoice = string | undefined | { id: string; requiredBy: string };
  * With `voice` (a voice-over's sample), a recipe that cannot use that sample (too short, or no
  * transcript for a model that needs one) is skipped, and a requested one is refused with what to do.
  * When only the sample rules the real recipes out, the step is refused, never given to the mock.
+ * A text to speech step reads either in a hosted voice (`voiceId`, from `slots.voiceId`) or in a
+ * cloned sample, and only recipes that take that kind of voice qualify (`recipeVoiceInput`): without
+ * a voice id a hosted-voice recipe is passed over (named, it is refused), and with one a cloning
+ * recipe is. The mock text to speech stands in for either.
  */
 export function pickRecipe(
   recipes: Recipe[],
@@ -106,10 +112,13 @@ export function pickRecipe(
   routing?: BackendRouting,
   ratio?: AspectRatio,
   voice?: VoiceSample,
+  voiceId?: string,
 ): Recipe {
   /** Why a recipe cannot make this step here whatever the voice sample. */
   const blockerFor = (recipe: Recipe): string | undefined => {
     if (recipe.capability !== capability) return `${recipe.title} does ${recipe.capability.replaceAll("_", " ")}, not ${capability.replaceAll("_", " ")}.`;
+    const voiceProblem = voiceKindProblem(recipe, voiceId);
+    if (voiceProblem) return voiceProblem;
     if (routing) {
       const placement = placeRecipe(recipe, routing);
       if (!placement.ok) return placement.reason;
@@ -165,6 +174,24 @@ export function pickRecipe(
   if (ranked[0]) return ranked[0];
   const shape = ratio && ratioMatters(capability) ? ` at ${ratio}` : "";
   return fail("invalid", `No configured recipe can do ${capability.replaceAll("_", " ")}${shape} with ${references} reference image${references === 1 ? "" : "s"}.`);
+}
+
+/**
+ * Why a text to speech recipe cannot read this step's voice: a hosted-voice recipe (`"id"`) needs
+ * the voice id the step lacks, and a cloning recipe (`"sample"`) clones a sample when the step reads
+ * in a hosted voice. Undefined when they match, for the mock (a stand-in for either), and for every
+ * other capability.
+ */
+export function voiceKindProblem(recipe: Recipe, voiceId: string | undefined): string | undefined {
+  if (recipe.capability !== "text_to_speech" || recipe.kind === "mock") return undefined;
+  const takes = recipeVoiceInput(recipe);
+  if (takes === "id" && !voiceId) {
+    return `${recipe.title} reads in a hosted voice chosen by its id, and this step has none. Set the character's voice first (set_character_voice, or the voice on the character in the Library), or pick a recipe that clones the voice sample.`;
+  }
+  if (takes === "sample" && voiceId) {
+    return `${recipe.title} clones the character's voice sample, and this step reads in the character's hosted voice. Leave the recipe out to read it in that voice, or clear the character's voice to clone the sample.`;
+  }
+  return undefined;
 }
 
 /** A reference that is the run's one recording: a voice sample, or the take a transcription listens to. */
@@ -302,7 +329,7 @@ export function requiredDefault(context: ToolContext, spec: Pick<ProposalSpec, "
  */
 export async function proposalRecipe(
   context: ToolContext,
-  spec: Pick<ProposalSpec, "capability" | "recipeId" | "target" | "aspectRatio"> & { projectId?: string },
+  spec: Pick<ProposalSpec, "capability" | "recipeId" | "target" | "aspectRatio"> & { projectId?: string; slots?: ProposalSpec["slots"] },
   references: number,
   voice?: VoiceSample,
 ): Promise<Recipe> {
@@ -323,6 +350,7 @@ export async function proposalRecipe(
     generation.routing?.(),
     spec.aspectRatio,
     voice,
+    inputVoiceId(spec.slots),
   );
 }
 
@@ -394,7 +422,7 @@ export async function buildProposal(context: ToolContext, spec: ProposalSpec): P
   // The card's selector does not list an unverified recipe, so a mode default without a logged run says so here.
   const untried = !recipe.verified && recipe.id === modeDefault(context.store, spec)?.id ? "Not verified on a real account yet." : "";
   // Where it runs comes first, so a fallback to Comfy Cloud is never silent.
-  const lead = [skipped, placed.note, untried].filter(Boolean).join(" ");
+  const lead = [spec.lead, skipped, placed.note, untried].filter(Boolean).join(" ");
   const estimate = lead ? { ...estimated, note: withLead(lead, estimated.note) } : estimated;
   return GenerationProposalSchema.parse({
     id,

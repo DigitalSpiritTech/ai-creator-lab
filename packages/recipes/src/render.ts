@@ -5,7 +5,7 @@
  *
  * | Style | Native renderers | Module |
  * | --- | --- | --- |
- * | standard | every kind | `prompts.ts` (Z-Image, Qwen Image Edit, FLUX.2, LTX and the other video models, the take, Whisper's vocabulary) |
+ * | standard | every kind | `prompts.ts` (Z-Image, Qwen Image Edit, FLUX.2, LTX and the other video models, the take, the read, Whisper's vocabulary) |
  * | krea | face | `prompts.ts` (`kreaFacePrompt`) |
  * | gemini-image | face, body, sheet, product photo, still, refine | `prompts-gemini-image.ts` |
  * | gpt-image | face, body, sheet, product photo, still, refine | `prompts-gpt-image.ts` |
@@ -17,6 +17,7 @@
  * @packageDocumentation
  */
 import { type PromptStyle, type PromptStyleSource, inferPromptStyle } from "@creator-lab/core/catalog";
+import { readText } from "@creator-lab/core/domain/read";
 import type { ClipSpec, ShotSpec } from "@creator-lab/core/domain/shot-spec";
 import type { PromptRendererContribution, RendererTable, ShotRenderers } from "@creator-lab/core/registry";
 import { geminiBodyPrompt, geminiFacePrompt, geminiProductPhotoPrompt, geminiRefinePrompt, geminiSheetPrompt, geminiStillPrompt } from "./prompts-gemini-image";
@@ -57,6 +58,8 @@ const STANDARD: Required<ShotRenderers> = {
   refine: (spec) => refinePrompt(spec.instruction, spec.subject),
   clip: (spec) => clipPrompt(spec.beat, { product: spec.product, speech: spec.mode === "speech", format: spec.format }),
   speech: (spec) => spec.line,
+  // The recording's read: each line its own sentence and paragraph, so the voice pauses between lines.
+  read: (spec) => readText(spec.lines),
   take: (spec) => takePrompt({ setting: spec.setting, lines: spec.lines, product: spec.product }),
   // Whisper reads its prompt as earlier context, so the script's own words make the spelling stick.
   transcript: (spec) => spec.vocabulary,

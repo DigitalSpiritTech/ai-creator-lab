@@ -116,6 +116,16 @@ const ClipSpecSchema = z
 /** A line read in the creator's voice: every speech model reads the words as they are. */
 const SpeechSpecSchema = z.object({ kind: z.literal("speech"), line: text(300) }).strict();
 
+/** One line of a script as a recording speaks it: the beat it belongs to and its words. */
+const SpokenLineSchema = z.object({ beatIndex: z.number().int().positive(), text: text(300) }).strict();
+
+/**
+ * The recording's read (A40): every line of the content piece, in beat order, read once in one
+ * voice, each line its own paragraph so the voice pauses between them. A recording made from an
+ * approved read follows it (A41), so the lines are kept to tell a read made from older lines.
+ */
+const ReadSpecSchema = z.object({ kind: z.literal("read"), lines: z.array(SpokenLineSchema).min(1).max(8) }).strict();
+
 /**
  * The full talking take for a take-then-cutaways Ad: one continuous clip from the opening still
  * (reference 1) in which the creator says every line of the script, in beat order, on camera.
@@ -127,7 +137,7 @@ const TakeSpecSchema = z
     /** What the opening still shows (the first talking beat's visual). */
     visual: text(400),
     setting: z.string().trim().max(200).default(""),
-    lines: z.array(z.object({ beatIndex: z.number().int().positive(), text: text(300) }).strict()).min(1).max(8),
+    lines: z.array(SpokenLineSchema).min(1).max(8),
     durationSeconds: z.number().positive().max(60),
     character: ClipCharacterSchema.optional(),
     product: SpecProductSchema.optional(),
@@ -156,6 +166,7 @@ export const ShotSpecSchema = z.discriminatedUnion("kind", [
   RefineSpecSchema,
   ClipSpecSchema,
   SpeechSpecSchema,
+  ReadSpecSchema,
   TakeSpecSchema,
   TranscriptSpecSchema,
   FreeSpecSchema,
@@ -171,6 +182,8 @@ export type StillSpec = z.infer<typeof StillSpecSchema>;
 export type RefineSpec = z.infer<typeof RefineSpecSchema>;
 export type ClipSpec = z.infer<typeof ClipSpecSchema>;
 export type SpeechSpec = z.infer<typeof SpeechSpecSchema>;
+export type ReadSpec = z.infer<typeof ReadSpecSchema>;
+export type SpokenLine = z.infer<typeof SpokenLineSchema>;
 export type TakeSpec = z.infer<typeof TakeSpecSchema>;
 export type TranscriptSpec = z.infer<typeof TranscriptSpecSchema>;
 

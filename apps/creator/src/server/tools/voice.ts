@@ -1,20 +1,26 @@
 /**
  * Voice tools: the voice sample a character's voice-overs are cloned from, and the voice-over
- * proposal for one beat. The clip for a b-roll beat or text card is ambient only; its line is
- * read in the creator's voice and mixed in at export.
+ * proposal for one beat or, with `read`, the recording's read (every line in one voice, A40). The
+ * clip for a b-roll beat or text card is ambient only; its line is read in the creator's voice and
+ * mixed in at export. A character with a hosted voice (A39) is read in it by the recipe that takes
+ * its id (Fish Audio on Router), with no voice sample.
  * @packageDocumentation
  */
 import { z } from "zod";
+import { type Recipe, VOICE_ID_SLOT, placeRecipe, recipeVoiceInput } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import { IdSchema, RecipeIdSchema } from "@creator-lab/core/domain/common";
-import type { ContentPiece } from "@creator-lab/core/domain/content";
+import { type ContentPiece, assertFitsRecording } from "@creator-lab/core/domain/content";
+import { MAX_TAKE_SECONDS } from "@creator-lab/core/domain/edl";
 import { fail } from "@creator-lab/core/domain/failure";
-import { GenerationProposalSchema } from "@creator-lab/core/domain/job";
-import { type CharacterItem, CharacterItemSchema, setCharacterReference } from "@creator-lab/core/domain/library";
+import { GenerationProposalSchema, type GenerationTarget } from "@creator-lab/core/domain/job";
+import { type CharacterItem, CharacterItemSchema, type ProviderVoice, setCharacterReference } from "@creator-lab/core/domain/library";
+import { scriptReadLines } from "@creator-lab/core/domain/read";
 import type { Script } from "@creator-lab/core/domain/script";
+import type { ReadSpec } from "@creator-lab/core/domain/shot-spec";
 import { extractVoiceSample } from "@/server/media/audio";
-import { buildProposal } from "@/server/tools/proposals";
-import { type ToolContext, defineTool } from "@/server/tools/registry";
+import { type ProposalSpec, buildProposal } from "@/server/tools/proposals";
+import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/registry";
 import { requireActiveAsset } from "@/server/tools/shared";
 import type { Store } from "@/server/store";
 
@@ -121,38 +127,119 @@ function clipLine(store: Store, projectId: string, clipAssetId: string): string 
   return undefined;
 }
 
+/** How a voice-over or read is voiced: the character's hosted voice by its id, or a clone of the voice sample. */
+type VoiceChoice = { kind: "hosted"; recipe: Recipe; voice: ProviderVoice } | { kind: "sample"; recipeId?: string; note: string };
+
+/** Whether a recipe can run here: placed on a backend when backends decide it, else an executor for it. */
+function canRun(context: ToolContext, recipe: Recipe): boolean {
+  const generation = requireGeneration(context);
+  const routing = generation.routing?.();
+  return routing ? placeRecipe(recipe, routing).ok : !!generation.executors.forRecipe(recipe);
+}
+
+/** Whether a recipe reads in a hosted voice for this character: one that takes an id, or the mock standing in for one when the character has a voice. */
+function readsHostedVoice(recipe: Recipe, hosted: ProviderVoice | null): boolean {
+  if (recipe.kind === "mock") return recipe.capability === "text_to_speech" && hosted !== null;
+  return recipeVoiceInput(recipe) === "id";
+}
+
+/**
+ * The voice a voice-over or read is made in, first match wins: a recipe named for this run, then the
+ * project's preference for text to speech (a hosted-voice preference only when the character has a
+ * hosted voice and the recipe can run), then the character's hosted voice on the recipe that reads
+ * it when one can run here, then the voice sample as before (the workspace default and the starter
+ * chain pick the cloning recipe). A hosted-voice recipe named for a character without a hosted voice
+ * is refused with the fix. A character without a hosted voice is voiced exactly as before.
+ */
+async function chooseVoice(context: ToolContext, projectId: string, character: CharacterItem, requested: string | undefined): Promise<VoiceChoice> {
+  const generation = requireGeneration(context);
+  const recipes = await generation.recipes();
+  const hosted = character.bible.references.providerVoice;
+  const name = character.bible.name;
+  const byId = (id: string) => recipes.find((recipe) => recipe.id === id && recipe.capability === "text_to_speech");
+  if (requested) {
+    const recipe = recipes.find((entry) => entry.id === requested) ?? fail("not_found", `There is no recipe ${requested}.`);
+    if (recipeVoiceInput(recipe) === "id" && !hosted) {
+      fail("invalid", `${recipe.title} reads in a hosted voice chosen by its id, and ${name} has none. Set ${name}'s voice first (set_character_voice, or the voice on the character in the Library), or leave the recipe out to clone ${name}'s voice sample.`);
+    }
+    return readsHostedVoice(recipe, hosted) && hosted ? { kind: "hosted", recipe, voice: hosted } : { kind: "sample", recipeId: requested, note: "" };
+  }
+  const preferredId = context.store.preferences.get(projectId).recipes.text_to_speech;
+  const preferred = preferredId ? byId(preferredId) : undefined;
+  if (preferred && hosted && readsHostedVoice(preferred, hosted) && canRun(context, preferred)) return { kind: "hosted", recipe: preferred, voice: hosted };
+  // A cloning preference keeps its place: the recipe pick reads it before the workspace default.
+  if (preferred && recipeVoiceInput(preferred) === "sample" && canRun(context, preferred)) return { kind: "sample", note: "" };
+  if (!hosted) return { kind: "sample", note: "" };
+  const reading = recipes.filter((recipe) => recipe.capability === "text_to_speech" && recipe.kind === "router" && recipeVoiceInput(recipe) === "id" && recipe.provider === hosted.provider);
+  const runnable = reading.find((recipe) => canRun(context, recipe));
+  if (runnable) return { kind: "hosted", recipe: runnable, voice: hosted };
+  const why = reading[0] ? `${reading[0].title} cannot run here (it needs a Comfy API key)` : "no recipe that reads hosted voices is installed";
+  return { kind: "sample", note: `${name}'s voice is ${hosted.label}, a hosted voice, but ${why}, so this clones ${name}'s voice sample instead.` };
+}
+
+/** The read's target and lines: every line of the piece in beat order (A40). */
+function readOf(store: Store, content: ContentPiece): { spec: ReadSpec; seconds: number } {
+  const script = scriptOf(store, content);
+  // A read is the sound of one talking recording, so it covers what one recording covers.
+  assertFitsRecording(content, script);
+  const lines = scriptReadLines(script);
+  if (!lines.length) fail("invalid", "No beat has a line to read. Add the lines to the script first.");
+  return { spec: { kind: "read", lines }, seconds: Math.min(MAX_TAKE_SECONDS, script.beats.reduce((sum, beat) => sum + beat.durationSeconds, 0)) };
+}
+
 export const generateVoiceOver = defineTool({
   name: "generate_voice_over",
   description:
-    "Propose a voice recording for one beat: its line read in the creator's cloned voice (from the character's voice sample, taken from the first approved talking clip when none is set). On a b-roll or text card beat the approved recording is the voice-over the export mixes over the clip. On a talking beat it is the speech a lip-synced clip is made from (generate_clip with mode speech), for one voice across the whole ad. Chatterbox Turbo needs a sample longer than 5.0 s and Qwen3-TTS needs the words spoken in it (a talking clip's sample has them, an uploaded recording has none): without a recipeId one that can use the sample is proposed and the card says why; naming one that cannot, or a sample neither can use (a short upload), is refused with the fix. Nothing is generated until the user approves the proposal. Example: beat 2 is b-roll with a line and has no approved voice-over.",
+    "Propose a voice recording: one beat's line (beatIndex), or with read true the recording's read, every line of the piece in beat order read once in one voice, each line its own paragraph so the voice pauses between lines (approve kind read; a talking recording made with generate_take then follows it, so the whole recording has one voice). The voice: a recipe named here, then the project's preference, then the character's hosted voice (set_character_voice) on the recipe that reads it (Fish Audio on Comfy Router, with a Comfy key: the voice id is sent and no voice sample is used), then the creator's cloned voice from the character's voice sample (taken from the first approved talking clip when none is set). A recipe that reads hosted voices is refused for a character without one, with the fix. On a b-roll or text card beat the approved recording is the voice-over the export mixes over the clip; on a talking beat it is the speech a lip-synced clip is made from (generate_clip with mode speech). Chatterbox Turbo needs a sample longer than 5.0 s and Qwen3-TTS needs the words spoken in it (a talking clip's sample has them, an uploaded recording has none): without a recipeId one that can use the sample is proposed and the card says why; naming one that cannot, or a sample neither can use (a short upload), is refused with the fix. Nothing is generated until the user approves the proposal. Example: beat 2 is b-roll with a line and has no approved voice-over.",
   input: z
     .object({
       projectId: IdSchema,
       contentId: IdSchema.optional().describe("Default: the project's newest Ad."),
-      beatIndex: z.number().int().positive(),
+      beatIndex: z.number().int().positive().optional().describe("The beat whose line is read; required unless read is true."),
+      read: z.boolean().default(false).describe("The recording's read: every line of the piece in beat order, as one recording in one voice."),
       recipeId: RecipeIdSchema.optional(),
       count: z.number().int().min(1).max(4).default(1),
     })
-    .strict(),
+    .strict()
+    .superRefine((input, issues) => {
+      if (input.read && input.beatIndex !== undefined) issues.addIssue({ code: "custom", message: "A read covers every line; leave beatIndex out with read true.", path: ["beatIndex"] });
+      if (!input.read && input.beatIndex === undefined) issues.addIssue({ code: "custom", message: "beatIndex is required unless read is true.", path: ["beatIndex"] });
+    }),
   output: GenerationProposalSchema,
   run: async (context, input) => {
     const { store } = context;
     const content = latestAd(store, input.projectId, input.contentId);
     if (content.projectId !== input.projectId) fail("invalid", "This Ad belongs to another project.");
-    const script = scriptOf(store, content);
-    const beat = script.beats[input.beatIndex - 1] ?? fail("not_found", `Beat ${input.beatIndex} is not in the script.`);
-    if (!beat.spokenLine.trim()) fail("invalid", `Beat ${beat.index} has no line. Add a line to the script first.`);
+    let shot: ProposalSpec["shot"];
+    let target: GenerationTarget;
+    let durationSeconds: number;
+    if (input.read) {
+      const read = readOf(store, content);
+      shot = read.spec;
+      target = { kind: "take", contentId: content.id, slot: "read" };
+      durationSeconds = read.seconds;
+    } else {
+      const script = scriptOf(store, content);
+      const beat = script.beats[input.beatIndex! - 1] ?? fail("not_found", `Beat ${input.beatIndex} is not in the script.`);
+      if (!beat.spokenLine.trim()) fail("invalid", `Beat ${beat.index} has no line. Add a line to the script first.`);
+      shot = { kind: "speech", line: beat.spokenLine.trim() };
+      target = { kind: "shot", contentId: content.id, beatIndex: beat.index, slot: "voice" };
+      durationSeconds = beat.durationSeconds;
+    }
     const character = linkedCharacter(store, input.projectId);
+    const choice = await chooseVoice(context, input.projectId, character, input.recipeId);
+    const base = { projectId: input.projectId, capability: "text_to_speech" as const, shot, count: input.count, target, durationSeconds };
+    if (choice.kind === "hosted") {
+      const untried = choice.recipe.verified ? "" : ` ${choice.recipe.title.replace(/ on Comfy Router$/, "")} is not verified on a real account yet.`;
+      return buildProposal(context, {
+        ...base,
+        recipeId: choice.recipe.id,
+        references: [],
+        slots: { [VOICE_ID_SLOT]: choice.voice.id },
+        lead: `Read in ${choice.voice.label}, ${character.bible.name}'s hosted voice; no voice sample is used.${untried}`,
+      });
+    }
     const { sample } = await ensureVoiceSample(context, input.projectId, character);
-    return buildProposal(context, {
-      projectId: input.projectId,
-      capability: "text_to_speech",
-      recipeId: input.recipeId,
-      shot: { kind: "speech", line: beat.spokenLine.trim() },
-      references: [{ role: "voice", assetId: sample.id }],
-      count: input.count,
-      target: { kind: "shot", contentId: content.id, beatIndex: beat.index, slot: "voice" },
-      durationSeconds: beat.durationSeconds,
-    });
+    return buildProposal(context, { ...base, recipeId: choice.recipeId, references: [{ role: "voice", assetId: sample.id }], ...(choice.note ? { lead: choice.note } : {}) });
   },
 });

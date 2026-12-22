@@ -143,12 +143,12 @@ test("the stock voices are Sarah and Adrian with the Fish ids this repository ha
   for (const voice of FISH_STOCK_VOICES) assert.ok(spike.includes(voice.id), `${voice.label}'s id is the one the comparison ran`);
 });
 
-test("it is no text to speech default and not in the starter catalog, so a character without a voice id is read as before", async () => {
+test("it is no text to speech starter default, and listed in the starter catalog since A40, once beside the cloning recipes", async () => {
   const starter = DEFAULT_RECIPE_IDS.text_to_speech!;
   assert.deepEqual([starter.primary, ...(starter.siblings ?? []), starter.hosted].filter(Boolean), ["chatterbox-turbo-tts", "qwen3-tts-voice-clone"]);
   assert.ok(!Object.values(DEFAULT_PURPOSE_RECIPE_IDS).includes(FISH_S3_PRO_ID));
-  assert.ok(!ROUTER_RECIPES.some((entry) => entry.id === FISH_S3_PRO_ID));
-  assert.ok(!(await defaultRecipes(workflowsDir, { mocks: true })).some((entry) => entry.id === FISH_S3_PRO_ID));
+  assert.equal(ROUTER_RECIPES.filter((entry) => entry.id === FISH_S3_PRO_ID).length, 1);
+  assert.equal((await defaultRecipes(workflowsDir, { mocks: true })).filter((entry) => entry.id === FISH_S3_PRO_ID).length, 1);
 });
 
 test("a run without a voice id is refused in plain words before any request, by estimate, submit, and the gate", async () => {
@@ -382,7 +382,8 @@ test("recipeVoiceInput: an id for the Fish recipe, a sample for the cloning reci
   assert.equal(recipeVoiceInput(byId("router-nano-banana-2.1-edit")), null);
   assert.equal(recipeVoiceInput(byId("ltx-2.5-i2v")), null);
   assert.equal(recipeVoiceInput(MOCK_RECIPES.find((entry) => entry.capability === "image_edit")!), null);
-  for (const entry of catalog) assert.notEqual(recipeVoiceInput(entry), "id", `${entry.id} takes no voice id`);
+  // Fish Audio S3 Pro is the one catalog recipe that takes a voice id (listed by A40).
+  assert.deepEqual(catalog.filter((entry) => recipeVoiceInput(entry) === "id").map((entry) => entry.id), [FISH_S3_PRO_ID]);
   assert.equal(inputVoiceId({ voiceId: ` ${SARAH} ` }), SARAH);
   assert.equal(inputVoiceId({ voiceId: "" }), undefined);
   assert.equal(inputVoiceId({ voiceId: true }), undefined);

@@ -3,15 +3,14 @@
  * line in a voice chosen by its id, and the stock voices on offer. It takes no voice sample and
  * clones nothing; the id travels in the generation input's `slots.voiceId` (`VOICE_ID_SLOT`) and
  * goes to Fish's `reference_id` (`fieldMap.voiceId`). A run without an id is refused before any
- * request. It is no default for text to speech anywhere: a character with no voice id is read by
- * the cloning recipes as before, and choosing this recipe for a character's voice is A40's.
+ * request. It is no starter default for text to speech: a character with no voice id is read by
+ * the cloning recipes as before.
  *
- * Not in the starter catalog (`ROUTER_RECIPES`, `defaultRecipes`) yet, so nothing lists, picks, or
- * submits it through the app. The tools layer's recipe pick falls through to any runnable recipe of
- * a capability: listed now, this recipe would be picked for a voice-over whose sample neither
- * cloning recipe can use, and named as the fix in their refusals, though no character can carry a
- * voice id before A39. A40 lists `HOSTED_VOICE_RECIPES` together with a pick that passes over a
- * recipe whose `recipeVoiceInput` is `"id"` when the run has no voice id.
+ * Listed in the starter catalog (`ROUTER_RECIPES`) since A40, together with a recipe pick in the
+ * tools layer that passes over a recipe whose `recipeVoiceInput` is `"id"` when the run has no voice
+ * id (and refuses one named for such a run), so it is never picked for, or named as the fix to, a
+ * voice-over cloned from a sample. `generate_voice_over` prefers it for a character whose hosted
+ * voice it can read (after a per-run choice and the project's preference).
  *
  * The body is the one the B40 spike sent (docs/VERIFICATION.md, 2026-12-21 12:41, and
  * `apps/creator/scripts/spike/voice-plan.ts` `readBody`): MP3 at 192 kbps and 44.1 kHz, text
@@ -60,6 +59,8 @@ export const FISH_S3_PRO_RECIPE: RouterRecipe = RouterRecipeSchema.parse({
   ceilingUsd: 0.02,
   limits: {},
   defaults: {},
+  // Listed in the card's selector before its logged run (A40), as LTX 2.5 audio to video is.
+  tags: ["offered"],
   notes:
     "Reads the line in a Fish Audio voice chosen by its id (a stock voice such as Sarah or Adrian); takes no voice sample and clones nothing. MP3 at 44.1 kHz. A run without a voice id is refused before anything is sent.",
   provider: "fishaudio",
@@ -72,5 +73,5 @@ export const FISH_S3_PRO_RECIPE: RouterRecipe = RouterRecipeSchema.parse({
   },
 });
 
-/** Recipes that read in a hosted voice by its id; for the catalog once the pick knows voice ids (A40). */
+/** Recipes that read in a hosted voice by its id; listed in `ROUTER_RECIPES` (A40). */
 export const HOSTED_VOICE_RECIPES: readonly RouterRecipe[] = [FISH_S3_PRO_RECIPE];

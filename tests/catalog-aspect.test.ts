@@ -79,6 +79,8 @@ const EXPECTED: Record<string, string[]> = {
   "router-wan-3-flf2v": ["9:16", "16:9", "1:1"],
   // An upscaler keeps its clip's shape; this one takes the Short's 9:16 crop only.
   "router-pruna-p-video-upscale": ["9:16"],
+  // A40: a hosted voice by its id; no picture.
+  "router-fish-s3-pro": [],
   "router-nano-banana-pro-3-t2i": GEMINI,
   "router-nano-banana-pro-3-edit": GEMINI,
   "router-gpt-image-2.6-flare-t2i": OPENAI_CUSTOM,
@@ -207,6 +209,11 @@ test("every ratio a Router recipe offers builds a body, and every other ratio is
   assert.ok(models.length > 20, "the recorded catalog has adapted models");
   for (const recipe of [...starters, ...adapterRecipes(models)]) {
     const offered = recipeAspectRatios(recipe);
+    // A recipe without a picture (the hosted voice, A40) declares no ratio; the test below covers it.
+    if (capabilityMedia(recipe.capability) === "audio") {
+      assert.deepEqual(offered, [], recipe.id);
+      continue;
+    }
     assert.ok(offered.length > 0, `${recipe.id} offers a ratio`);
     if (recipe.defaults.aspectRatio) assert.ok(offered.includes(recipe.defaults.aspectRatio), `${recipe.id}'s default ratio is one it offers`);
     for (const ratio of ALL) {
@@ -273,11 +280,12 @@ test("a recipe without 16:9 is identified, and every starter picture recipe but 
 
 test("a recipe without a picture declares no ratio and is never limited by one", async () => {
   const recipes = await starterCatalog();
-  for (const id of ["chatterbox-turbo-tts", "qwen3-tts-voice-clone", "mock-text-to-speech", "mock-speech-to-text"]) {
+  for (const id of ["chatterbox-turbo-tts", "qwen3-tts-voice-clone", "router-fish-s3-pro", "mock-text-to-speech", "mock-speech-to-text"]) {
     const recipe = recipes.find((entry) => entry.id === id)!;
     assert.deepEqual(recipeAspectRatios(recipe), [], id);
     assert.equal(supportsAspectRatio(recipe, "16:9"), true, id);
-    assert.equal(isAspectRatioVerified(recipe, "16:9"), recipe.kind !== "mock", id);
+    // Fish Audio S3 Pro (A40) has no logged run yet, so no ratio is verified for it either.
+    assert.equal(isAspectRatioVerified(recipe, "16:9"), recipe.kind !== "mock" && recipe.verified !== null, id);
   }
 });
 

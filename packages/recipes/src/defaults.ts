@@ -21,6 +21,7 @@ import {
 import { loadWorkflowRecipes, type WorkflowMeta } from "./workflows";
 import { GEMINI_RATIOS, OPENAI_CUSTOM_SIZES, OPENAI_MAX_IMAGES, geminiImageFieldMap, openaiImageFieldMap } from "./router-fieldmaps";
 import { FISH_TRANSCRIBE_ID } from "./transcription";
+import { HOSTED_VOICE_RECIPES } from "./voices";
 
 export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "z-image-turbo-t2i": {
@@ -618,6 +619,10 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
       output: "pruna",
     },
   }),
+  // Hosted voices (B35, listed by A40): a voice-over or a read in a character's hosted voice. The
+  // tools layer passes over them for a run without a voice id, so a character with none is read by
+  // the cloning recipes as before.
+  ...HOSTED_VOICE_RECIPES,
   ...PREMIUM_IMAGE_RECIPES,
 ];
 

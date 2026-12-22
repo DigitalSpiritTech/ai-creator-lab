@@ -20,6 +20,7 @@ import { PLANNED_TRANSCRIPTION_RECIPES, plannedRecipe } from "@creator-lab/recip
 import { approvedTake, draftEdlFor } from "@/server/assembly/edl";
 import { recordDocument } from "@/server/tools/documents";
 import { projectCast } from "@/server/tools/generation";
+import { approvedRead, assertReadMatches } from "@/server/tools/read";
 import { type ProposalSpec, buildProposal, placeForProposal, proposalRecipe, referenceRange, requiredDefault } from "@/server/tools/proposals";
 import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/registry";
 
@@ -44,6 +45,9 @@ export const generateTake = defineTool({
     const opening = script.beats.find((beat) => beat.type === "talking") ?? fail("invalid", "A talking recording needs a talking beat: the creator says the script on camera, and b-roll is cut in over it.");
     const shot = content.shots[opening.index - 1];
     if (!shot || shot.still.state !== "approved") fail("invalid", `Approve a still for beat ${opening.index}, the first talking beat; the talking recording starts from it.`);
+    // A read made from lines that changed since is never used for the new ones (A40).
+    const read = approvedRead(store, content);
+    if (read) assertReadMatches(store, read.asset, script);
     const lines = script.beats.filter((beat) => beat.spokenLine.trim()).map((beat) => ({ beatIndex: beat.index, text: beat.spokenLine.trim() }));
     const durationSeconds = Math.min(MAX_TAKE_SECONDS, script.beats.reduce((sum, beat) => sum + beat.durationSeconds, 0));
     const stillId = shot.still.assetId;
