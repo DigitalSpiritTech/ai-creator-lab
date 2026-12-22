@@ -19,7 +19,8 @@ import { scriptReadLines } from "@creator-lab/core/domain/read";
 import type { Script } from "@creator-lab/core/domain/script";
 import type { ReadSpec } from "@creator-lab/core/domain/shot-spec";
 import { extractVoiceSample } from "@/server/media/audio";
-import { type ProposalSpec, buildProposal } from "@/server/tools/proposals";
+import { type ProposalSpec, buildProposal, proposalRecipe } from "@/server/tools/proposals";
+import { voiceSampleOf } from "@/server/tools/voice-sample";
 import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/registry";
 import { requireActiveAsset } from "@/server/tools/shared";
 import { beatCastIn, castMember, linkedCharacters } from "@/server/tools/cast";
@@ -200,6 +201,11 @@ async function chooseVoice(context: ToolContext, projectId: string, character: C
   const reading = recipes.filter((recipe) => recipe.capability === "text_to_speech" && recipe.kind === "router" && recipeVoiceInput(recipe) === "id" && recipe.provider === hosted.provider);
   const runnable = reading.find((recipe) => canRun(context, recipe));
   if (runnable) return { kind: "hosted", recipe: runnable, voice: hosted };
+  // When no recipe that reads hosted voices can run, a Settings default that reads one still does
+  // (A51: the mock offline), before the voice sample.
+  const defaultId = context.store.workspace.get().defaultRecipes.text_to_speech;
+  const settingsDefault = defaultId ? byId(defaultId) : undefined;
+  if (settingsDefault && readsHostedVoice(settingsDefault, hosted) && canRun(context, settingsDefault)) return { kind: "hosted", recipe: settingsDefault, voice: hosted };
   const why = reading[0] ? `${reading[0].title} cannot run here (it needs a Comfy API key)` : "no recipe that reads hosted voices is installed";
   return { kind: "sample", note: `${name}'s voice is ${hosted.label}, a hosted voice, but ${why}, so this clones ${name}'s voice sample instead.`, unsampled: hostedCannotRun(context, character, hosted, reading[0]) };
 }
@@ -212,19 +218,31 @@ async function chooseVoice(context: ToolContext, projectId: string, character: C
 export async function wouldReadIn(context: ToolContext, projectId: string, character: CharacterItem): Promise<WouldRead> {
   const { hosted, sample } = ownVoice(context.store, character);
   const name = character.bible.name;
+  const none = { recipeId: null, recipeTitle: null };
   if (!hosted && !sample) {
     return {
       source: "none",
       hosted: null,
       sampleAssetId: null,
+      ...none,
       note: `${name} has no voice yet, so ${name}'s clips carry the video model's own voice, which can differ from beat to beat. Set ${name}'s voice (set_character_voice) or give ${name} a voice sample (upload a recording on the Assets tab).`,
     };
   }
   // Without the generation context (recipes) the hosted voice is shown as the voice, as set.
-  const choice = context.generation ? await chooseVoice(context, projectId, character, undefined) : hosted ? ({ kind: "hosted", voice: hosted } as const) : ({ kind: "sample", note: "" } as const);
-  if (choice.kind === "hosted") return { source: "hosted", hosted: choice.voice, sampleAssetId: null, note: null };
-  if (sample) return { source: "sample", hosted: null, sampleAssetId: sample.id, note: choice.note || null };
-  return { source: "unavailable", hosted, sampleAssetId: null, note: ("unsampled" in choice ? choice.unsampled : undefined) ?? choice.note ?? null };
+  if (!context.generation) return hosted ? { source: "hosted", hosted, sampleAssetId: null, ...none, note: null } : { source: "sample", hosted: null, sampleAssetId: sample!.id, ...none, note: null };
+  // The same choice generate_voice_over makes with no recipe named (A51: the run's recipe is the
+  // person's; the project's preference and the Settings default are judged here).
+  const choice = await chooseVoice(context, projectId, character, undefined);
+  if (choice.kind === "hosted") return { source: "hosted", hosted: choice.voice, sampleAssetId: null, recipeId: choice.recipe.id, recipeTitle: choice.recipe.title, note: null };
+  if (!sample) return { source: "unavailable", hosted, sampleAssetId: null, ...none, note: choice.unsampled ?? (choice.note || null) };
+  // The recipe that would clone the sample: the recipe pick for this sample, or why none can.
+  try {
+    const voice = await voiceSampleOf(context, [sample], "text_to_speech", undefined);
+    const recipe = await proposalRecipe(context, { capability: "text_to_speech", recipeId: choice.recipeId, projectId, target: { kind: "loose" }, aspectRatio: undefined }, 0, voice);
+    return { source: "sample", hosted: null, sampleAssetId: sample.id, recipeId: recipe.id, recipeTitle: recipe.title, note: choice.note || null };
+  } catch (error) {
+    return { source: "unavailable", hosted, sampleAssetId: sample.id, ...none, note: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /**

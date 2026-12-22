@@ -6,16 +6,17 @@
  * stage cannot read (`cast-state.ts`); every other plugin's state block is as it was.
  * @packageDocumentation
  */
-import { ContentPieceTypeSchema } from "@creator-lab/core/domain/content";
+import { ContentPieceTypeSchema, MAX_EPISODE_SECONDS, type MadeLength } from "@creator-lab/core/domain/content";
 import { isTerminal } from "@creator-lab/core/domain/job";
 import { libraryItemName } from "@creator-lab/core/domain/library";
-import type { AssistantView, ContentAssistantDefinition, PluginRegistry, ResolvedContentType } from "@creator-lab/core/registry";
-import type { EpisodeBeatVoice } from "@creator-lab/content-microdrama/assistant";
+import type { AssistantBeatVoice, AssistantEpisodeLength, AssistantView, ContentAssistantDefinition, PluginRegistry, ResolvedContentType } from "@creator-lab/core/registry";
 import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
 import { coreContentLines, episodeBeatVoices } from "@/server/agent/cast-state";
 import type { ToolContext } from "@/server/tools";
-import { assistantCast } from "@/server/tools/cast";
+import { type WouldRead, episodeLength } from "@/server/tools/beat-read";
+import { assistantCast, castMembers } from "@/server/tools/cast";
+import { wouldReadIn } from "@/server/tools/voice";
 
 /** A project's content type and, when its plugin registered one, that content type's assistant. */
 export interface ProjectAssistant {
@@ -41,17 +42,29 @@ export function projectAssistant(
  * Microdrama stage reads. Every other content type's view is as it was.
  */
 export interface PluginViewExtras {
-  beatVoices?: Record<string, EpisodeBeatVoice[]>;
+  beatVoices?: Record<string, AssistantBeatVoice[]>;
+  /**
+   * The voice a read of each cast member's line would be made in now, by character id (A51): the
+   * same `wouldReadIn` judgement as each beat's `beatVoices[].voice`, so the cast and the beats agree.
+   */
+  castVoices?: Record<string, WouldRead>;
 }
 
 /** The view extras for a project's plugin assistant (async: the voice a read would use is the tools' own choice). */
 export async function pluginViewExtras(context: ToolContext, projectId: string, { contentType }: ProjectAssistant): Promise<PluginViewExtras> {
   if (!ContentPieceTypeSchema.safeParse(contentType.pieceType).success) return {};
-  return { beatVoices: await episodeBeatVoices(context, projectId, contentType.pieceType) };
+  const beatVoices = await episodeBeatVoices(context, projectId, contentType.pieceType);
+  if (contentType.pieceType !== "episode") return { beatVoices };
+  const castVoices: Record<string, WouldRead> = {};
+  for (const { item } of castMembers(context.store, projectId)) castVoices[item.id] = await wouldReadIn(context, projectId, item);
+  return { beatVoices, castVoices };
 }
 
-/** The project state and the next step, as the plugin's assistant sees them. */
-export function pluginState(store: Store, projectId: string, { contentType, assistant }: ProjectAssistant, extras: PluginViewExtras = {}): { lines: string[]; heading: string; guidance: string } {
+/**
+ * The view a plugin's stage reads (A51 adds, for a series only: `beatVoices` and `episodeLengths`,
+ * and each cast member's `voice.wouldRead` when the extras carry it).
+ */
+export function pluginView(store: Store, projectId: string, contentType: ResolvedContentType, extras: PluginViewExtras = {}): AssistantView {
   const project = store.projects.getRequired(projectId);
   const pieces = store.pieces.listByProject(projectId, contentType.pieceType);
   const linked = store.library.listLinks(projectId).flatMap((link) => {
@@ -68,8 +81,29 @@ export function pluginState(store: Store, projectId: string, { contentType, assi
     .map((content) => ({ content, script: store.scripts.get(content.scriptId, content.scriptVersion) }));
   // A content type made of core content pieces (the Microdrama episode) also hands its stage the cast's state.
   const core = ContentPieceTypeSchema.safeParse(contentType.pieceType).success;
-  const view: AssistantView = { project, pieces, linked, ...(documentTypes.length ? { documents } : {}), ...(contents.length ? { contents } : {}), ...(core ? { cast: assistantCast(store, projectId) } : {}) };
-  const stage = assistant.stage(extras.beatVoices ? Object.assign(view, { beatVoices: extras.beatVoices }) : view);
+  const series = contentType.pieceType === "episode";
+  const cast = core
+    ? assistantCast(store, projectId).map((member) => {
+        const wouldRead = series ? extras.castVoices?.[member.characterId] : undefined;
+        return wouldRead ? { ...member, voice: { ...member.voice, wouldRead } } : member;
+      })
+    : undefined;
+  const view: AssistantView = { project, pieces, linked, ...(documentTypes.length ? { documents } : {}), ...(contents.length ? { contents } : {}), ...(cast ? { cast } : {}) };
+  if (extras.beatVoices) view.beatVoices = extras.beatVoices;
+  if (series) view.episodeLengths = Object.fromEntries(contents.map(({ content, script }) => [content.id, assistantLength(episodeLength(store, content, script))]));
+  return view;
+}
+
+/** An episode's length as the view carries it (the episode limit always set). */
+function assistantLength(length: MadeLength): AssistantEpisodeLength {
+  return { plannedSeconds: length.plannedSeconds, madeSeconds: length.madeSeconds, limitSeconds: length.limitSeconds ?? MAX_EPISODE_SECONDS, overLimit: length.overLimit, beats: length.beats };
+}
+
+/** The project state and the next step, as the plugin's assistant sees them. */
+export function pluginState(store: Store, projectId: string, { contentType, assistant }: ProjectAssistant, extras: PluginViewExtras = {}): { lines: string[]; heading: string; guidance: string } {
+  const view = pluginView(store, projectId, contentType, extras);
+  const { project, linked } = view;
+  const stage = assistant.stage(view);
   const step = contentType.steps.find((candidate) => candidate.id === stage.stepId);
   const brief = project.brief;
   const running = store.jobs.listByProject(projectId).filter((job) => !isTerminal(job));
@@ -82,7 +116,7 @@ export function pluginState(store: Store, projectId: string, { contentType, assi
     ...(running.length ? [`Generations running: ${running.length} (${running.map((job) => JSON.stringify(job.request.target)).join(", ")}).`] : []),
     // A content type made of core content pieces (the Microdrama episode) also gets what its stage
     // cannot read from its view: the cast, the Library characters not linked, scripts, and exports.
-    ...(ContentPieceTypeSchema.safeParse(contentType.pieceType).success ? coreContentLines(store, projectId, contentType.pieceType) : []),
+    ...(ContentPieceTypeSchema.safeParse(contentType.pieceType).success ? coreContentLines(store, projectId, contentType.pieceType, extras.castVoices) : []),
     ...stage.state,
   ];
   return { lines, heading: step ? `${step.number}. ${step.title}` : stage.stepId, guidance: stage.guidance };

@@ -11,7 +11,7 @@
 import { z } from "zod";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import { IdSchema } from "@creator-lab/core/domain/common";
-import type { ContentPiece } from "@creator-lab/core/domain/content";
+import { type ContentPiece, type MadeLength, madeLength } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import { type CharacterItem, type ProviderVoice, ProviderVoiceSchema, libraryItemName } from "@creator-lab/core/domain/library";
@@ -25,6 +25,8 @@ import { pieceScript, readVoiceIdOf, recordingReadId, voiceById } from "@/server
 export function isEpisodeTalking(content: Pick<ContentPiece, "type">, beat: Pick<Beat, "type"> | undefined): boolean {
   return content.type === "episode" && beat?.type === "talking";
 }
+
+const CastRefSchema = z.object({ characterId: IdSchema, name: z.string() });
 
 /** What a beat's read says: the line and speaker its job was made for; undefined for audio that is not a generated read of a beat. */
 export function beatReadOf(store: Store, asset: Asset): BeatRead | undefined {
@@ -115,14 +117,53 @@ export function voiceWords(character: CharacterItem, voice: { hosted: ProviderVo
   return voice.hosted ? `${voice.hosted.label}, ${name}'s hosted voice` : `${name}'s cloned voice (from ${name}'s voice sample)`;
 }
 
-const CastRefSchema = z.object({ characterId: IdSchema, name: z.string() });
-
 /**
  * One talking beat of an episode as the project view shows it (A48), at
  * `get_project_state.summaries[].beatVoices[]` (episodes only, talking beats only, in beat order).
  */
+/**
+ * One read made for a beat (A51), at `beatVoices[].read.candidates[]`: every read in the beat's
+ * `voice` slot (the approved one too), oldest first. `line` and `speaker` are what its job was made
+ * for; `matches` is whether that is still the beat's line and speaker, and `problem` says what
+ * changed when it is not.
+ */
+export const BeatReadCandidateSchema = z.object({
+  assetId: IdSchema,
+  line: z.string().nullable(),
+  speaker: CastRefSchema.nullable(),
+  /** The hosted voice it was read in; null for a cloned read. */
+  voice: ProviderVoiceSchema.nullable(),
+  /** The read's length in seconds (what a clip made from it runs); null when unknown. */
+  seconds: z.number().nonnegative().nullable(),
+  matches: z.boolean(),
+  problem: z.string().nullable(),
+});
+export type BeatReadCandidate = z.infer<typeof BeatReadCandidateSchema>;
+
+/**
+ * One clip made for a beat (A51), at `beatVoices[].clip.candidates[]`: every clip in the beat's
+ * `clip` slot (the approved one too), oldest first. `fromRead` is whether it was made from a read
+ * (the read is its sound), `readAssetId` which read, and `readMatches` whether that read still
+ * matches the beat's line and speaker (null for a clip not made from a read). `problem` says what
+ * changed when it does not.
+ */
+export const BeatClipCandidateSchema = z.object({
+  assetId: IdSchema,
+  fromRead: z.boolean(),
+  readAssetId: IdSchema.nullable(),
+  readMatches: z.boolean().nullable(),
+  /** The clip's length in seconds; null when unknown. */
+  seconds: z.number().nonnegative().nullable(),
+  problem: z.string().nullable(),
+});
+export type BeatClipCandidate = z.infer<typeof BeatClipCandidateSchema>;
+
 export const BeatVoiceViewSchema = z.object({
   beatIndex: z.number().int().positive(),
+  /** The beat's planned length in its script version, in seconds (A51). */
+  plannedSeconds: z.number().nonnegative(),
+  /** The approved read's length in seconds, which the clip made from it runs (A51); null without an approved read. */
+  readSeconds: z.number().nonnegative().nullable(),
   /** The beat's speaker, or null when the project has no character. */
   speaker: CastRefSchema.nullable(),
   /**
@@ -136,6 +177,13 @@ export const BeatVoiceViewSchema = z.object({
     source: z.enum(["hosted", "sample", "unavailable", "none"]),
     hosted: ProviderVoiceSchema.nullable(),
     sampleAssetId: IdSchema.nullable(),
+    /**
+     * The recipe `generate_voice_over` would read with, with no recipe named (A51): the project's
+     * preference, the hosted-voice recipe, the Settings default, or the one that clones the sample;
+     * null when it would be refused (`unavailable`) or there is no voice (`none`).
+     */
+    recipeId: z.string().nullable(),
+    recipeTitle: z.string().nullable(),
     note: z.string().nullable(),
   }),
   /**
@@ -151,6 +199,8 @@ export const BeatVoiceViewSchema = z.object({
     problem: z.string().nullable(),
     voice: ProviderVoiceSchema.nullable(),
     speaker: CastRefSchema.nullable(),
+    /** Every read in the slot with what it was made for (A51). */
+    candidates: z.array(BeatReadCandidateSchema),
   }),
   /**
    * The beat's clip: its slot state and, when approved, whether it was made from a read (the read is
@@ -164,6 +214,8 @@ export const BeatVoiceViewSchema = z.object({
     readAssetId: IdSchema.nullable(),
     readVoice: ProviderVoiceSchema.nullable(),
     readSpeaker: CastRefSchema.nullable(),
+    /** Every clip in the slot with the read it was made from (A51). */
+    candidates: z.array(BeatClipCandidateSchema),
   }),
 });
 export type BeatVoiceView = z.infer<typeof BeatVoiceViewSchema>;
@@ -194,7 +246,7 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
     }
     const speakerId = now?.speaker?.id ?? beat.speakerId;
     const character = speakerId ? members.find(({ item }) => item.id === speakerId)?.item : undefined;
-    const voice: WouldRead = character ? await wouldRead(character) : { source: "none", hosted: null, sampleAssetId: null, note: castProblem };
+    const voice: WouldRead = character ? await wouldRead(character) : { source: "none", hosted: null, sampleAssetId: null, recipeId: null, recipeTitle: null, note: castProblem };
     const slot = shot.voice;
     const shownId = slot.state === "approved" ? slot.assetId : slot.state === "open" ? slot.candidateIds[slot.candidateIds.length - 1] : undefined;
     const shown = shownId ? store.assets.get(shownId) : undefined;
@@ -208,8 +260,51 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
     const madeFromRead = madeFromAsset ? beatReadOf(store, madeFromAsset) : undefined;
     const madeFromVoice = madeFromAsset ? readVoiceIdOf(store, madeFromAsset) : undefined;
     const speakerOf = (id: string | undefined) => (id ? members.find(({ item }) => item.id === id)?.item : undefined);
+    /** Why a read made for this beat no longer matches it now, or null. */
+    const readProblem = (asset: Asset | undefined): string | null => {
+      if (castProblem) return castProblem;
+      const made = asset ? beatReadOf(store, asset) : undefined;
+      if (!made) return `This audio is not a read of beat ${beat.index}'s line.`;
+      return now ? beatReadProblem(made, now, nameOf) : null;
+    };
+    const slotIds = (state: { state: string; candidateIds?: readonly string[]; assetId?: string }) => {
+      const ids = [...(state.candidateIds ?? [])];
+      if (state.state === "approved" && state.assetId && !ids.includes(state.assetId)) ids.push(state.assetId);
+      return ids;
+    };
+    const readCandidates: BeatReadCandidate[] = slotIds(slot).map((assetId) => {
+      const asset = store.assets.get(assetId);
+      const made = asset ? beatReadOf(store, asset) : undefined;
+      const hostedId = asset ? readVoiceIdOf(store, asset) : undefined;
+      const why = readProblem(asset);
+      return {
+        assetId,
+        line: made?.line ?? null,
+        speaker: ref(made?.speakerId),
+        voice: hostedId ? voiceById(hostedId, speakerOf(made?.speakerId) ?? character ?? null) : null,
+        seconds: asset?.audio?.durationSeconds ?? null,
+        matches: why === null,
+        problem: why,
+      };
+    });
+    const clipCandidates: BeatClipCandidate[] = slotIds(shot.clip).map((assetId) => {
+      const asset = store.assets.get(assetId);
+      const readId = asset ? recordingReadId(store, asset) : null;
+      const why = readId ? readProblem(store.assets.get(readId)) : null;
+      return {
+        assetId,
+        fromRead: readId !== null,
+        readAssetId: readId,
+        readMatches: readId ? why === null : null,
+        seconds: asset?.video?.durationSeconds ?? null,
+        problem: why,
+      };
+    });
+    const approvedRead = slot.state === "approved" ? store.assets.get(slot.assetId) : undefined;
     views.push({
       beatIndex: beat.index,
+      plannedSeconds: beat.durationSeconds,
+      readSeconds: approvedRead?.audio?.durationSeconds ?? null,
       speaker: ref(speakerId),
       voice,
       read: {
@@ -219,6 +314,7 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
         problem: slot.state === "empty" ? null : problem,
         voice: readHosted ? voiceById(readHosted, speakerOf(said?.speakerId) ?? character ?? null) : null,
         speaker: ref(said?.speakerId),
+        candidates: readCandidates,
       },
       clip: {
         state: shot.clip.state,
@@ -227,8 +323,37 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
         readAssetId: madeFrom,
         readVoice: madeFromVoice ? voiceById(madeFromVoice, speakerOf(madeFromRead?.speakerId) ?? null) : null,
         readSpeaker: ref(madeFromRead?.speakerId),
+        candidates: clipCandidates,
       },
     });
   }
   return views;
+}
+
+/**
+ * An episode's length as planned and as made (A51, `madeLength`): a beat's approved clip counts its
+ * own length, else an approved read that still matches the beat counts the read's (its clip will run
+ * as long), else the planned seconds. A read that no longer matches, or a beat whose cast the tools
+ * refuse, counts as planned.
+ */
+export function episodeLength(store: Store, content: ContentPiece, script: Script | undefined): MadeLength {
+  if (!script) return madeLength(content, { beats: [] }, () => undefined);
+  const nameOf = characterName(store);
+  return madeLength(
+    content,
+    script,
+    (assetId) => store.assets.get(assetId),
+    (beatIndex) => {
+      const beat = script.beats[beatIndex - 1];
+      if (!isEpisodeTalking(content, beat)) return undefined;
+      const read = approvedBeatRead(store, content, beatIndex);
+      const said = read ? beatReadOf(store, read) : undefined;
+      if (!read?.audio || !said) return undefined;
+      try {
+        return beatReadProblem(said, beatNow(store, content.projectId, beat), nameOf) ? undefined : read.audio.durationSeconds;
+      } catch {
+        return undefined;
+      }
+    },
+  );
 }

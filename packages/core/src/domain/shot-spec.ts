@@ -101,6 +101,12 @@ const StillSpecSchema = z
     format: ContentFormatSchema.default("9:16"),
     /** A Short's still remade from the source video's approved still (reference image 1). */
     recompose: RecomposeSchema.optional(),
+    /**
+     * `true` on a Microdrama episode's still (A51), set by `compose_still` for an episode and for
+     * nothing else, so a renderer frames an episode's shot as drama by this and not by a beat
+     * happening to name a cast. Absent on every other piece's spec.
+     */
+    episode: z.literal(true).optional(),
   })
   .strict();
 
@@ -137,6 +143,11 @@ const ClipSpecSchema = z
     product: SpecProductSchema.optional(),
     /** The clip's shape: the content piece's format (its still already has it). */
     format: ContentFormatSchema.default("9:16"),
+    /**
+     * `true` on a Microdrama episode's clip (A51), set by `generate_clip` for an episode and for
+     * nothing else; carried into each segment of a chain. Absent on every other piece's spec.
+     */
+    episode: z.literal(true).optional(),
   })
   .strict();
 

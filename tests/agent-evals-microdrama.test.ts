@@ -352,7 +352,8 @@ describe("agent evals: the drama director", () => {
       scripted([
         (params) => {
           const state = latestState(params);
-          assert.match(state, /Avery Lane \(characterId [0-9a-f-]{36}\): face locked .*; reference sheet approved .*; hosted voice Sarah \(Fish Audio\)\. Next: ready\./);
+          // No Comfy key and no reader chosen: the cast line says what the beat lines say (A51), not "ready".
+          assert.match(state, /Avery Lane \(characterId [0-9a-f-]{36}\): face locked .*; reference sheet approved .*; hosted voice Sarah \(Fish Audio\)\. Next: Sarah, Avery Lane's hosted voice, cannot be read here \(no recipe that reads hosted voices is installed\)/);
           assert.match(state, /# Next step: 9\. Episode script/);
           return [toolUse("save_script", { projectId: project.id, title: "The key", beats: missing }, "toolu_missing")];
         },

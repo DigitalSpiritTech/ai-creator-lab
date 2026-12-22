@@ -127,6 +127,95 @@ export interface AssistantView {
    * choose the next cast step: face, body, wardrobe, reference sheet, and voice.
    */
   cast?: AssistantCastMember[];
+  /**
+   * Each episode's talking beats in their speakers' voices (A51), by the episode's content id, in
+   * beat order: the voice a read would be made in now and on which recipe, the read and the clip
+   * with every candidate and what it was made for, and the beat's planned and read seconds. The same
+   * entries as `get_project_state.summaries[].beatVoices`. Set only for a series (piece type
+   * `episode`); absent for every other content type.
+   */
+  beatVoices?: Record<string, readonly AssistantBeatVoice[]>;
+  /**
+   * Each episode's length (A51), by content id: planned from its script, and as its approved clips
+   * and reads make it. Set only for a series, like `beatVoices`.
+   */
+  episodeLengths?: Record<string, AssistantEpisodeLength>;
+}
+
+/** A character a read, clip, or beat names: its Library id and name. */
+export interface AssistantCastRef {
+  characterId: string;
+  name: string;
+}
+
+/** A hosted voice: its provider, id, and label. */
+export interface AssistantHostedVoice {
+  provider: string;
+  id: string;
+  label: string;
+}
+
+/**
+ * The voice a read of a character's line would be made in now, with no recipe named: the same
+ * choice `generate_voice_over` makes (A51). `hosted` (on `recipeId`, which reads the hosted voice:
+ * the project's preference, the hosted-voice recipe, or the Settings default), `sample` (a clone of
+ * the voice sample on `recipeId`), `unavailable` (nothing here can read it: `note` says why and the
+ * fix), or `none` (no hosted voice and no sample). `recipeId` and `recipeTitle` are null unless the
+ * source is `hosted` or `sample`.
+ */
+export interface AssistantWouldRead {
+  source: "hosted" | "sample" | "unavailable" | "none";
+  hosted: AssistantHostedVoice | null;
+  sampleAssetId: string | null;
+  recipeId: string | null;
+  recipeTitle: string | null;
+  note: string | null;
+}
+
+/** One talking beat of an episode as a stage reads it (`AssistantView.beatVoices`, A51). */
+export interface AssistantBeatVoice {
+  beatIndex: number;
+  /** The beat's planned length in seconds, from its script version. */
+  plannedSeconds: number;
+  /** The approved read's length in seconds (the clip made from it runs as long); null without one. */
+  readSeconds: number | null;
+  speaker: AssistantCastRef | null;
+  voice: AssistantWouldRead;
+  /** The read: its state, the approved one, and every read with what it was made for. */
+  read: {
+    state: "none" | "candidates" | "approved" | "stale";
+    assetId: string | null;
+    candidateIds: readonly string[];
+    problem: string | null;
+    voice: AssistantHostedVoice | null;
+    speaker: AssistantCastRef | null;
+    candidates: readonly { assetId: string; line: string | null; speaker: AssistantCastRef | null; voice: AssistantHostedVoice | null; seconds: number | null; matches: boolean; problem: string | null }[];
+  };
+  /** The clip: its state, the approved one and the read it came from, and every clip with its read. */
+  clip: {
+    state: "empty" | "open" | "approved";
+    assetId: string | null;
+    fromRead: boolean;
+    readAssetId: string | null;
+    readVoice: AssistantHostedVoice | null;
+    readSpeaker: AssistantCastRef | null;
+    candidates: readonly { assetId: string; fromRead: boolean; readAssetId: string | null; readMatches: boolean | null; seconds: number | null; problem: string | null }[];
+  };
+}
+
+/**
+ * An episode's length (A51): `plannedSeconds` adds up its script's beats; `madeSeconds` adds up, per
+ * beat, the approved clip's length (as the export cuts it), else the approved read's (the clip made
+ * from it will run as long), else the planned length. `beats` counts the beats each source decided.
+ * `overLimit` is `madeSeconds` past `limitSeconds` (180): the export is not refused for it, it runs
+ * as long as its clips.
+ */
+export interface AssistantEpisodeLength {
+  plannedSeconds: number;
+  madeSeconds: number;
+  limitSeconds: number;
+  overLimit: boolean;
+  beats: { clip: number; read: number; planned: number };
 }
 
 /** A slot of a character's that is locked or approved, waiting on candidates, generating, or empty. */
@@ -151,8 +240,12 @@ export interface AssistantCastMember {
   wardrobe: string | null;
   /** The reference sheet in this project; `no_wardrobe` until a wardrobe is chosen. */
   sheet: { state: "approved" | "candidates" | "generating" | "none" | "no_wardrobe"; assetId: string | null; candidateIds: string[] };
-  /** The hosted voice (Fish Audio and its id) and the voice sample, either or both null. */
-  voice: { hosted: { provider: string; id: string; label: string } | null; sampleAssetId: string | null };
+  /**
+   * The hosted voice (Fish Audio and its id) and the voice sample, either or both null. `wouldRead`
+   * (A51) is the voice a read of the character's line would be made in now and on which recipe, the
+   * same judgement as each of the character's beats' `beatVoices[].voice`; set with `beatVoices`.
+   */
+  voice: { hosted: { provider: string; id: string; label: string } | null; sampleAssetId: string | null; wouldRead?: AssistantWouldRead };
 }
 
 /** The next step and what the assistant should do there, plus lines describing the pieces. */
@@ -168,6 +261,22 @@ export interface AssistantStage {
  * The assistant for a content type: its system prompt (stable, so it caches) and a pure function
  * from the project to the next step. A content type without one gets the app's built-in assistant.
  */
+/**
+ * A plugin's guidance for core tools in its content type's terms (A51), for a client with no stage
+ * to tell it which content type a project is (the MCP server): each listed tool's description gets
+ * `lead` and the text appended, after the tool's own. `tools` names core tools (`generate_clip`);
+ * a name the roster does not have is ignored. The in-app assistant is unaffected: it gets its own
+ * descriptions per content type.
+ */
+export interface ToolGuidanceContribution {
+  /** The content type the guidance is for (one of the plugin's). */
+  contentType: string;
+  /** The lead before the guidance, such as "In a Microdrama series:". */
+  lead: string;
+  /** Guidance by tool name. */
+  tools: Readonly<Record<string, string>>;
+}
+
 export interface ContentAssistantDefinition {
   contentType: string;
   systemPrompt: string;

@@ -27,7 +27,7 @@ import { MAX_EPISODES } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
 import { type PluginPiece, PluginPieceSchema, createPiece, revisePiece } from "@creator-lab/core/domain/piece";
 import { type ContentAssistantDefinition, type LinkedCharacter, type PluginToolPort, definePlugin, definePluginTool } from "@creator-lab/core/registry";
-import { microdramaAssistant } from "./assistant";
+import { READ_THEN_CLIP, microdramaAssistant } from "./assistant";
 import { MICRODRAMA_APP, MICRODRAMA_CONTENT_TYPE, MICRODRAMA_TOOLS, SERIES_PIECE_TYPE, microdramaPlugin } from "./index";
 import { explainEpisodeInput, explainSeriesInput } from "./explain";
 import { type Series, SeriesEpisodeSchema, SeriesInputSchema, SeriesSchema, addEpisode, castIds, keepScriptLinks, linkScript, normalizeSeries, seriesOutline } from "./series";
@@ -209,4 +209,7 @@ export const microdramaServerPlugin = definePlugin({
     },
   ],
   assistants: MICRODRAMA_ASSISTANTS,
+  // The read-then-clip path in a series' terms, for an MCP client (A51): the server appends it to
+  // generate_voice_over's and generate_clip's descriptions under the lead.
+  toolGuidance: [{ contentType: MICRODRAMA_CONTENT_TYPE, lead: "In a Microdrama series:", tools: READ_THEN_CLIP.tools }],
 });
