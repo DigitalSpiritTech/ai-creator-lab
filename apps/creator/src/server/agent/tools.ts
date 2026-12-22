@@ -247,25 +247,30 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
     generate_clip: `${READ_THEN_CLIP.tools.generate_clip} ${PROPOSAL_NOTE}`,
     approve: [
       "Approve the candidate the user chose for one beat of an episode: kind still, clip (needs an approved still), or voice (a talking beat's read, or a b-roll voice-over; a read that no longer matches the beat's line or speaker is refused, so propose a new one), with contentId, beatIndex, and assetId; or kind sheet for a character's reference sheet in this series (projectId, characterId, assetId). The other candidates are archived.",
+      "A clip not made from the beat's approved, matching read is refused (make it again from that read).",
       "Only for the candidate the user chose in this conversation; never to move a step along, never your own pick, never because they asked to skip listening or looking.",
       'Example: "the second read of beat 3 is Jonah" gives kind voice, the contentId, beatIndex 3, and that read\'s asset id.',
     ].join(" "),
     assemble_ad: [
-      "Export an episode: its approved clips joined in order into a 1080 x 1920 MP4 with the on-screen text burned in and the approved voice-overs mixed over their beats. Pass the episode's contentId; strategy component (an episode has no recording with cutaways). Every beat needs an approved clip first.",
+      "Export an episode: its approved clips joined in order into a 1080 x 1920 MP4 with the on-screen text burned in and the approved voice-overs mixed over their beats. Pass the episode's contentId; strategy component (an episode has no recording with cutaways). Every beat needs an approved clip first, and it is refused while a talking beat's clip is flagged (not made from the beat's approved, matching read; the project state names the beats).",
       "Example: every clip of episode 1 is approved and the user asks for it.",
     ].join(" "),
     microdrama_save_series: [
       "Save the series document: the first save creates it; each later save (pass the revision you read) is a new version that replaces the whole document, so send every field and every episode you keep. logline: one sentence. premise: the situation, the stakes, how a season runs. cast: each linked character's role by characterId (only linked characters, ids from the project state). episodes: number, title, hook (the first three seconds), cliffhanger (the open question it ends on), and an optional one-line synopsis. Nothing is generated.",
-      "Each episode's linked script is kept. This is the one way to rename an episode: change its title here and its planned episode takes the new title.",
+      "Each episode's linked script is kept, and a planned episode stays in the outline (leaving it out is refused). This is the one way to rename an episode: change its title here and its planned episode takes the new title.",
       "Example: the user approves the draft, so save it with both roles and three episodes; later, \"call episode 2 The door\" saves the same document with that title.",
     ].join(" "),
     microdrama_add_episode: [
       "Add one episode to the outline as a new version of the series document: title, hook (what grabs the viewer in the first three seconds; from episode 2 on it picks up the previous episode's cliffhanger), cliffhanger (the open question it ends on), and an optional synopsis; with scriptId when its script is already saved, which links it at once. It takes the next number unless number is given (a number already outlined is refused); nothing is generated. Then its script (save_script) and its link (microdrama_link_script) if it has neither, and plan_shots with the scriptId.",
       "Example: episode 1 is exported and the user wants the next one.",
     ].join(" "),
+    set_character_voice: [
+      AGENT_TOOL_DESCRIPTIONS.set_character_voice,
+      "In a series, a new or cleared hosted voice makes every approved read in the old voice out of date, across the episodes, and the clips made from them; the project state's Cast lines count them. Say so and ask once before calling.",
+    ].join(" "),
     microdrama_link_script: [
       "Tie a saved script to its episode in the series outline: projectId, episodeNumber (the outline's number), scriptId (save_script's), and the revision you read. Do it after save_script and before plan_shots, which then numbers and titles the episode from the outline. scriptId null unties it. Nothing is generated.",
-      "One script per episode and one episode per script. Refused in plain words: a script already planned as another episode (link it to that one, or write this episode its own script), an episode planned from another script, a script linked to two episodes, a script not of this series, or a number not in the outline (add the episode first). Tell the user what the outline holds and what you suggest.",
+      "One script per episode and one episode per script. Refused in plain words: an episode already linked to another script (untie it first with scriptId null, only once the user agrees), a script already planned as another episode (link it to that one, or write this episode its own script), an episode planned from another script, a script linked to two episodes, a script not of this series, or a number not in the outline (add the episode first). Tell the user what the outline holds and what you suggest.",
       "Example: episode 2's script was just saved, so pass episodeNumber 2 and its scriptId, then plan_shots with that scriptId.",
     ].join(" "),
   },
