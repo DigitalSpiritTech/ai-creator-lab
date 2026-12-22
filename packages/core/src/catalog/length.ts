@@ -122,8 +122,8 @@ function isVideoCapability(capability: Recipe["capability"]): boolean {
 
 /**
  * Whether a recipe's frames must cover the recording it is given (the sidecar's
- * `limits.length.cover`, LTX 2.5 audio to video): one run is then never longer than its stated
- * length, since running past it would leave speech beyond the last frame.
+ * `limits.length.cover`: LTX 2.5 audio to video and Wan 2.2 S2V): one run is then never longer than
+ * its stated length, since running past it would leave speech beyond the last frame.
  */
 export function coversRecording(recipe: Recipe): boolean {
   return recipe.kind === "workflow" && recipe.sidecar.limits.length?.cover === true;

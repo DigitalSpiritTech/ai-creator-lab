@@ -33,7 +33,7 @@ export const SlotLimitsSchema = z
         /**
          * The frames must cover the requested seconds (rounded up to the rule, never down), and a
          * length past `max` is refused instead of cut: set where a supplied recording sets the
-         * length and must not run past the video (`ltx-2.5-a2v`).
+         * length and must not run past the video (`ltx-2.5-a2v`, `wan-2.2-s2v`).
          */
         cover: z.boolean().optional(),
       })
