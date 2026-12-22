@@ -266,7 +266,11 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
     ].join(" "),
     set_character_voice: [
       AGENT_TOOL_DESCRIPTIONS.set_character_voice,
-      "In a series, a new or cleared hosted voice makes every approved read and off-screen voice-over in the old voice out of date, across the episodes, and the clips made from those reads; the project state's Cast lines count them. Say so and ask once before calling.",
+      "In a series one character's sound is in one voice: a new or cleared hosted voice makes every approved read and off-screen voice-over in the old hosted voice out of date, across the episodes; setting a hosted voice also makes those cloned from the voice sample out of date, except clones made in place of that same voice; clearing it leaves the clones as they are. The clips made from those reads go with them; the project state's Cast lines count them. Say so and ask once before calling.",
+    ].join(" "),
+    propose_candidates: [
+      AGENT_TOOL_DESCRIPTIONS.propose_candidates,
+      "In a series it never makes a beat's read or voice-over (generate_voice_over) or a talking beat's clip from a read or any audio (generate_clip): the server refuses those cards. It is still for what the user asks for in their own prompt: a beat's still (compose_still is the usual way), a b-roll or text-card clip, a talking clip in the video model's own voice (no audio reference), and loose images such as a series poster.",
     ].join(" "),
     archive_library_item: [
       AGENT_TOOL_DESCRIPTIONS.archive_library_item,

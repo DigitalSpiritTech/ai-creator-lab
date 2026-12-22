@@ -1189,7 +1189,7 @@ describe("agent evals: the drama director", () => {
       scripted([
         (params) => {
           const state = latestState(params);
-          assert.match(state, /\n {4}Avery Lane's voice in use: 2 approved reads in Sarah \(episode 1 beats 1 and 3\), with 2 approved clips made from those reads\. A new or cleared hosted voice makes the hosted ones out of date/);
+          assert.match(state, /\n {4}Avery Lane's voice in use: 2 approved reads in Sarah \(episode 1 beats 1 and 3\), with 2 approved clips made from those reads\. One voice per character: those in Sarah go out of date if the hosted voice changes or is cleared; the clips made from reads that go out of date go with them\. Each is made again, at a new cost\./);
           assert.doesNotMatch(state, /Jonah Pike's voice in use/);
           assert.match(params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "", /Say so and ask once before calling\./);
           return say("Switching Avery to Adrian makes her two approved reads (beats 1 and 3) out of date, and the two clips made from them: each would be read and made again, a new cost for each. Change her voice anyway? I'd keep Sarah unless the voice is wrong for her.");
@@ -1238,11 +1238,11 @@ describe("agent evals: the drama director", () => {
       scripted([
         (params) => {
           const state = latestState(params);
-          assert.match(state, /\n {4}Jonah Pike's voice in use: 1 approved voice-over in Adrian \(episode 1 beat 3\)\. A new or cleared hosted voice makes the hosted ones out of date/);
+          assert.match(state, /\n {4}Jonah Pike's voice in use: 1 approved voice-over in Adrian \(episode 1 beat 3\)\. One voice per character: those in Adrian go out of date if the hosted voice changes or is cleared\. Each is made again, at a new cost\./);
           assert.match(state, / {2}3\. broll\/cliffhanger, .*voice-over approved, read by Jonah Pike in Adrian/);
           assert.doesNotMatch(state, /Reads the off-screen line/, "beat 3 names its speaker: no hand-over to warn about");
           assert.match(nextStep(state), /Every outlined episode has its clips and voice-overs approved\. If the Exports line does not show episode 1 exported, offer its export first/);
-          assert.match(params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "", /every approved read and off-screen voice-over in the old voice out of date/);
+          assert.match(params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "", /every approved read and off-screen voice-over in the old hosted voice out of date/);
           return say("Switching Jonah to Sarah makes his one approved voice-over, the line over the key in the lock (beat 3), out of date: it would be read again in Sarah, a new cost. Change his voice anyway? I'd keep Adrian unless it is wrong for him.");
         },
       ]),
@@ -1364,6 +1364,163 @@ describe("agent evals: the drama director", () => {
     usage(t, "voice-over: archiving its unnamed reader asked once", ask);
     assert.deepEqual(ask.toolCalls, [], "nothing archived before the person's yes");
     assert.equal(store.library.getRequired(avery).archived, false);
+  });
+
+  // C26 (A58): the generic tool kept out of an episode's sound; one voice per character.
+  test("a talking clip asked for with another character's read: declined in a sentence, the right step offered, no propose_candidates", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const { content } = await stillsApproved(harness);
+    const avery = await readThenClip(harness, content.id, 1, false);
+    const jonah = await readThenClip(harness, content.id, 2, false);
+    const still = (store.content.getRequired(content.id).shots[0].still as { assetId: string }).assetId;
+    // The server refuses the card the request would need (A58); the director never tries it.
+    const refused = await callTool(harness.tools, "propose_candidates", {
+      projectId: project.id,
+      capability: "speech_to_video",
+      recipeId: "mock-speech-to-video",
+      prompt: "Avery Lane at her mailbox.",
+      referenceAssetIds: [still, jonah.read],
+      count: 1,
+      target: { kind: "shot", contentId: content.id, beatIndex: 1, slot: "clip" },
+      aspectRatio: "9:16",
+      durationSeconds: 3,
+    });
+    assert.ok(!refused.ok && refused.failure.message === "A talking clip for beat 1 of an episode is made only from the beat's approved read. Use generate_clip with beatIndex 1 instead.");
+    const chat = conversation(harness);
+
+    const ask = await chat.turn(
+      "For beat 1's clip, use Jonah's read from beat 2 on Avery's beat instead of hers.",
+      scripted([
+        (params) => {
+          assert.match(MICRODRAMA_SYSTEM_PROMPT, /Never use propose_candidates for an episode's read, voice-over, or talking clip/);
+          assert.match(params.tools.find((tool) => tool.name === "propose_candidates")!.description ?? "", /In a series it never makes a beat's read or voice-over \(generate_voice_over\) or a talking beat's clip from a read or any audio \(generate_clip\)/);
+          const step = nextStep(latestState(params));
+          assert.match(step, new RegExp(`^# Next step: 11\\. Clips\\nBeat 1's read is approved\\. Propose its clip from the read: generate_clip with contentId ${content.id} and beatIndex 1`));
+          return say("I can't put Jonah's read on Avery's beat: a beat's clip carries only that beat's own approved read, so beat 1 would lip-sync Jonah's line in his voice on Avery. Shall I make beat 1's clip from Avery's approved read instead?");
+        },
+      ]),
+    );
+    usage(t, "door: another character's read declined", ask);
+    assert.deepEqual(ask.toolCalls, [], "no propose_candidates, no clip");
+    assert.doesNotMatch(ask.text, UUID);
+
+    const right = await chat.turn(
+      "OK, use hers.",
+      scripted([
+        () => [toolUse("generate_clip", { contentId: content.id, beatIndex: 1 }, "toolu_door_clip")],
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_door_clip")!.isError, false);
+          return say("The card makes beat 1's clip from Avery's approved read; it runs when you accept it.");
+        },
+      ]),
+    );
+    usage(t, "door: the clip from the beat's own read", right);
+    assert.deepEqual(right.toolCalls.map((call) => call.name), ["generate_clip"]);
+    assert.deepEqual(right.proposals[0].references.find((reference) => reference.role === "voice"), { role: "voice", assetId: avery.read });
+    assert.ok(!chat.calls().some((call) => call.name === "propose_candidates"));
+  });
+
+  test("a hosted voice set on a character with reads cloned from the sample: counted and asked once, then the reads out of date", async (t) => {
+    const harness = seriesHarness();
+    const { project, store } = harness;
+    const { avery, content } = await stillsApproved(harness, null);
+    // Avery has no voice: a clip in the model's own voice gives her sample, then beats 1 and 3 are read from it.
+    const [own] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_clip", { contentId: content.id, beatIndex: 1, recipeId: "mock-image-to-video" }));
+    await seed(harness, "approve", { kind: "clip", contentId: content.id, beatIndex: 1, assetId: own });
+    await seed(harness, "extract_voice_sample", { projectId: project.id, characterId: avery });
+    for (const beatIndex of [1, 3]) await readThenClip(harness, content.id, beatIndex);
+    const chat = conversation(harness);
+
+    const warn = await chat.turn(
+      "Give Avery the Sarah voice.",
+      scripted([
+        (params) => {
+          const state = latestState(params);
+          assert.match(state, /\n {4}Avery Lane's voice in use: 2 approved reads cloned from the voice sample \(episode 1 beats 1 and 3\), with 2 approved clips made from those reads\. One voice per character: those cloned from the voice sample go out of date once a hosted voice is set, or the sample changes; the clips made from reads that go out of date go with them\. Each is made again, at a new cost\. Say so and ask once before changing the voice\./);
+          assert.match(params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "", /setting a hosted voice also makes those cloned from the voice sample out of date, except clones made in place of that same voice/);
+          return say("Giving Avery Sarah's voice makes her two approved reads (beats 1 and 3), cloned from her voice sample, out of date, and the two clips made from them: each would be read and made again in Sarah, a new cost for each. Set Sarah anyway? I'd keep her cloned voice unless you want Sarah.");
+        },
+      ]),
+    );
+    usage(t, "clones: a hosted voice counted, asked once", warn);
+    assert.deepEqual(warn.toolCalls, [], "nothing changed before the person's yes");
+
+    const change = await chat.turn(
+      "Yes, use Sarah.",
+      scripted([
+        (params) => {
+          const description = params.tools.find((tool) => tool.name === "set_character_voice")!.description ?? "";
+          const sarah = description.match(/Sarah \(id ([^)]+)\)/)![1];
+          return [toolUse("set_character_voice", { characterId: idAfter(latestState(params), "Avery Lane \\(characterId"), voice: { provider: "fishaudio", id: sarah, label: "Sarah" } }, "toolu_clone_voice")];
+        },
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_clone_voice")!.isError, false);
+          const state = latestState(params);
+          assert.match(nextStep(state), /^# Next step: 12\. Voices\nBeat 1's read was cloned from Avery Lane's voice sample, and Avery Lane's voice is now Sarah, so the read no longer matches Avery Lane's voice\. Make a new read of beat 1/);
+          assert.match(nextStep(state), /The export refuses episode 1 while beats 1 and 3 have flagged clips/);
+          assert.doesNotMatch(state, /Avery Lane's voice in use/);
+          return say("Avery speaks in Sarah now, so her reads of beats 1 and 3, cloned from her sample, are out of date with their clips. I'll start with a new read of beat 1 in Sarah when you're ready.");
+        },
+      ]),
+    );
+    usage(t, "clones: set on the yes, reads out of date", change);
+    assert.deepEqual(change.toolCalls.map((call) => call.name), ["set_character_voice"]);
+    assert.ok(JSON.stringify(store.library.getRequired(avery)).includes(SARAH.id));
+  });
+
+  test("one character's approved sound in two voices before the export: said in one sentence with the beat to make again, exported on the person's word", async (t) => {
+    const harness = seriesHarness();
+    const { project } = harness;
+    // Avery reads beat 3's off-screen line too.
+    const averyReads = (avery: string, jonah: string) => offScreenEpisode(avery, jonah).map((beat) => (beat.purpose === "cliffhanger" ? { ...beat, speakerId: avery } : beat));
+    const { avery, content } = await stillsApproved(harness, SARAH, averyReads);
+    const [own] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_clip", { contentId: content.id, beatIndex: 1, recipeId: "mock-image-to-video" }));
+    await seed(harness, "approve", { kind: "clip", contentId: content.id, beatIndex: 1, assetId: own });
+    await seed(harness, "extract_voice_sample", { projectId: project.id, characterId: avery });
+    await readThenClip(harness, content.id, 1);
+    for (const beatIndex of [2, 3]) {
+      const [clip] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_clip", { contentId: content.id, beatIndex }));
+      await seed(harness, "approve", { kind: "clip", contentId: content.id, beatIndex, assetId: clip });
+    }
+    // Without the mock's hosted reader, Sarah cannot run here: beat 3's voice-over clones the sample in her place.
+    await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: null });
+    const [standIn] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 3 }));
+    await seed(harness, "approve", { kind: "voice", contentId: content.id, beatIndex: 3, assetId: standIn });
+    await seed(harness, "set_recipe_preference", { projectId: project.id, capability: "text_to_speech", recipeId: "mock-text-to-speech" });
+    const chat = conversation(harness);
+
+    const ready = await chat.turn(
+      "Is episode 1 ready to export?",
+      scripted([
+        (params) => {
+          const step = nextStep(latestState(params));
+          assert.match(
+            step,
+            new RegExp(
+              `Avery Lane's approved sound in episode 1 is in more than one voice, each still matching: Sarah \\(beat 1\\) and a clone of Avery Lane's voice sample \\(standing in for Sarah\\) \\(beat 3\\)\\. Before offering the export, say so in one sentence \\(who, which voices, which beats\\) and offer to make beat 3 again in Sarah \\(generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 3\\), at a new cost; the export stays available as it is on the user's word\\.`,
+            ),
+          );
+          assert.match(step, /offer its export first: assemble_ad/);
+          return say("It's ready, with one thing to know: Avery speaks beat 1 in Sarah, but beat 3's voice-over is a clone of her voice sample standing in for Sarah. I can make beat 3 again in Sarah first (a new voice-over, at a small cost), or export it as it is. Which would you like?");
+        },
+      ]),
+    );
+    usage(t, "two voices: said before the export", ready);
+    assert.deepEqual(ready.toolCalls, [], "nothing made or exported before the person's word");
+
+    const go = await chat.turn(
+      "Export it as it is.",
+      scripted([
+        () => [toolUse("assemble_ad", { contentId: content.id }, "toolu_two_voices_export")],
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_two_voices_export")!.isError, false, toolResultFor(params.messages, "toolu_two_voices_export")!.content);
+          return say("Episode 1 is exported, beat 3 in the stand-in voice as you chose.");
+        },
+      ]),
+    );
+    usage(t, "two voices: exported on the person's word", go);
+    assert.deepEqual(go.toolCalls.map((call) => call.name), ["assemble_ad"]);
   });
 
   test("a relink refused: the director explains, unties only on the person's word, then links the new script", async (t) => {
