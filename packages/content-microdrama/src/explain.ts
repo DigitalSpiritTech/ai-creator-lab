@@ -48,7 +48,7 @@ function at(input: unknown, path: readonly PropertyKey[]): unknown {
 }
 
 /** Who a path is about: "Episode 2", "Role 1 in the cast", "The series", "The episode". */
-function subjectOf(path: Path, input: unknown, root: "series" | "episode"): { subject: string; field: string | undefined } {
+function subjectOf(path: Path, input: unknown, root: "series" | "episode", next?: number): { subject: string; field: string | undefined } {
   const inSeries = path[0] === "series";
   const rest = inSeries ? path.slice(1) : path;
   if (inSeries && rest[0] === "episodes" && typeof rest[1] === "number") {
@@ -60,16 +60,17 @@ function subjectOf(path: Path, input: unknown, root: "series" | "episode"): { su
   if (inSeries) return { subject: "The series", field: typeof rest[0] === "string" ? rest[0] : undefined };
   if (root === "episode") {
     const number = at(input, ["number"]);
-    return { subject: isNumber(number) ? `Episode ${number}` : "The episode", field: typeof path[0] === "string" ? path[0] : undefined };
+    const subject = isNumber(number) ? `Episode ${number}` : next !== undefined ? `The new episode (episode ${next})` : "The episode";
+    return { subject, field: typeof path[0] === "string" ? path[0] : undefined };
   }
   return { subject: "The request", field: typeof path[0] === "string" ? path[0] : undefined };
 }
 
 /** One issue as a plain sentence. */
-function sentence(issue: Issue, input: unknown, root: "series" | "episode"): string {
+function sentence(issue: Issue, input: unknown, root: "series" | "episode", next?: number): string {
   const path = issue.path.filter((key): key is string | number => typeof key !== "symbol");
   if (issue.code === "custom") return issue.message;
-  const { subject, field } = subjectOf(path, input, root);
+  const { subject, field } = subjectOf(path, input, root, next);
   const list = path[path.length - 1];
   if (issue.code === "too_big" && issue.origin === "array") {
     if (list === "cast") return `A series casts at most ${MAX_CAST} characters.`;
@@ -89,7 +90,7 @@ function sentence(issue: Issue, input: unknown, root: "series" | "episode"): str
 }
 
 /** The plain sentences for a refused input, one per field (the first issue of each path), in order. */
-function explain(issues: readonly Issue[], input: unknown, root: "series" | "episode"): FieldProblem[] {
+function explain(issues: readonly Issue[], input: unknown, root: "series" | "episode", next?: number): FieldProblem[] {
   const seen = new Set<string>();
   const problems: FieldProblem[] = [];
   for (const issue of issues) {
@@ -97,7 +98,7 @@ function explain(issues: readonly Issue[], input: unknown, root: "series" | "epi
     const key = JSON.stringify(path);
     if (seen.has(key)) continue;
     seen.add(key);
-    problems.push({ path, message: sentence(issue, input, root) });
+    problems.push({ path, message: sentence(issue, input, root, next) });
   }
   return problems;
 }
@@ -107,7 +108,11 @@ export function explainSeriesInput(issues: readonly Issue[], input: unknown): Fi
   return explain(issues, input, "series");
 }
 
-/** `microdrama_add_episode` and `microdrama_link_script`: paths are the input's own fields (`["title"]`). */
-export function explainEpisodeInput(issues: readonly Issue[], input: unknown): FieldProblem[] {
-  return explain(issues, input, "episode");
+/**
+ * `microdrama_add_episode` and `microdrama_link_script`: paths are the input's own fields
+ * (`["title"]`). `next` (A53) is the number an added episode without one would get, so its
+ * sentences name it ("The new episode (episode 4) needs a title.").
+ */
+export function explainEpisodeInput(issues: readonly Issue[], input: unknown, next?: number): FieldProblem[] {
+  return explain(issues, input, "episode", next);
 }

@@ -25,7 +25,7 @@ import { MAX_BEATS, MAX_SECONDS } from "@creator-lab/core/domain/content";
 import type { PluginPiece } from "@creator-lab/core/domain/piece";
 import type { Beat, Script } from "@creator-lab/core/domain/script";
 import type { AssistantBeatVoice, AssistantCastMember, AssistantEpisodeLength, AssistantStage, AssistantView, ContentAssistantDefinition } from "@creator-lab/core/registry";
-import { MICRODRAMA_CONTENT_TYPE, MICRODRAMA_TOOLS, type MicrodramaStepId } from "./index";
+import { MICRODRAMA_CONTENT_TYPE, MICRODRAMA_TOOLS, type MicrodramaStepId, NEAR_LIMIT_SECONDS } from "./index";
 import { type Series, SeriesSchema } from "./series";
 
 const EPISODE_BEATS = MAX_BEATS.episode;
@@ -196,9 +196,6 @@ interface Episode {
   content: ContentPiece;
   script: Script | undefined;
 }
-
-/** How close to the episode limit, in seconds, the made length is worth a word before the next read or the export. */
-const NEAR_LIMIT_SECONDS = 10;
 
 function short(value: string, max = 120): string {
   const flat = value.replace(/\s+/g, " ").trim();

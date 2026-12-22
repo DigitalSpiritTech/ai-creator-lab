@@ -43,6 +43,7 @@ import { checkCastFor } from "@/server/tools/cast";
 import { plannedEpisode } from "@/server/tools/outline";
 import { type ToolContext, defineTool } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
+import { explainPlanInput, explainScriptInput } from "@/server/tools/explain";
 
 const NO_BEATS = "A script needs at least one beat.";
 
@@ -66,6 +67,7 @@ export const saveScript = defineTool({
         .describe('The whole script for mode "replace"; the beats to add for "append"; the new tail for "replace_from" (may be empty to drop it).'),
     })
     .strict(),
+  explainInvalid: explainScriptInput,
   output: z.object({
     script: ScriptSchema,
     change: ScriptChangeSchema.nullable(),
@@ -163,6 +165,7 @@ export const planShots = defineTool({
         .describe("A Microdrama series only: the new episode's number (the series outline's number for it). Default: one more than the highest episode planned so far."),
     })
     .strict(),
+  explainInvalid: explainPlanInput,
   output: ContentPieceSchema,
   run: ({ store, now, newId }, input) =>
     store.transaction(() => {

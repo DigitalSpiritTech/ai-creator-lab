@@ -11,6 +11,7 @@
  * Nothing here calls the server; the panels do, through the plugin tools and the roster.
  * @packageDocumentation
  */
+import { NEAR_LIMIT_SECONDS } from "@creator-lab/content-microdrama";
 import { type Series, SeriesSchema } from "@creator-lab/content-microdrama/series";
 import { MAX_IN_FRAME } from "@creator-lab/core/domain/script";
 import type { BeatType } from "@creator-lab/core/domain/script";
@@ -298,8 +299,8 @@ export function episodeProgress(episode: EpisodeView): string {
   return `${beats} · ${episodeLength(episode)} · stills ${episode.stillsApproved} of ${episode.beatCount} approved · clips ${episode.clipsApproved} of ${episode.beatCount} approved`;
 }
 
-/** How close to the limit an episode's made length counts as near it: within this many seconds. */
-export const NEAR_LIMIT_SECONDS = 15;
+/** How close to the limit an episode's made length counts as near it: the plugin's one figure (A53). */
+export { NEAR_LIMIT_SECONDS };
 
 type EpisodeLength = Pick<EpisodeView, "plannedSeconds" | "madeSeconds" | "limitSeconds" | "overLimit">;
 

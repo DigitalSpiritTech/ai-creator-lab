@@ -7,6 +7,7 @@ import { IdSchema, RevisionSchema, text } from "@creator-lab/core/domain/common"
 import { fail } from "@creator-lab/core/domain/failure";
 import {
   type CharacterItem,
+  type LibraryItem,
   CharacterBibleFieldsSchema,
   CharacterItemSchema,
   CharacterLinkSchema,
@@ -35,17 +36,22 @@ import { bibleContent, productContent } from "@creator-lab/core/domain/document"
 import type { Script } from "@creator-lab/core/domain/script";
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
-import { defineTool, ownerOf } from "@/server/tools/registry";
-import { archiveUnselected, checkRevision, jobSiblings, libraryItemAssetIds, requireActiveAsset } from "@/server/tools/shared";
+import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
+import { archiveUnselected, checkRevision, jobSiblings, libraryItemAssetIds, ownedLibraryItem, requireActiveAsset } from "@/server/tools/shared";
 
-function requireCharacter(store: Store, id: string): CharacterItem {
-  const item = store.library.getRequired(id);
+/** A Library item of the request's owner; another owner's item is not found, as if it did not exist (A36). */
+function ownedItem(context: ToolContext, itemId: string): LibraryItem {
+  return ownedLibraryItem(context.store, ownerOf(context), itemId);
+}
+
+function requireCharacter(context: ToolContext, id: string): CharacterItem {
+  const item = ownedItem(context, id);
   if (item.kind !== "character") fail("invalid", "Choose a character from the Library.");
   return item;
 }
 
-function requireProduct(store: Store, id: string): ProductItem {
-  const item = store.library.getRequired(id);
+function requireProduct(context: ToolContext, id: string): ProductItem {
+  const item = ownedItem(context, id);
   if (item.kind !== "product") fail("invalid", "Choose a product from the Library.");
   return item;
 }
@@ -71,7 +77,7 @@ export const saveCharacterBible = defineTool({
       const time = now();
       let character: CharacterItem;
       if (input.characterId) {
-        const current = requireCharacter(store, input.characterId);
+        const current = requireCharacter(context, input.characterId);
         checkRevision(current.revision, input.revision, "character");
         character = store.library.update(reviseCharacterBible(current, input.bible, time)) as CharacterItem;
       } else {
@@ -100,10 +106,11 @@ export const selectReference = defineTool({
     })
     .strict(),
   output: z.object({ character: CharacterItemSchema, archivedAssetIds: z.array(IdSchema) }),
-  run: ({ store, now }, input) =>
-    store.transaction(() => {
+  run: (context, input) =>
+    context.store.transaction(() => {
+      const { store, now } = context;
       const time = now();
-      const current = requireCharacter(store, input.characterId);
+      const current = requireCharacter(context, input.characterId);
       const asset = requireActiveAsset(store, input.assetId, input.slot === "voice" ? ["audio"] : ["image"]);
       const character = store.library.update(setCharacterReference(current, input.slot, asset, time)) as CharacterItem;
       const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, jobSiblings(store, asset), time) : [];
@@ -127,8 +134,7 @@ export const setCharacterVoice = defineTool({
     context.store.transaction(() => {
       const { store, now } = context;
       // Another owner's item is not found, as on the inbound path and the plugin port.
-      if (store.library.getRequired(input.characterId).ownerId !== ownerOf(context)) fail("not_found", "This Library item could not be found.");
-      const current = requireCharacter(store, input.characterId);
+      const current = requireCharacter(context, input.characterId);
       checkRevision(current.revision, input.revision, "character");
       const next = setProviderVoice(current, input.voice, now());
       return { character: next === current ? current : (store.library.update(next) as CharacterItem) };
@@ -155,7 +161,7 @@ export const saveProduct = defineTool({
       for (const assetId of input.product.imageAssetIds ?? []) requireActiveAsset(store, assetId, ["image"]);
       let product: ProductItem;
       if (input.productId) {
-        const current = requireProduct(store, input.productId);
+        const current = requireProduct(context, input.productId);
         checkRevision(current.revision, input.revision, "product");
         product = store.library.update(updateProduct(current, input.product, time)) as ProductItem;
       } else {
@@ -174,10 +180,11 @@ export const linkLibraryItem = defineTool({
     "Attach an existing Library character, product, or set to a project so it can be used there. The item itself is not changed and the bible version stays the same. Linking again is a no-op. Archived items cannot be linked until restored.",
   input: z.object({ projectId: IdSchema, itemId: IdSchema }).strict(),
   output: ProjectLinkSchema,
-  run: ({ store, now }, input) =>
-    store.transaction(() => {
+  run: (context, input) =>
+    context.store.transaction(() => {
+      const { store, now } = context;
       store.projects.getRequired(input.projectId);
-      const item = store.library.getRequired(input.itemId);
+      const item = ownedItem(context, input.itemId);
       if (item.archived) fail("invalid", `${libraryItemName(item)} is archived. Restore it before linking.`);
       return store.library.link(linkToProject(input.projectId, item, now()));
     }),
@@ -234,10 +241,11 @@ export const unlinkLibraryItem = defineTool({
     "Detach a Library item from a project. The item stays in the Library unchanged. Refused while an approved still or clip in the project was made from the item's images (or the project's reference sheet), so approved shots never lose their source, and while a beat of one of the project's scripts names the character in frame or as its speaker.",
   input: z.object({ projectId: IdSchema, itemId: IdSchema }).strict(),
   output: z.object({ projectId: IdSchema, itemId: IdSchema, unlinked: z.literal(true) }),
-  run: ({ store }, input) =>
-    store.transaction(() => {
+  run: (context, input) =>
+    context.store.transaction(() => {
+      const { store } = context;
+      const item = ownedItem(context, input.itemId);
       const link = store.library.getLink(input.projectId, input.itemId) ?? fail("not_found", "This Library item is not linked to the project.");
-      const item = store.library.getRequired(input.itemId);
       if (item.kind === "character") refuseWhileCast(store, input.projectId, item.id, item.bible.name);
       const held = new Set(libraryItemAssetIds(item));
       if (link.kind === "character" && link.sheetAssetId) held.add(link.sheetAssetId);
@@ -273,9 +281,10 @@ export const archiveLibraryItem = defineTool({
     "Archive a Library character, product, or set so it is hidden from new selections (it cannot be linked or picked for new stills), or restore it with restore: true. Its assets and existing links are kept.",
   input: z.object({ itemId: IdSchema, restore: z.boolean().default(false) }).strict(),
   output: LibraryItemSchema,
-  run: ({ store, now }, input) =>
-    store.transaction(() => {
-      const item = store.library.getRequired(input.itemId);
+  run: (context, input) =>
+    context.store.transaction(() => {
+      const { store, now } = context;
+      const item = ownedItem(context, input.itemId);
       const next = setLibraryItemArchived(item, !input.restore, now());
       return next === item ? item : store.library.update(next);
     }),

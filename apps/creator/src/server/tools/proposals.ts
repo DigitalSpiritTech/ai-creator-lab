@@ -26,7 +26,7 @@ import { renderPrompt } from "@creator-lab/recipes/render";
 import { serverPlugins } from "@/plugins/server";
 import type { Store } from "@/server/store";
 import type { ToolContext } from "@/server/tools/registry";
-import { requireGeneration } from "@/server/tools/registry";
+import { ownerOf, requireGeneration } from "@/server/tools/registry";
 import { type ChainedTake, assertOneRunLength, chainedTake, combineEstimates, pricingInput, readTake, speechClipLength } from "@/server/tools/chain";
 import { linkedReferenceIds, referenceableIn } from "@/server/tools/shared";
 import { sampleRefusal, sampleSkipNote, slotsFor, voiceSampleOf } from "@/server/tools/voice-sample";
@@ -234,6 +234,8 @@ export function referenceAssets(context: ToolContext, projectId: string, referen
   const linked = linkedReferenceIds(context.store, projectId);
   const assets = references.map(({ assetId }) => {
     const asset = context.store.assets.getRequired(assetId);
+    // Another owner's image is not found, as if it did not exist (A36).
+    if (asset.ownerId !== ownerOf(context)) fail("not_found", "This asset could not be found.");
     if (asset.state.state !== "active") fail("invalid", "Restore every reference before using it.");
     const transcribes = capability === "speech_to_text" && asset.kind === "video" && asset.video?.hasAudio === true;
     if (asset.kind !== "image" && asset.kind !== "sheet" && asset.kind !== "audio" && !transcribes && !isUpscaleSource(asset, capability)) {

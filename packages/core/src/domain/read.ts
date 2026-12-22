@@ -88,13 +88,52 @@ export interface BeatRead {
   line: string;
   /** The speaker it was read for; absent on a read made outside an episode. */
   speakerId?: string;
+  /** The voice it was read in (A53); absent when not known, and then the voice is not judged. */
+  voice?: ReadVoice;
 }
 
-/** The beat a read is compared with: its number, its line, and its speaker (resolved, by id and name). */
+/**
+ * The voice a read was made in (A53): the speaker's hosted voice by provider and id (with its label,
+ * for the sentences), or a clone of a voice sample by the sample's asset id.
+ */
+export type ReadVoice = { kind: "hosted"; provider: string; id: string; label: string } | { kind: "sample"; assetId: string };
+
+/** A speaker's own voice now: the hosted voice and the voice sample, either or both null. */
+export interface SpeakerVoice {
+  hosted: { provider: string; id: string; label: string } | null;
+  sampleAssetId: string | null;
+}
+
+/** The beat a read is compared with: its number, its line, and its speaker (resolved, by id and name, with the speaker's voice when known). */
 export interface BeatNow {
   index: number;
   spokenLine: string;
-  speaker: { id: string; name: string } | null;
+  speaker: { id: string; name: string; voice?: SpeakerVoice } | null;
+}
+
+/**
+ * Why a read made in `voice` is not in its speaker's voice now (A53), as the middle of a sentence
+ * ("Beat 1's read <what>, so ..."); null while it is. A hosted read matches while the speaker's
+ * hosted voice is the same provider and id; a cloned read while the speaker's voice sample is the
+ * same asset (a hosted voice set later does not change that: the sample is still the speaker's).
+ */
+function voiceChange(voice: ReadVoice, name: string, now: SpeakerVoice): string | null {
+  if (voice.kind === "hosted") {
+    if (now.hosted && now.hosted.provider === voice.provider && now.hosted.id === voice.id) return null;
+    return now.hosted ? `is in ${voice.label}, and ${name}'s voice is now ${now.hosted.label}` : `is in ${voice.label}, and ${name} no longer has a hosted voice`;
+  }
+  if (now.sampleAssetId === voice.assetId) return null;
+  return now.sampleAssetId ? `was cloned from an earlier voice sample of ${name}'s, and ${name}'s voice sample has changed since` : `was cloned from a voice sample ${name} no longer has`;
+}
+
+/** A read's voice in a few words, for a card's refusal: "Sarah" or "Avery Lane's earlier voice sample". */
+function voiceLabel(voice: ReadVoice, name: string): string {
+  return voice.kind === "hosted" ? voice.label : `${name}'s earlier voice sample`;
+}
+
+/** The speaker's voice now in a few words, for a card's refusal. */
+function voiceNowLabel(now: SpeakerVoice, name: string): string {
+  return now.hosted ? now.hosted.label : now.sampleAssetId ? `a clone of ${name}'s current voice sample` : "no voice";
 }
 
 /**
@@ -109,6 +148,8 @@ export function beatReadProblem(read: BeatRead, beat: BeatNow, nameOf: (id: stri
   if (read.speakerId && beat.speaker && read.speakerId !== beat.speaker.id) {
     return `Beat ${beat.index}'s read is in ${nameOf(read.speakerId)}'s voice, and beat ${beat.index} is now spoken by ${beat.speaker.name}. ${again}`;
   }
+  const changed = read.voice && beat.speaker?.voice ? voiceChange(read.voice, beat.speaker.name, beat.speaker.voice) : null;
+  if (changed) return `Beat ${beat.index}'s read ${changed}, so the read no longer matches ${beat.speaker!.name}'s voice. ${again}`;
   return null;
 }
 
@@ -117,7 +158,7 @@ export function beatReadProblem(read: BeatRead, beat: BeatNow, nameOf: (id: stri
  * twin of `staleCardMessage`); null when the card's line and speaker are the beat's. Checked at
  * submit, before anything is reserved or sent.
  */
-export function staleBeatCardMessage(kind: "read" | "clip", card: { line: string; speakerId?: string }, beat: BeatNow, nameOf: (id: string) => string): string | null {
+export function staleBeatCardMessage(kind: "read" | "clip", card: { line: string; speakerId?: string; voice?: ReadVoice }, beat: BeatNow, nameOf: (id: string) => string): string | null {
   const what = kind === "read" ? "read" : "clip";
   const again = kind === "read" ? `Propose the read again (generate_voice_over with beatIndex ${beat.index})` : `Propose the clip again (generate_clip with beatIndex ${beat.index})`;
   if (normalized(card.line) !== normalized(beat.spokenLine)) {
@@ -125,6 +166,11 @@ export function staleBeatCardMessage(kind: "read" | "clip", card: { line: string
   }
   if (card.speakerId && beat.speaker && card.speakerId !== beat.speaker.id) {
     return `This ${what} card for beat ${beat.index} was made for ${nameOf(card.speakerId)}, and beat ${beat.index} is now spoken by ${beat.speaker.name}. ${again}; nothing was spent on this card.`;
+  }
+  // A read card made in a voice the speaker no longer has (A53).
+  if (card.voice && beat.speaker?.voice && voiceChange(card.voice, beat.speaker.name, beat.speaker.voice)) {
+    const name = beat.speaker.name;
+    return `This ${what} card for beat ${beat.index} was made in ${voiceLabel(card.voice, name)}, and ${name}'s voice is now ${voiceNowLabel(beat.speaker.voice, name)}. ${again}; nothing was spent on this card.`;
   }
   return null;
 }

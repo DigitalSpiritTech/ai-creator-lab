@@ -340,11 +340,15 @@ export const generateVoiceOver = defineTool({
       }
     }
     const choice = await chooseVoice(context, input.projectId, character, input.recipeId);
+    // An episode's read records the voice it is made in (A53), so a changed voice makes it out of date.
+    const recordsVoice = shot?.kind === "speech" && !!shot.speakerId;
     const base = { projectId: input.projectId, capability: "text_to_speech" as const, shot, count: input.count, target, durationSeconds };
     if (choice.kind === "hosted") {
       const untried = choice.recipe.verified ? "" : ` ${choice.recipe.title.replace(/ on Comfy Router$/, "")} is not verified on a real account yet.`;
+      const voice = { kind: "hosted" as const, provider: choice.voice.provider, id: choice.voice.id, label: choice.voice.label };
       return buildProposal(context, {
         ...base,
+        ...(recordsVoice && shot?.kind === "speech" ? { shot: { ...shot, voice } } : {}),
         recipeId: choice.recipe.id,
         references: [],
         slots: { [VOICE_ID_SLOT]: choice.voice.id },
@@ -353,6 +357,7 @@ export const generateVoiceOver = defineTool({
     }
     const { sample } = await ensureVoiceSample(context, input.projectId, character, choice.unsampled);
     const lead = [beatLead, choice.note, limitNote].filter(Boolean).join(" ");
-    return buildProposal(context, { ...base, recipeId: choice.recipeId, references: [{ role: "voice", assetId: sample.id }], ...(lead ? { lead } : {}) });
+    const sampled = recordsVoice && shot?.kind === "speech" ? { shot: { ...shot, voice: { kind: "sample" as const, assetId: sample.id } } } : {};
+    return buildProposal(context, { ...base, ...sampled, recipeId: choice.recipeId, references: [{ role: "voice", assetId: sample.id }], ...(lead ? { lead } : {}) });
   },
 });

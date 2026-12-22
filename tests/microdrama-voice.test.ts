@@ -133,14 +133,14 @@ describe("the read of an episode's talking beat (A48)", () => {
     const card = await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.content.id, beatIndex: 1, recipeId: TTS });
     assert.equal(card.capability, "text_to_speech");
     assert.deepEqual(card.target, { kind: "shot", contentId: s.content.id, beatIndex: 1, slot: "voice" });
-    assert.deepEqual(card.spec, { kind: "speech", line: "This key is not mine.", speakerId: s.avery });
+    assert.deepEqual(card.spec, { kind: "speech", line: "This key is not mine.", speakerId: s.avery, voice: { kind: "hosted", provider: SARAH.provider, id: SARAH.id, label: "Sarah" } }, "the read records its voice (A53)");
     assert.equal(card.prompt, "This key is not mine.", "the text is sent as written");
     assert.equal(card.slots?.voiceId, SARAH.id, "Avery's hosted voice is sent by its id");
     assert.match(card.estimate.note, /^Beat 1's line, read as written in Avery Lane's voice\. Approve the read on its own first: beat 1's clip is then made from it \(speech to video, the read as its sound\), so Avery Lane sounds the same in every beat\. Read in Sarah, Avery Lane's hosted voice; no voice sample is used\./);
     // Beat 2 is Jonah's: his voice, Adrian.
     const jonah = await s.ok("generate_voice_over", { projectId: s.project.id, contentId: s.content.id, beatIndex: 2, recipeId: TTS });
     assert.equal(jonah.slots?.voiceId, ADRIAN.id);
-    assert.deepEqual(jonah.spec, { kind: "speech", line: "Not mine either.", speakerId: s.jonah });
+    assert.deepEqual(jonah.spec, { kind: "speech", line: "Not mine either.", speakerId: s.jonah, voice: { kind: "hosted", provider: ADRIAN.provider, id: ADRIAN.id, label: "Adrian" } });
     const [readId] = await s.submit(card);
     assert.equal(s.piece().shots[0].voice.state, "open");
     await s.approveRead(1, readId);
@@ -304,7 +304,7 @@ describe("no silent drift, and the model's own voice on purpose (A48)", () => {
     assert.equal(s.piece().shots[0].voice.state, "approved");
     const view = (await s.beatVoices())[0];
     const { candidates, ...clip } = view.clip;
-    assert.deepEqual(clip, { state: "approved", assetId: clipId, fromRead: false, readAssetId: null, readVoice: null, readSpeaker: null });
+    assert.deepEqual(clip, { state: "approved", assetId: clipId, fromRead: false, readAssetId: null, readVoice: null, readSpeaker: null, problem: null });
     assert.deepEqual(
       candidates.map(({ assetId, fromRead, readAssetId, readMatches }) => ({ assetId, fromRead, readAssetId, readMatches })),
       [{ assetId: clipId, fromRead: false, readAssetId: null, readMatches: null }],

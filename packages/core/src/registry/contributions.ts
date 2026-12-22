@@ -60,9 +60,10 @@ export interface PluginToolDefinition {
   run(port: PluginToolPort, input: unknown): Promise<unknown>;
   /**
    * Plain sentences for an input its schema refuses, one per field with the field's path, in place
-   * of the schema library's text. Optional; without it the app answers as for any tool.
+   * of the schema library's text. Optional; without it the app answers as for any tool. Given the
+   * port (A53), it may read the project to name things (the number an added episode would get).
    */
-  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown) => FieldProblem[];
+  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown, port?: PluginToolPort) => FieldProblem[] | Promise<FieldProblem[]>;
 }
 
 /** Types a plugin tool's `run` against its own schemas. */
@@ -73,7 +74,7 @@ export function definePluginTool<I extends z.ZodObject, O extends z.ZodType>(def
   input: I;
   output: O;
   run: (port: PluginToolPort, input: z.output<I>) => z.input<O> | Promise<z.input<O>>;
-  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown) => FieldProblem[];
+  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown, port?: PluginToolPort) => FieldProblem[] | Promise<FieldProblem[]>;
 }): PluginToolDefinition {
   return { ...definition, run: async (port, input) => definition.run(port, input as z.output<I>) };
 }
@@ -199,6 +200,12 @@ export interface AssistantBeatVoice {
     readAssetId: string | null;
     readVoice: AssistantHostedVoice | null;
     readSpeaker: AssistantCastRef | null;
+    /**
+     * Why the approved clip made from a read cannot stand for the beat now (A53): made from a read
+     * that is not the beat's approved read, or from one that no longer matches the beat's line,
+     * speaker, or voice. Null when it can, with no approved clip, and for a clip not made from a read.
+     */
+    problem: string | null;
     candidates: readonly { assetId: string; fromRead: boolean; readAssetId: string | null; readMatches: boolean | null; seconds: number | null; problem: string | null }[];
   };
 }
