@@ -18,6 +18,7 @@ import { Input } from "@creator-lab/ui/input";
 import { Textarea } from "@creator-lab/ui/textarea";
 import { plain } from "@/lib/client/plain";
 import { callTool, errorMessage } from "@/lib/client/api";
+import { busyProps, focusedControl, keepFocus } from "@/lib/client/focus";
 import { bibleFields } from "@/lib/client/library";
 import type { CharacterItem } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -267,6 +268,11 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /** Every saved version of one document, newest first, with Restore on the older ones. Keyed by the record's revision, so it reloads after every save. */
+/** A Restore button's id, the same after the history reloads, so focus can come back to it (D29). */
+export function restoreButtonId(kind: string, subjectId: string, version: number): string {
+  return `restore-${kind}-${subjectId}-v${version}`;
+}
+
 export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind, "script">; subjectId: string }) {
   const { projectId, refresh, notify } = useProject();
   const [listing, setListing] = useState<{ current: number | null; versions: DocumentVersion[] } | null>(null);
@@ -286,7 +292,12 @@ export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind
   useLoad(load);
 
   async function restore(version: number) {
+    if (busy) return;
     if (!window.confirm(`Restore version ${version}? It is saved as the newest version; nothing is deleted.`)) return;
+    // A refusal leaves the pressed Restore in place (it stays focusable while busy). A restore saves a
+    // new version, so the history reloads; focus then comes back to the same version's Restore.
+    const origin = focusedControl();
+    const id = restoreButtonId(kind, subjectId, version);
     setBusy(true);
     setRefused(null);
     try {
@@ -301,6 +312,7 @@ export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind
     } finally {
       setBusy(false);
     }
+    void keepFocus(origin, [() => document.getElementById(id)]);
   }
 
   return (
@@ -325,9 +337,10 @@ export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind
               <span className="shrink-0 text-muted-foreground">current</span>
             ) : (
               <Button
+                id={restoreButtonId(kind, subjectId, version.version)}
                 size="xs"
                 variant="ghost"
-                disabled={busy}
+                {...busyProps(busy)}
                 onClick={() => void restore(version.version)}
                 aria-describedby={refused?.version === version.version ? `restore-refused-${subjectId}-${version.version}` : undefined}
               >

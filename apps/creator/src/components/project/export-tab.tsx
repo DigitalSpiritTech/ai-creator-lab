@@ -27,6 +27,7 @@ import { episodeLabel } from "@/lib/client/microdrama";
 import { clipProblem, outOfDateClips } from "@/lib/client/beat-voice";
 import { approvedVoiceOverProblem, outOfDateVoiceOvers, voiceOversOf } from "@/lib/client/voice-over";
 import { plain } from "@/lib/client/plain";
+import { busyProps } from "@/lib/client/focus";
 import { cn } from "@creator-lab/ui/utils";
 
 /** A recording with cutaways is one recording of up to 60 s with up to 8 b-roll windows. */
@@ -101,7 +102,7 @@ export function ExportTab() {
   }
 
   async function exportAd() {
-    if (!content) return;
+    if (!content || busy) return;
     setBusy(true);
     setResult(null);
     try {
@@ -196,7 +197,9 @@ export function ExportTab() {
         </label>
         <Button
           onClick={() => void exportAd()}
-          disabled={busy || !ready}
+          // Busy, it stays focusable (D29): the answer lands by the button and focus stays on it.
+          disabled={!ready}
+          {...busyProps(busy)}
           title={ready ? undefined : cutaways ? "Approve a talking recording and draft its edit decision list" : "Every beat needs an approved clip"}
           aria-describedby={[blockers.length ? "export-blockers" : "", oneBuild && result ? "export-result" : ""].filter(Boolean).join(" ") || undefined}
         >

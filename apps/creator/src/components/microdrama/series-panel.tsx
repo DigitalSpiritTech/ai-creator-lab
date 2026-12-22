@@ -13,18 +13,20 @@
 "use client";
 
 import { FilePlus2, FileText, Link2, Plus, Save, Trash2 } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { PanelProps } from "@creator-lab/core/registry";
 import { MICRODRAMA_PANELS, MICRODRAMA_TOOLS } from "@creator-lab/content-microdrama";
 import { outOfDateClips, readsNeededText } from "@/lib/client/beat-voice";
 import { voiceOversOf, voiceOversOutOfDateText } from "@/lib/client/voice-over";
 import { plain } from "@/lib/client/plain";
+import { busyProps, focusedControl, keepFocus } from "@/lib/client/focus";
 import type { Series } from "@creator-lab/content-microdrama/series";
 import { VersionHistory } from "@/components/project/documents-tab";
 import { useProject } from "@/components/project/project-context";
 import { EmptyState, Notice } from "@/components/shell/page-header";
 import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
+import { cn } from "@creator-lab/ui/utils";
 import { Input } from "@creator-lab/ui/input";
 import { Textarea } from "@creator-lab/ui/textarea";
 import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
@@ -104,11 +106,26 @@ function Field({ label, error, hint, children }: { label: string; error?: string
   );
 }
 
-/** The sentences that name no field, beside the form's button. */
-function GeneralErrors({ id, errors, fallback }: { id: string; errors: string[]; fallback: string }) {
+/** What the line beside a form's button says: the sentences that name no field, else the fallback ("" for none). */
+export function generalText(errors: readonly string[], fallback: string): string {
+  return errors.length ? errors.join(" ") : fallback;
+}
+
+/**
+ * The sentences that name no field, beside the form's button. Always rendered (a live region), and
+ * the button points to it only while it says something (D29). Focus can land on it (not in the tab
+ * order) when a save leaves the button disabled.
+ */
+function GeneralErrors({ id, errors, fallback, testId }: { id: string; errors: string[]; fallback: string; testId?: string }) {
   return (
-    <span id={id} className={errors.length ? "text-xs text-destructive" : "text-xs text-muted-foreground"} role={errors.length ? "alert" : "status"}>
-      {errors.length ? errors.join(" ") : fallback}
+    <span
+      id={id}
+      tabIndex={-1}
+      className={cn("rounded-sm text-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50", errors.length ? "text-destructive" : "text-muted-foreground")}
+      role={errors.length ? "alert" : "status"}
+      data-testid={testId}
+    >
+      {generalText(errors, fallback)}
     </span>
   );
 }
@@ -120,6 +137,7 @@ function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; se
   const [errors, setErrors] = useState<PlacedErrors<SeriesField> | null>(null);
   const dirty = seriesDirty(draft, saved?.series ?? null, cast);
   const saveStatusId = useId();
+  const saveFallback = errors && Object.keys(errors.fields).length ? COPY.notSaved : saved && !dirty ? COPY.allSaved : "";
   const set = (patch: Partial<SeriesDraft>) => setDraft((current) => ({ ...current, ...patch }));
   const setEpisode = (number: number, patch: Partial<EpisodeDraft>) => set({ episodes: draft.episodes.map((episode) => (episode.number === number ? { ...episode, ...patch } : episode)) });
   const fieldError = (field: SeriesField) => errors?.fields[field] ?? null;
@@ -128,6 +146,10 @@ function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; se
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
+    // A save starts the form over (it is keyed by the revision) and leaves Save disabled until the next
+    // change, so focus goes to the new form's line ("All saved"); a refusal leaves it on Save (D29).
+    const origin = focusedControl();
     setBusy(true);
     setErrors(null);
     try {
@@ -139,6 +161,7 @@ function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; se
     } finally {
       setBusy(false);
     }
+    void keepFocus(origin, [() => document.querySelector<HTMLElement>('[data-testid="series-save-status"]')]);
   }
 
   return (
@@ -206,14 +229,10 @@ function SeriesForm({ saved, cast }: { saved: { id: string; revision: number; se
         {fieldError("episodes") ? <p className="text-xs text-destructive" role="alert">{fieldError("episodes")}</p> : null}
       </fieldset>
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" size="sm" disabled={busy || !dirty} aria-describedby={saveStatusId}>
+        <Button type="submit" size="sm" disabled={!dirty} {...busyProps(busy)} aria-describedby={generalText(errors?.general ?? [], saveFallback) ? saveStatusId : undefined}>
           <Save /> {COPY.saveSeries}
         </Button>
-        <GeneralErrors
-          id={saveStatusId}
-          errors={errors?.general ?? []}
-          fallback={errors && Object.keys(errors.fields).length ? COPY.notSaved : saved && !dirty ? COPY.allSaved : ""}
-        />
+        <GeneralErrors id={saveStatusId} errors={errors?.general ?? []} fallback={saveFallback} testId="series-save-status" />
       </div>
     </form>
   );
@@ -257,9 +276,13 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
   const [untieError, setUntieError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const errorId = useId();
+  const actions = useRef<HTMLDivElement>(null);
 
   /** Unties an outlined episode's script (`microdrama_link_script` with scriptId null); the script is kept. */
   async function untie() {
+    if (busy) return;
+    // Untied, the row offers "Write episode N's script" in Untie's place: focus goes there (D29).
+    const origin = focusedControl();
     setBusy(true);
     setUntieError(null);
     try {
@@ -270,6 +293,7 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
     } finally {
       setBusy(false);
     }
+    void keepFocus(origin, [() => actions.current?.querySelector<HTMLButtonElement>("button") ?? null]);
   }
   return (
     <li className="flex flex-wrap items-start gap-3 rounded-lg border p-3 text-xs" data-testid="episode-row" data-state={row.state}>
@@ -291,7 +315,7 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
         ) : null}
         {row.hook ? <p className="text-muted-foreground">Hook: {row.hook}</p> : null}
       </div>
-      <div className="flex gap-2">
+      <div ref={actions} className="flex gap-2">
         {row.state === "planned" ? (
           <>
             <Button size="sm" onClick={() => navigation.openEpisode(row.episode.contentId)}>{COPY.openEpisode(row.number)}</Button>
@@ -304,7 +328,7 @@ function EpisodeItem({ row, navigation }: { row: EpisodeRow; navigation: SeriesN
             <Button size="sm" variant="outline" onClick={() => navigation.openScript({ scriptId: row.scriptId })}>
               <FileText /> {COPY.openScript(row.number)}
             </Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void untie()} title={COPY.untieHint(row.number)} aria-describedby={untieError ? errorId : undefined}>
+            <Button size="sm" variant="ghost" {...busyProps(busy)} onClick={() => void untie()} title={COPY.untieHint(row.number)} aria-describedby={untieError ? errorId : undefined}>
               {COPY.untie}
               <span className="sr-only">{` episode ${row.number}'s script`}</span>
             </Button>
@@ -352,7 +376,7 @@ function LooseScript({ entry, navigation }: { entry: ScriptEpisode; navigation: 
   const chosen = choices.some((choice) => choice.number === number) ? number : (choices[0]?.number ?? null);
 
   async function link() {
-    if (chosen === null) return;
+    if (chosen === null || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -379,7 +403,7 @@ function LooseScript({ entry, navigation }: { entry: ScriptEpisode; navigation: 
               <NativeSelectOption key={choice.number} value={String(choice.number)}>Episode {choice.number}: {choice.title}</NativeSelectOption>
             ))}
           </NativeSelect>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void link()} aria-describedby={error ? `${id}-error` : undefined}>
+          <Button size="sm" variant="outline" {...busyProps(busy)} onClick={() => void link()} aria-describedby={error ? `${id}-error` : undefined}>
             <Link2 /> {COPY.linkButton(chosen)}<span className="sr-only">: {entry.title}</span>
           </Button>
         </>
@@ -411,10 +435,11 @@ export function AddEpisode({ series, revision }: { series: Series | null; revisi
   const blocked = revision === null ? COPY.addNeedsSeries : null;
   const set = (patch: Partial<typeof draft>) => setDraft((current) => ({ ...current, ...patch }));
   const fieldError = (field: AddEpisodeField) => errors?.fields[field] ?? null;
+  const addFallback = blocked ?? (errors && Object.keys(errors.fields).length ? (errors.lead ?? COPY.notAdded) : "");
 
   async function add(event: React.FormEvent) {
     event.preventDefault();
-    if (blocked) return;
+    if (blocked || busy) return;
     setBusy(true);
     setErrors(null);
     try {
@@ -462,10 +487,10 @@ export function AddEpisode({ series, revision }: { series: Series | null; revisi
         </Field>
       ) : null}
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" size="sm" variant="outline" disabled={busy || blocked !== null} aria-describedby={statusId}>
+        <Button type="submit" size="sm" variant="outline" disabled={blocked !== null} {...busyProps(busy)} aria-describedby={generalText(errors?.general ?? [], addFallback) ? statusId : undefined}>
           <Plus /> {COPY.addButton(number)}
         </Button>
-        <GeneralErrors id={statusId} errors={errors?.general ?? []} fallback={blocked ?? (errors && Object.keys(errors.fields).length ? (errors.lead ?? COPY.notAdded) : "")} />
+        <GeneralErrors id={statusId} errors={errors?.general ?? []} fallback={addFallback} />
       </div>
     </form>
   );

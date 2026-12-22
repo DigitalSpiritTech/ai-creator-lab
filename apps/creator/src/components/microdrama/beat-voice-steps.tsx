@@ -12,7 +12,7 @@
 
 import Link from "next/link";
 import { Clapperboard, Mic, Settings, UserRound } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { MICRODRAMA_PANELS } from "@creator-lab/content-microdrama";
 import type { PanelHost } from "@creator-lab/core/registry";
 import type { ContentPiece, Shot } from "@creator-lab/core/domain/content";
@@ -42,6 +42,7 @@ import {
   readSource,
   speakerName,
 } from "@/lib/client/beat-voice";
+import { type FocusTarget, busyProps } from "@/lib/client/focus";
 import { characterAnchorId } from "@/lib/client/microdrama";
 import type { Asset } from "@/lib/client/types";
 
@@ -66,6 +67,8 @@ export interface BeatReadStepProps {
   onApprove: (asset: Asset) => Promise<void>;
   /** Opens the Assets tab at the speaker (a series' panel host), when there is one. */
   onOpenAssets?: () => void;
+  /** Where focus goes once a read is approved and its Approve is gone (D29): the clip step's next action. */
+  focusAfterApprove?: FocusTarget[];
 }
 
 /** The mark on a candidate the server says is out of date: a badge and its sentence. */
@@ -101,7 +104,7 @@ function VoiceFixes({ fix, name, onOpenAssets, describedBy }: { fix: VoiceFix; n
 }
 
 /** Step 1: the read, the beat's line as written in its speaker's voice, approved before the clip. */
-export function BeatReadStep({ beat, copy, reads, pending, busy, error, onMake, onApprove, onOpenAssets }: BeatReadStepProps) {
+export function BeatReadStep({ beat, copy, reads, pending, busy, error, onMake, onApprove, onOpenAssets, focusAfterApprove }: BeatReadStepProps) {
   const id = useId();
   const headingId = `${id}-heading`;
   const statusId = `${id}-status`;
@@ -133,7 +136,7 @@ export function BeatReadStep({ beat, copy, reads, pending, busy, error, onMake, 
       {source.fix === "settings_or_assets" ? <p className="text-xs text-muted-foreground">{VOICE_FIX_COPY.settingsHint}</p> : null}
       <div className="flex flex-wrap gap-2">
         {copy.action ? (
-          <Button size="sm" variant={leads ? "default" : "outline"} disabled={busy} onClick={onMake} aria-describedby={described}>
+          <Button size="sm" variant={leads ? "default" : "outline"} {...busyProps(busy)} onClick={() => !busy && onMake()} aria-describedby={described}>
             <Mic /> {copy.action}
             <span className="sr-only"> for beat {n}</span>
           </Button>
@@ -155,6 +158,7 @@ export function BeatReadStep({ beat, copy, reads, pending, busy, error, onMake, 
           compact
           className="lg:grid-cols-3"
           approveDescribedBy={error ? errorId : undefined}
+          focusAfterApprove={focusAfterApprove}
         />
       ) : null}
     </section>
@@ -171,12 +175,16 @@ export interface BeatClipStepProps {
   /** Shown when the speaker has no voice: the way to give them one. */
   onOpenAssets?: () => void;
   speaker?: string;
+  /** The step's main button, for focus after an approval (D29). */
+  primaryRef?: React.Ref<HTMLButtonElement>;
+  /** The step's word on the approved clip (or its status line), for focus after a clip approval (D29). */
+  outcomeRef?: React.Ref<HTMLDivElement>;
   /** The clip candidates under the buttons; `errorId` is the id a refused approval is shown under. */
   children?: React.ReactNode | ((errorId: string | undefined) => React.ReactNode);
 }
 
 /** Step 2: the clip, from the approved read, or in the model's own voice on purpose. */
-export function BeatClipStep({ beatIndex, copy, busy, error, onPrimary, onSecondary, onOpenAssets, speaker, children }: BeatClipStepProps) {
+export function BeatClipStep({ beatIndex, copy, busy, error, onPrimary, onSecondary, onOpenAssets, speaker, primaryRef, outcomeRef, children }: BeatClipStepProps) {
   const id = useId();
   const headingId = `${id}-heading`;
   const statusId = `${id}-status`;
@@ -186,7 +194,8 @@ export function BeatClipStep({ beatIndex, copy, busy, error, onPrimary, onSecond
   const primaryReason = copy.primary.disabledReason;
   // A reason that is not already the status line is said beside the buttons.
   const reason = primaryReason && primaryReason !== copy.status ? primaryReason : null;
-  const describe = (disabledReason: string | null) => [copy.outOfDate ? outOfDateId : "", statusId, disabledReason && disabledReason !== copy.status ? reasonId : "", error ? errorId : ""].filter(Boolean).join(" ");
+  // The reason beside the buttons is the main button's; a control points to it only when it is its own reason too.
+  const describe = (disabledReason: string | null) => [copy.outOfDate ? outOfDateId : "", statusId, reason && disabledReason === reason ? reasonId : "", error ? errorId : ""].filter(Boolean).join(" ");
   return (
     <section className="space-y-2 rounded-lg border bg-card p-3" aria-labelledby={headingId} data-testid="beat-clip-step">
       <div className="flex flex-wrap items-center gap-2">
@@ -202,17 +211,20 @@ export function BeatClipStep({ beatIndex, copy, busy, error, onPrimary, onSecond
           <Notice tone="warn">{copy.outOfDate}</Notice>
         </div>
       ) : null}
-      <p id={statusId} className="text-xs text-muted-foreground">
-        {copy.status}
-      </p>
-      {copy.approved ? <Notice tone="ok">{copy.approved}</Notice> : null}
+      {/* Focus lands here after a clip approval (D29): the approved clip's line and the status. Not in the tab order. */}
+      <div ref={outcomeRef} tabIndex={-1} className="space-y-2 rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50" data-testid="clip-outcome">
+        <p id={statusId} className="text-xs text-muted-foreground">
+          {copy.status}
+        </p>
+        {copy.approved ? <Notice tone="ok">{copy.approved}</Notice> : null}
+      </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant={copy.approved ? "outline" : "default"} disabled={busy || !!primaryReason} onClick={onPrimary} aria-describedby={describe(primaryReason)}>
+        <Button ref={primaryRef} size="sm" variant={copy.approved ? "outline" : "default"} disabled={!!primaryReason} {...busyProps(busy)} onClick={() => !busy && onPrimary()} aria-describedby={describe(primaryReason)}>
           <Clapperboard /> {copy.primary.label}
           <span className="sr-only"> for beat {beatIndex}</span>
         </Button>
         {copy.secondary ? (
-          <Button size="sm" variant="outline" disabled={busy || !!copy.secondary.disabledReason} onClick={onSecondary} aria-describedby={describe(copy.secondary.disabledReason)}>
+          <Button size="sm" variant="outline" disabled={!!copy.secondary.disabledReason} {...busyProps(busy)} onClick={() => !busy && onSecondary()} aria-describedby={describe(copy.secondary.disabledReason)}>
             {copy.secondary.label}
             <span className="sr-only"> for beat {beatIndex}</span>
           </Button>
@@ -239,6 +251,8 @@ export function BeatVoiceSteps({ beat, shot, content, assets, host }: { beat: Be
   const [busy, setBusy] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
   const [clipError, setClipError] = useState<string | null>(null);
+  const clipPrimary = useRef<HTMLButtonElement>(null);
+  const clipOutcome = useRef<HTMLDivElement>(null);
   const title = (id: string) => view.recipes[id] ?? id;
   const forSlot = (slot: "clip" | "voice") =>
     pendingTiles(jobs, (target) => target.kind === "shot" && target.contentId === content.id && target.beatIndex === shot.beatIndex && target.slot === slot, title);
@@ -308,7 +322,7 @@ export function BeatVoiceSteps({ beat, shot, content, assets, host }: { beat: Be
   return (
     <div className="mt-3 space-y-3" data-testid="beat-voice-steps">
       {showRead ? (
-        <BeatReadStep beat={beat} copy={readCopy} reads={reads} pending={readPending} busy={busy} error={readError} onMake={() => void makeRead()} onApprove={approveRead} onOpenAssets={openAssets} />
+        <BeatReadStep beat={beat} copy={readCopy} reads={reads} pending={readPending} busy={busy} error={readError} onMake={() => void makeRead()} onApprove={approveRead} onOpenAssets={openAssets} focusAfterApprove={[() => clipPrimary.current, () => clipOutcome.current]} />
       ) : (
         <section className="space-y-2 rounded-lg border border-dashed p-3" aria-label={`Voice for beat ${beat.beatIndex}`} data-testid="beat-no-voice">
           <p className="text-xs text-muted-foreground">{readSource(beat).line}</p>
@@ -323,6 +337,8 @@ export function BeatVoiceSteps({ beat, shot, content, assets, host }: { beat: Be
         onSecondary={() => void makeClip(true)}
         onOpenAssets={showRead ? undefined : openAssets}
         speaker={speaker?.name}
+        primaryRef={clipPrimary}
+        outcomeRef={clipOutcome}
       >
         {(errorId: string | undefined) =>
           clips.length || clipPending.length ? (
@@ -337,6 +353,7 @@ export function BeatVoiceSteps({ beat, shot, content, assets, host }: { beat: Be
               format={content.format}
               className="lg:grid-cols-4"
               approveDescribedBy={errorId}
+              focusAfterApprove={[() => clipOutcome.current]}
             />
           ) : null
         }
