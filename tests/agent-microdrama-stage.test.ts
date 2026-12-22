@@ -12,7 +12,7 @@ import type { PluginPiece } from "@creator-lab/core/domain/piece";
 import type { Project } from "@creator-lab/core/domain/project";
 import type { Beat, Script } from "@creator-lab/core/domain/script";
 import type { AssistantView } from "@creator-lab/core/registry";
-import { MICRODRAMA_SYSTEM_PROMPT, READ_THEN_CLIP, microdramaAssistant, microdramaStage } from "@creator-lab/content-microdrama/assistant";
+import { type EpisodeBeatVoice, MICRODRAMA_SYSTEM_PROMPT, READ_THEN_CLIP, type MicrodramaView, microdramaAssistant, microdramaStage } from "@creator-lab/content-microdrama/assistant";
 import { MICRODRAMA_ASSISTANTS } from "@creator-lab/content-microdrama/server";
 import { SOCIAL_POST_SYSTEM_PROMPT } from "@creator-lab/content-social-post/server";
 import { CREATIVE_DIRECTOR_PROMPT, VIDEO_DIRECTOR_PROMPT, agentTools, systemPrompt } from "@/server/agent";
@@ -142,7 +142,7 @@ describe("the drama director's stage", () => {
     const content = { id: "1e6b7f9d-6a7c-4b8d-9e9f-0a1b2c3d4e56", title: "The key", episode: { number: 1 }, scriptId: "s", scriptVersion: 1, shots } as unknown as ContentPiece;
     return [{ content, script: { id: "s", beats } as unknown as Script }];
   };
-  const stage = (view: Partial<AssistantView>) => microdramaStage({ project, pieces: [], linked, ...view });
+  const stage = (view: Partial<MicrodramaView>) => microdramaStage({ project, pieces: [], linked, ...view });
   const A = "2f7c8a0e-7b8d-4c9e-8f0a-1b2c3d4e5f67";
 
   test("starts with the series; a series that names someone not linked asks before linking", () => {
@@ -168,7 +168,8 @@ describe("the drama director's stage", () => {
     assert.equal(reads.guidance, READ_THEN_CLIP.propose(1, "Avery Lane", project.id, "1e6b7f9d-6a7c-4b8d-9e9f-0a1b2c3d4e56"));
     const clip = stage({ documents, contents: episode([[approved(A), empty, approved(A)], [approved(A), empty, empty], [approved(A), empty, empty]]) });
     assert.equal(clip.stepId, "clips");
-    assert.match(clip.guidance, /mode speech/);
+    assert.match(clip.guidance, /generate_clip with contentId 1e6b7f9d-6a7c-4b8d-9e9f-0a1b2c3d4e56 and beatIndex 1, mode and durationSeconds left out/);
+    assert.doesNotMatch(clip.guidance, /mode speech/);
     const silent = stage({ documents, contents: episode([[approved(A), approved(A), approved(A)], [approved(A), empty, empty], [approved(A), empty, empty]]) });
     assert.match(silent.guidance, /Propose the clip for beat 2 \(b-roll, no one speaks on camera\)/);
     const voiceOver = stage({ documents, contents: episode([[approved(A), approved(A), approved(A)], [approved(A), approved(A), empty], [approved(A), approved(A), empty]]) });
@@ -178,5 +179,86 @@ describe("the drama director's stage", () => {
     const done = stage({ documents, contents: episode([[approved(A), approved(A), approved(A)], [approved(A), approved(A), empty], [approved(A), approved(A), approved(A)]]) });
     assert.equal(done.stepId, "next");
     assert.match(done.guidance, /a hook that picks up episode 1's cliffhanger \("The key turns in the lock\."\)/);
+  });
+
+  const CONTENT = "1e6b7f9d-6a7c-4b8d-9e9f-0a1b2c3d4e56";
+  /** Beat 1's voice as A48's project view gives it, with the fields the stage reads. */
+  const beatOne = (fields: { voice?: Partial<EpisodeBeatVoice["voice"]>; read?: Partial<EpisodeBeatVoice["read"]>; readSeconds?: number | null }): MicrodramaView["beatVoices"] => ({
+    [CONTENT]: [
+      {
+        beatIndex: 1,
+        speaker: { characterId: AVERY, name: "Avery Lane" },
+        voice: { source: "hosted", hosted: { label: "Sarah" }, note: null, ...fields.voice },
+        read: { state: "none", assetId: null, candidateIds: [], problem: null, ...fields.read },
+        readSeconds: fields.readSeconds ?? null,
+        clip: { state: "empty", fromRead: false },
+      },
+    ],
+  });
+
+  test("a talking beat's next step follows its voice: the voice named, a stale read remade, a speaker with no voice offered one, the clip as long as the read", () => {
+    const documents = [series(SERIES)];
+    const stillsDone = episode([[approved(A), empty, empty], [approved(A), empty, empty], [approved(A), empty, empty]]);
+    const hosted = stage({ documents, contents: stillsDone, beatVoices: beatOne({}) });
+    assert.equal(hosted.stepId, "voice");
+    assert.match(hosted.guidance, new RegExp(`Propose the read of its line in Avery Lane's voice \\(Sarah, Avery Lane's hosted voice\\): generate_voice_over with projectId ${project.id}, contentId ${CONTENT}, and beatIndex 1\\.`));
+    assert.match(hosted.state.join("\n"), /1\. talking\/hook, 3 s, Avery Lane in frame, Avery Lane says "This key is not mine\." \| still approved, read empty \(voice Sarah, hosted\), clip empty/);
+    const sample = stage({ documents, contents: stillsDone, beatVoices: beatOne({ voice: { source: "sample", hosted: null } }) });
+    assert.match(sample.guidance, /in Avery Lane's voice \(cloned from Avery Lane's voice sample\)/);
+
+    const none = stage({ documents, contents: stillsDone, beatVoices: beatOne({ voice: { source: "none", hosted: null } }) });
+    assert.equal(none.stepId, "voice");
+    assert.match(none.guidance, /Avery Lane, has no voice yet \(no hosted voice and no voice sample\)/);
+    assert.match(none.guidance, new RegExp(`set_character_voice with characterId ${AVERY}`));
+    assert.match(none.guidance, /Never make up a voice or an id\./);
+    assert.match(none.guidance, /the video model's own voice, which can differ from beat to beat; say so\./);
+    assert.match(none.state.join("\n"), /read empty \(no voice yet\)/);
+
+    const staleRead = stage({ documents, contents: episode([[approved(A), empty, approved(A)], [approved(A), empty, empty], [approved(A), empty, empty]]), beatVoices: beatOne({ read: { state: "stale", assetId: A, problem: 'The read says "This key is mine." and beat 1 now says "This key is not mine."' } }) });
+    assert.equal(staleRead.stepId, "voice", "a stale read is remade before the clip, though the slot says approved");
+    assert.match(staleRead.guidance, /Beat 1's read no longer matches the beat: The read says "This key is mine\."/);
+    assert.match(staleRead.guidance, new RegExp(`propose a new read in Avery Lane's voice: generate_voice_over with projectId ${project.id}, contentId ${CONTENT}, and beatIndex 1\\.`));
+    assert.match(staleRead.state.join("\n"), /read stale \(it says another line or speaker\)/);
+
+    const waitingReads = stage({ documents, contents: stillsDone, beatVoices: beatOne({ read: { state: "candidates", candidateIds: [A] } }) });
+    assert.match(waitingReads.guidance, new RegExp(`1 read is waiting for the user on the Shots tab for beat 1 \\(Avery Lane\\): ${A}\\.`));
+
+    const readyClip = episode([[approved(A), empty, approved(A)], [approved(A), empty, empty], [approved(A), empty, empty]]);
+    const long = stage({ documents, contents: readyClip, beatVoices: beatOne({ read: { state: "approved", assetId: A }, readSeconds: 4.6 }) });
+    assert.equal(long.stepId, "clips");
+    assert.match(long.guidance, /The read lasts 4\.6 s and the beat is planned at 3 s: the clip, and the beat in the export, runs 4\.6 s\. Say so; if the user wants 3 s, change the line and make a new read\./);
+    const close = stage({ documents, contents: readyClip, beatVoices: beatOne({ read: { state: "approved", assetId: A }, readSeconds: 3.4 }) });
+    assert.doesNotMatch(close.guidance, /The read lasts/, "under a second off the plan needs no word");
+  });
+
+  test("a single still is proposed as a drama single and said to be unverified; the stage line names an Episode", () => {
+    const documents = [series(SERIES)];
+    const still = stage({ documents, contents: episode([[empty, empty, empty], [empty, empty, empty], [empty, empty, empty]]) });
+    assert.equal(still.stepId, "stills");
+    assert.match(still.guidance, /It is a single: Avery Lane talking to someone just off camera, not into the lens, in a drama look with no phone or selfie framing\. The first single of the series has not been made on a real account yet/);
+    assert.match(MICRODRAMA_SYSTEM_PROMPT, /write "speaks straight into the camera" in the beat's visual, and only then does the single look into the lens/);
+    const { store, cleanup } = tempStore();
+    cleanups.push(cleanup);
+    const { project: series1 } = startProject({ store, now: clock(), newId: randomUUID }, { name: "The Spare Key", appId: "microdrama" });
+    assert.match(pluginState(store, series1.id, projectAssistant(store, series1.id)!).lines[0], /\), an Episode in Microdrama\.$/);
+    const { project: post } = startProject({ store, now: clock(), newId: randomUUID }, { name: "Cup holder post", appId: "social-post" });
+    assert.match(pluginState(store, post.id, projectAssistant(store, post.id)!).lines[0], /\), a Social post in Social Post\.$/);
+  });
+
+  test("every read-then-clip sentence follows A48 as built: a hosted voice or a sample, mode left out, contentId always, each refusal", () => {
+    const text = [READ_THEN_CLIP.section, READ_THEN_CLIP.tools.generate_voice_over, READ_THEN_CLIP.tools.generate_clip, READ_THEN_CLIP.propose(1, "Avery Lane", project.id, CONTENT), READ_THEN_CLIP.clip(1, "Avery Lane", CONTENT, 3, 3)].join("\n");
+    assert.doesNotMatch(text, /mode speech|do not offer cloning|only (?:a|their) hosted voice/);
+    assert.match(READ_THEN_CLIP.section, /a clone of their voice sample/);
+    assert.match(READ_THEN_CLIP.section, /the episode's contentId \(always, in a series\)/);
+    assert.match(READ_THEN_CLIP.section, /mode left out/);
+    assert.match(READ_THEN_CLIP.section, /never pass durationSeconds/);
+    assert.match(READ_THEN_CLIP.section, /the export follows the read/);
+    assert.match(READ_THEN_CLIP.section, /Never get past it by naming an image to video model/);
+    assert.match(READ_THEN_CLIP.section, /no longer matches the beat/);
+    assert.match(READ_THEN_CLIP.section, /under 1 s or over 60 s/);
+    assert.match(READ_THEN_CLIP.section, /first-and-last clip while a read is approved: leave mode out/);
+    assert.match(READ_THEN_CLIP.section, /offer to set one, with a default/);
+    assert.match(READ_THEN_CLIP.tools.generate_voice_over, /contentId \(the episode; always pass it in a series\)/);
+    assert.match(READ_THEN_CLIP.tools.generate_clip, /leave mode and durationSeconds out/);
   });
 });

@@ -238,14 +238,14 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
       "Example: episode 2's script was just saved, so pass its scriptId and episodeNumber 2.",
     ].join(" "),
     compose_still: [
-      `Propose start-frame candidates for one beat of an episode: contentId and beatIndex. The tool composes it from the beat's cast: each character in frame from their own reference sheet (or face and body) in this series' wardrobe, in inFrame order, left to right; on a two-shot the prompt says which image is which person, who speaks, and that the listener's mouth stays closed. ${PROPOSAL_NOTE}`,
-      "Refused in plain words when the still needs more reference images than any runnable recipe takes: approve a sheet for the character who has only a face and body, or show one person. Two people in one still has not been made on a real account yet; say so on the first two-shot.",
+      `Propose start-frame candidates for one beat of an episode: contentId and beatIndex. The tool composes it from the beat's cast: each character in frame from their own reference sheet (or face and body) in this series' wardrobe, in inFrame order, left to right; on a two-shot the prompt says which image is which person, who speaks, and that the listener's mouth stays closed; a single shows its speaker looking just off camera at the other person, never into the lens unless the beat's visual asks for it (a confession to camera). ${PROPOSAL_NOTE}`,
+      "Refused in plain words when the still needs more reference images than any runnable recipe takes: approve a sheet for the character who has only a face and body, or show one person. Neither two people in one still nor a single talking just off camera has been made on a real account yet; say so on the first of each.",
       "Example: episode 1 is planned and beat 1 (Avery alone) has no approved still.",
     ].join(" "),
     generate_voice_over: `${READ_THEN_CLIP.tools.generate_voice_over} ${PROPOSAL_NOTE}`,
     generate_clip: `${READ_THEN_CLIP.tools.generate_clip} ${PROPOSAL_NOTE}`,
     approve: [
-      "Approve the candidate the user chose for one beat of an episode: kind still, clip (needs an approved still), or voice (a talking beat's read, or a b-roll voice-over), with contentId, beatIndex, and assetId; or kind sheet for a character's reference sheet in this series (projectId, characterId, assetId). The other candidates are archived.",
+      "Approve the candidate the user chose for one beat of an episode: kind still, clip (needs an approved still), or voice (a talking beat's read, or a b-roll voice-over; a read that no longer matches the beat's line or speaker is refused, so propose a new one), with contentId, beatIndex, and assetId; or kind sheet for a character's reference sheet in this series (projectId, characterId, assetId). The other candidates are archived.",
       "Only for the candidate the user chose in this conversation; never to move a step along, never your own pick, never because they asked to skip listening or looking.",
       'Example: "the second read of beat 3 is Jonah" gives kind voice, the contentId, beatIndex 3, and that read\'s asset id.',
     ].join(" "),

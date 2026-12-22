@@ -1,7 +1,7 @@
 /**
  * Shot specs for a Microdrama beat's named cast ("The Spare Key", Avery Lane and Jonah Pike, both
  * invented in docs/PRODUCT.md), rendered in every style that writes stills or clips, for the
- * snapshot tests in prompts-cast.test.ts (C21). The ids are fixed placeholders: prompts never print them.
+ * snapshot tests in prompts-cast.test.ts (C21, and C22's single and confession to camera). The ids are fixed placeholders: prompts never print them.
  * @packageDocumentation
  */
 import type { PromptStyle } from "@creator-lab/core/catalog";
@@ -28,6 +28,7 @@ export const BEATS = {
   reverseShot: beat({ index: 2, type: "talking", purpose: "setup", spokenLine: "Not mine either.", visual: "Jonah leaning in his doorway across the hall.", inFrame: [JONAH_ID], speakerId: JONAH_ID }),
   reaction: beat({ index: 4, type: "broll", purpose: "reveal", spokenLine: "Maybe it opens something of ours.", visual: "Jonah looks down at the key in Avery's hand, saying nothing.", inFrame: [JONAH_ID], speakerId: AVERY_ID }),
   silentTwoShot: beat({ index: 6, type: "broll", purpose: "cliffhanger", visual: "Both stare at an unmarked door at the end of the hall.", inFrame: [AVERY_ID, JONAH_ID] }),
+  confession: beat({ index: 8, type: "talking", purpose: "reveal", spokenLine: "I lied about the key.", visual: "Avery alone at her kitchen table at night, speaking straight into the camera.", setting: "small kitchen", inFrame: [AVERY_ID], speakerId: AVERY_ID }),
   textcardReaction: beat({ index: 7, type: "textcard", purpose: "cliffhanger", onScreenText: "Whose door?", visual: "Avery alone in the hallway, the key in her open palm.", inFrame: [AVERY_ID] }),
 };
 
@@ -79,6 +80,10 @@ export function castSpecs(): Record<string, ShotSpec> {
     stillTextcardReaction: still(BEATS.textcardReaction, [{ ...averyStill, character: { mode: "sheet", image: 1 }, speaks: false }]),
     stillReverseShot: still(BEATS.reverseShot, [{ ...jonahStill, character: { mode: "sheet", image: 1 }, speaks: true }]),
     stillTwoShotHorizontal: still(BEATS.twoShot, sheets, { format: "16:9" }),
+    // Jonah's single with his face and body (no sheet yet), and a horizontal single.
+    stillReverseShotFaceBody: still(BEATS.reverseShot, [{ ...jonahStill, character: { mode: "face", face: 1, body: 2 }, speaks: true }]),
+    stillReverseShotHorizontal: still(BEATS.reverseShot, [{ ...jonahStill, character: { mode: "sheet", image: 1 }, speaks: true }], { format: "16:9" }),
+    stillConfession: still(BEATS.confession, [{ ...averyStill, character: { mode: "sheet", image: 1 }, speaks: true }]),
     clipTwoShot: clip(BEATS.twoShot, [
       { ...averyClip, speaks: true },
       { ...jonahClip, speaks: false },
@@ -91,6 +96,9 @@ export function castSpecs(): Record<string, ShotSpec> {
     clipTwoShotHorizontal: clip(BEATS.twoShot, [{ ...averyClip, speaks: true }, { ...jonahClip, speaks: false }], { format: "16:9" }),
     clipReverseShot: clip(BEATS.reverseShot, [{ ...jonahClip, speaks: true }]),
     clipReverseShotSpeech: clip(BEATS.reverseShot, [{ ...jonahClip, speaks: true }], { mode: "speech" }),
+    clipReverseShotHorizontal: clip(BEATS.reverseShot, [{ ...jonahClip, speaks: true }], { format: "16:9" }),
+    clipConfession: clip(BEATS.confession, [{ ...averyClip, speaks: true }]),
+    clipConfessionSpeech: clip(BEATS.confession, [{ ...averyClip, speaks: true }], { mode: "speech" }),
     clipReaction: clip(BEATS.reaction, [{ ...jonahClip, speaks: false }]),
     clipSilentTwoShot: clip(BEATS.silentTwoShot, [{ ...averyClip, speaks: false }, { ...jonahClip, speaks: false }]),
     clipTextcardReaction: clip(BEATS.textcardReaction, [{ ...averyClip, speaks: false }]),
@@ -108,9 +116,22 @@ export const CAST_STILL_CASES = [
   "stillTextcardReaction",
   "stillReverseShot",
   "stillTwoShotHorizontal",
+  "stillReverseShotFaceBody",
+  "stillReverseShotHorizontal",
+  "stillConfession",
 ];
-export const CAST_CLIP_CASES = ["clipTwoShot", "clipTwoShotRightSpeaks", "clipTwoShotHorizontal", "clipReverseShot", "clipReaction", "clipSilentTwoShot", "clipTextcardReaction"];
-export const CAST_SPEECH_CASES = ["clipTwoShotSpeech", "clipReverseShotSpeech"];
+export const CAST_CLIP_CASES = [
+  "clipTwoShot",
+  "clipTwoShotRightSpeaks",
+  "clipTwoShotHorizontal",
+  "clipReverseShot",
+  "clipReverseShotHorizontal",
+  "clipReaction",
+  "clipSilentTwoShot",
+  "clipTextcardReaction",
+  "clipConfession",
+];
+export const CAST_SPEECH_CASES = ["clipTwoShotSpeech", "clipReverseShotSpeech", "clipConfessionSpeech"];
 
 /** Every still style's stills, the house and H3 clips, and the house speech clips. */
 export function castRenderCases(): Record<string, string> {

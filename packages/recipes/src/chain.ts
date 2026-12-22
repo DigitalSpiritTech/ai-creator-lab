@@ -40,6 +40,13 @@ export const SETS_UP = {
 } as const;
 
 /**
+ * The talking set-up for a drama shot (a clip spec with a named cast, Microdrama): the eyelines hold
+ * instead of glancing back to the lens, which a scene's people never look into. B-roll and text cards
+ * use {@link SETS_UP} as they are.
+ */
+export const SETS_UP_SCENE_TALKING = "In the last second the framing, every pose, and every eyeline stay the same, ready to go on.";
+
+/**
  * Shares a line out across the segments by the new time each one adds (the first its whole length,
  * the rest their length minus the crossfade), cutting at punctuation within two words of the even
  * split when there is some.
@@ -89,11 +96,14 @@ function segmentSpecs(spec: ClipSpec, plan: ChainPlan): { specs: ClipSpec[]; lin
   return { specs, lines };
 }
 
-/** Continuity for the plain-English styles: a carry-on opening after the first segment, a set-up before the last. */
-export function withContinuity(prompt: string, position: number, count: number, beatType: ClipSpec["beat"]["type"]): string {
+/**
+ * Continuity for the plain-English styles: a carry-on opening after the first segment, a set-up
+ * before the last. A clip spec with a named cast (`scene`) never glances back to the lens.
+ */
+export function withContinuity(prompt: string, position: number, count: number, beatType: ClipSpec["beat"]["type"], scene = false): string {
   let text = prompt;
   if (position > 0) text = text.startsWith(START_IMAGE) ? `${CONTINUES_FROM}${text.slice(START_IMAGE.length)}` : `${CONTINUES_FROM} ${text}`;
-  if (position < count - 1) text = `${text} ${SETS_UP[beatType]}`;
+  if (position < count - 1) text = `${text} ${scene && beatType === "talking" ? SETS_UP_SCENE_TALKING : SETS_UP[beatType]}`;
   return text;
 }
 
@@ -122,7 +132,7 @@ export function renderChain(spec: ClipSpec, plan: ChainPlan, recipe: PromptStyle
   for (const [position, segment] of specs.entries()) {
     const rendered = renderPrompt(segment, recipe, table);
     if (!rendered.ok) return { ok: false, error: `Segment ${position + 1}: ${rendered.error}` };
-    segments.push({ index: position + 1, line: lines[position], prompt: withContinuity(rendered.prompt, position, specs.length, segment.beat.type), spec: segment });
+    segments.push({ index: position + 1, line: lines[position], prompt: withContinuity(rendered.prompt, position, specs.length, segment.beat.type, !!segment.cast?.length), spec: segment });
   }
   return { ok: true, segments };
 }

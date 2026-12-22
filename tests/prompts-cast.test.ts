@@ -1,17 +1,20 @@
 /**
- * Prompts for a beat that names its cast (Microdrama, C21): two people in one still (which reference
- * image is which person, who stands where, who speaks and how the listener reacts, each person's
- * wardrobe, one frame), a reaction in silence, a reverse shot of the speaker alone, and the clips
- * (only the speaker talks; supplied speech keeps C19's paragraph and adds only the listener). In
- * every still and clip style: house (Z-Image, Qwen, FLUX.2, LTX), Gemini, GPT Image, MiniMax H3.
+ * Prompts for a beat that names its cast (Microdrama, C21 and C22): two people in one still (which
+ * reference image is which person, who stands where, who speaks and how the listener reacts, each
+ * person's wardrobe, one frame), a reaction in silence, a single (one person talking to someone just
+ * off camera, never into the lens; or into the lens when the visual asks, a confession to camera),
+ * and the clips (only the speaker talks; supplied speech never names the words, so every segment of
+ * a clip made from a read gets the same paragraph). All in a drama look, never a creator's phone.
+ * In every still and clip style: house (Z-Image, Qwen, FLUX.2, LTX), Gemini, GPT Image, MiniMax H3.
  * Snapshots in `tests/fixtures/prompts/cast.json`. A spec without a cast is covered by the existing
- * snapshots, which this task leaves untouched.
+ * snapshots (the Ad's, the Video's, the Short's, and C19's speech wording), which stay byte for byte.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { type ShotSpec, ShotSpecSchema } from "@creator-lab/core/domain/shot-spec";
-import { castShapesPrompt } from "@creator-lab/recipes/cast-roles";
+import { SETS_UP, SETS_UP_SCENE_TALKING, renderChain } from "@creator-lab/recipes/chain";
+import { castShapesPrompt, looksToCamera } from "@creator-lab/recipes/cast-roles";
 import { H3_PROMPT_LIMIT } from "@creator-lab/recipes/prompts-minimax-h3";
 import { PROMPT_LIMIT, clipPrompt } from "@creator-lab/recipes/prompts";
 import { renderPrompt } from "@creator-lab/recipes/render";
@@ -25,6 +28,9 @@ const C19_SINGLE =
   "Use the provided start image as the first frame. The person in the start image looks into the phone camera and talks naturally, mouth and expression following the voice, with small natural head movement. Handheld phone framing with a subtle natural sway, no cuts, natural real-time speed.";
 
 const STILL_STYLES = ["standard", "gemini-image", "gpt-image"] as const;
+
+/** What a drama shot never says: a creator talking into their own phone. */
+const CREATOR_LOOK = /phone camera|phone framing|handheld phone|held at arm's length|UGC|video ad|phone-video|creator/i;
 
 function render(spec: ShotSpec, style: string, capability = "image_edit"): string {
   const rendered = renderPrompt(spec, styleRecipe(style as never, capability));
@@ -88,17 +94,56 @@ describe("prompts for a beat's named cast", () => {
     assert.match(render(specs.stillTwoShotHorizontal, "standard"), /^Two people in one horizontal frame\..*Horizontal 16:9 video frame/);
   });
 
-  test("a reverse shot is its one named character, rendered as a single-person still and clip, never the project's first", () => {
+  test("a single (Jonah answering Avery) is his own drama shot in every style: just off camera, never into the lens, no creator look", () => {
     const specs = castSpecs();
     for (const style of STILL_STYLES) {
-      const prompt = render(specs.stillReverseShot, style);
-      assert.match(prompt, /Jonah Pike, a man in his late 30s/, style);
-      assert.doesNotMatch(prompt, /Avery/, `${style}: only Jonah`);
-      assert.equal(prompt, render(withoutCast(specs.stillReverseShot), style), `${style}: the single-person prompt, from the fields that hold Jonah`);
+      for (const name of ["stillReverseShot", "stillReverseShotFaceBody", "stillReverseShotHorizontal"]) {
+        const prompt = render(specs[name], style);
+        assert.match(prompt, /Jonah Pike, a man in his late 30s/, `${style} ${name}`);
+        assert.doesNotMatch(prompt, /Avery/, `${style} ${name}: only Jonah`);
+        assert.match(prompt, /just (off camera|to one side of the (camera|lens))/, `${style} ${name}: eyes just off camera`);
+        assert.match(prompt, /never (looking )?into the (lens|camera)|rather than on the lens/, `${style} ${name}: not into the lens`);
+        assert.match(prompt, /live-action/, `${style} ${name}: the drama look`);
+        assert.doesNotMatch(prompt, CREATOR_LOOK, `${style} ${name}: no creator look`);
+        assert.notEqual(prompt, render(withoutCast(specs[name]), style), `${style} ${name}: not the Ad's single-person prompt`);
+      }
     }
-    assert.equal(render(specs.clipReverseShot, "standard", "image_to_video"), render(withoutCast(specs.clipReverseShot), "standard", "image_to_video"));
-    assert.equal(render(specs.clipReverseShot, "minimax-h3", "image_to_video"), render(withoutCast(specs.clipReverseShot), "minimax-h3", "image_to_video"));
-    assert.match(render(specs.clipReverseShot, "minimax-h3", "image_to_video"), /Jonah \(S1\)/);
+    assert.match(render(specs.stillReverseShotFaceBody, "standard"), /^Reference image 1 is Jonah Pike's face; reference image 2 is Jonah Pike's full body\./);
+    for (const name of ["clipReverseShot", "clipReverseShotHorizontal"]) {
+      for (const style of ["standard", "minimax-h3"]) {
+        const prompt = render(specs[name], style, "image_to_video");
+        assert.match(prompt, /looks just off camera at the person they are talking to/, `${style} ${name}`);
+        assert.match(prompt, /never (look |looking )?into the lens/, `${style} ${name}`);
+        assert.doesNotMatch(prompt, CREATOR_LOOK, `${style} ${name}`);
+      }
+    }
+    assert.equal(
+      render(specs.clipReverseShot, "standard", "image_to_video"),
+      'Use the provided start image as the first frame. The person in the start image looks just off camera at the person they are talking to and says in a natural, conversational voice, "Not mine either." A short pause follows the last word; they never look into the lens. A handheld camera at eye level keeps the framing of the start image with a subtle natural sway, no cuts, natural real-time speed. Quiet ambient sound of apartment hallway, no music.',
+    );
+    const h3 = render(specs.clipReverseShot, "minimax-h3", "image_to_video");
+    assert.match(h3, /Live-action, candid vertical drama style, a medium close-up/);
+    assert.match(h3, /The camera holds a static shot at eye level/);
+    assert.match(h3, /Jonah \(S1\)/);
+  });
+
+  test("a confession to camera: a single whose visual asks for the lens looks straight into it, in the same drama look", () => {
+    const specs = castSpecs();
+    for (const style of STILL_STYLES) {
+      const prompt = render(specs.stillConfession, style);
+      assert.match(prompt, /straight (into|on) the (lens|camera)/, style);
+      assert.doesNotMatch(prompt, /just off camera|to one side/, style);
+      assert.doesNotMatch(prompt, CREATOR_LOOK, style);
+    }
+    assert.match(render(specs.clipConfession, "standard", "image_to_video"), /The person in the start image looks straight into the lens and says in a natural, conversational voice, "I lied about the key\."/);
+    assert.match(render(specs.clipConfession, "minimax-h3", "image_to_video"), /Avery looks straight into the lens and talks/);
+    assert.equal(
+      render(specs.clipConfessionSpeech, "standard", "speech_to_video"),
+      "Use the provided start image as the first frame. The person in the start image looks straight into the lens and talks naturally, mouth and expression following the voice, with small natural head movement. A handheld camera at eye level keeps the framing of the start image with a subtle natural sway, no cuts, natural real-time speed.",
+    );
+    assert.equal(looksToCamera("Avery alone at her kitchen table at night, speaking straight into the camera."), true);
+    for (const visual of ["She looks into the lens.", "Jonah talks to camera.", "Avery addresses the viewer.", "He stares straight at the camera."]) assert.equal(looksToCamera(visual), true, visual);
+    for (const visual of ["Avery holds the key up to the camera.", "Jonah leaning in his doorway across the hall.", "The camera pushes in on the lock."]) assert.equal(looksToCamera(visual), false, visual);
   });
 
   test("a reaction in silence: the person in frame keeps a closed mouth, in stills and clips", () => {
@@ -130,9 +175,15 @@ describe("prompts for a beat's named cast", () => {
     assert.doesNotMatch(h3, /a man in his late 30s/, "the listener is pointed at in the image, not restated");
   });
 
-  test("supplied speech: C19's paragraph for the speaker alone, and with a listener in frame only the side, the turn, and the listener's sentence are added", () => {
+  test("supplied speech: the single and the two-shot never name the words, so every segment of a clip made from a read gets one paragraph; H3 refuses", () => {
     const specs = castSpecs();
-    assert.equal(render(specs.clipReverseShotSpeech, "standard", "speech_to_video"), C19_SINGLE);
+    const single = render(specs.clipReverseShotSpeech, "standard", "speech_to_video");
+    assert.equal(
+      single,
+      "Use the provided start image as the first frame. The person in the start image looks just off camera at the person they are talking to and talks naturally, mouth and expression following the voice, with small natural head movement, never looking into the lens. A handheld camera at eye level keeps the framing of the start image with a subtle natural sway, no cuts, natural real-time speed.",
+    );
+    assert.notEqual(single, C19_SINGLE, "an episode's single is not the creator's look into the phone");
+    assert.equal(render(withoutCast(specs.clipReverseShotSpeech), "standard", "speech_to_video"), C19_SINGLE, "the same spec with no cast is C19's paragraph, word for word");
     const two = render(specs.clipTwoShotSpeech, "standard", "speech_to_video");
     assert.equal(
       two,
@@ -140,23 +191,48 @@ describe("prompts for a beat's named cast", () => {
         "Use the provided start image as the first frame.",
         "The person on the left of the start image turns to the person on the right and talks naturally, mouth and expression following the voice, with small natural head movement.",
         "The person on the right listens in silence with a closed mouth, reacting only with the eyes and a small nod.",
-        "Handheld phone framing with a subtle natural sway, no cuts, natural real-time speed.",
+        "A handheld camera at eye level keeps the framing of the start image with a subtle natural sway, no cuts, natural real-time speed.",
       ].join(" "),
     );
     assert.doesNotMatch(two, /Then whose door/, "the words are never sent");
+    // A clip made from a read renders each segment from the whole spec with its own share of the words and its own length.
+    for (const name of ["clipReverseShotSpeech", "clipTwoShotSpeech", "clipConfessionSpeech"]) {
+      const spec = specs[name] as Extract<ShotSpec, { kind: "clip" }>;
+      const whole = render(spec, "standard", "speech_to_video");
+      for (const [spokenLine, seconds] of [["Not", 1.2], ["mine either.", 2.6], ["Then whose door does it open, and why mine?", 4]] as const) {
+        const segment = ShotSpecSchema.parse({ ...spec, durationSeconds: seconds, beat: { ...spec.beat, spokenLine, durationSeconds: seconds } });
+        assert.equal(render(segment, "standard", "speech_to_video"), whole, `${name}: every segment, one paragraph`);
+      }
+    }
     const minimax = renderPrompt(specs.clipTwoShotSpeech, styleRecipe("minimax-h3", "speech_to_video"));
     assert.equal(minimax.ok, false, "H3 does not lip-sync to a recording, with or without a cast");
   });
 
-  test("a spec without a cast is the single-person prompt in every style, and one speaker alone on a talking beat never takes the cast prompt", () => {
+  test("a chained clip with a named cast never glances back to the lens; one without a cast keeps the Ad's set-up", () => {
+    const specs = castSpecs();
+    const plan = { totalSeconds: 12, overlapSeconds: 0.5, segments: [{ index: 1, startSeconds: 0, durationSeconds: 6.25 }, { index: 2, startSeconds: 5.75, durationSeconds: 6.25 }] };
+    for (const name of ["clipReverseShot", "clipTwoShot", "clipConfession"]) {
+      const spec = specs[name] as Extract<ShotSpec, { kind: "clip" }>;
+      const long = ShotSpecSchema.parse({ ...spec, durationSeconds: 12, beat: { ...spec.beat, spokenLine: "Then whose door does it open, and why is it in my mailbox?", durationSeconds: 12 } });
+      const chain = renderChain(long as Extract<ShotSpec, { kind: "clip" }>, plan, styleRecipe("standard", "image_to_video"));
+      assert.ok(chain.ok, chain.ok ? "" : chain.error);
+      assert.ok(chain.segments[0].prompt.endsWith(` ${SETS_UP_SCENE_TALKING}`), name);
+      for (const segment of chain.segments) assert.doesNotMatch(segment.prompt, /lens mid-thought|glances back/, name);
+      const ad = renderChain(withoutCast(long) as Extract<ShotSpec, { kind: "clip" }>, plan, styleRecipe("standard", "image_to_video"));
+      assert.ok(ad.ok && ad.segments[0].prompt.endsWith(` ${SETS_UP.talking}`), `${name} without a cast`);
+    }
+  });
+
+  test("a spec without a cast is the single-person prompt in every style; any named cast is a drama shot", () => {
     const specs = renderSpecs();
     for (const [name, spec] of Object.entries(specs)) {
       if (spec.kind !== "still" && spec.kind !== "clip") continue;
-      assert.equal(castShapesPrompt((spec as { cast?: [] }).cast, spec.beat.type), false, name);
+      assert.equal(castShapesPrompt((spec as { cast?: [] }).cast), false, name);
     }
-    assert.equal(castShapesPrompt([{ name: "Avery Lane", speaks: true }], "talking"), false);
-    assert.equal(castShapesPrompt([{ name: "Avery Lane" }], "broll"), true);
-    assert.equal(castShapesPrompt([{ name: "Avery Lane" }, { name: "Jonah Pike" }], "talking"), true);
+    assert.equal(castShapesPrompt(undefined), false);
+    assert.equal(castShapesPrompt([]), false);
+    assert.equal(castShapesPrompt([{ name: "Avery Lane", speaks: true }]), true);
+    assert.equal(castShapesPrompt([{ name: "Avery Lane" }, { name: "Jonah Pike" }]), true);
     // The pure template with no cast key is what it was.
     const { beat } = castSpecs().clipTwoShot as Extract<ShotSpec, { kind: "clip" }>;
     assert.equal(clipPrompt(beat, {}), clipPrompt(beat, { cast: undefined }));

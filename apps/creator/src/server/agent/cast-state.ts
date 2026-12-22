@@ -9,10 +9,14 @@
  * @packageDocumentation
  */
 import type { ContentPiece } from "@creator-lab/core/domain/content";
+import type { EpisodeBeatVoice } from "@creator-lab/content-microdrama/assistant";
 import type { CharacterItem } from "@creator-lab/core/domain/library";
 import { FACE_LOCK } from "@creator-lab/recipes/prompts";
 import type { Store } from "@/server/store";
+import type { ToolContext } from "@/server/tools";
+import { type WouldRead, beatVoiceViews } from "@/server/tools/beat-read";
 import { castView, episodeViews } from "@/server/tools/project";
+import { wouldReadIn } from "@/server/tools/voice";
 
 function short(value: string, max = 120): string {
   const flat = value.replace(/\s+/g, " ").trim();
@@ -128,4 +132,30 @@ export function coreContentLines(store: Store, projectId: string, pieceType: str
   const exported = episodeViews(store, contents).filter((episode) => episode.exportAssetId);
   lines.push(exported.length ? `Exports: ${exported.map((episode) => `episode ${episode.number} exported (${episode.exportAssetId})`).join("; ")}.` : "Exports: none yet.");
   return lines;
+}
+
+/**
+ * Each episode's talking beats' voices by content id, as `get_project_state` shows them
+ * (`summaries[].beatVoices`, A48: the voice a read would be made in now, the read and whether it
+ * still matches the beat, and the clip), with the approved read's length added, for the Microdrama
+ * stage to pick a talking beat's next step and say why. Empty for a content type of other pieces.
+ */
+export async function episodeBeatVoices(context: ToolContext, projectId: string, pieceType: string): Promise<Record<string, EpisodeBeatVoice[]>> {
+  const { store } = context;
+  if (pieceType !== "episode") return {};
+  const voices = new Map<string, WouldRead>();
+  const out: Record<string, EpisodeBeatVoice[]> = {};
+  for (const content of store.content.listByProject(projectId).filter((piece) => piece.type === pieceType)) {
+    const script = store.scripts.get(content.scriptId, content.scriptVersion);
+    const views = await beatVoiceViews(store, content, script, async (character) => {
+      const known = voices.get(character.id) ?? (await wouldReadIn(context, projectId, character));
+      voices.set(character.id, known);
+      return known;
+    });
+    out[content.id] = views.map((view) => ({
+      ...view,
+      readSeconds: view.read.assetId ? (store.assets.get(view.read.assetId)?.audio?.durationSeconds ?? null) : null,
+    }));
+  }
+  return out;
 }

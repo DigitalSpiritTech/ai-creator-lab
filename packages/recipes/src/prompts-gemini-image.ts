@@ -12,7 +12,7 @@
  */
 import type { BodySpec, FaceSpec, ProductPhotoSpec, RefineSpec, SheetSpec, StillSpec } from "@creator-lab/core/domain/shot-spec";
 import { ATHLETICWEAR, BACKDROPS, PHOTO_MATCH, backdropFor, castCore, inline, productAppearance, sentence, withoutProductName } from "./prompts";
-import { SIDES, castShapesPrompt, onCameraSpeaker, otherOf } from "./cast-roles";
+import { SIDES, castShapesPrompt, onCameraSpeaker, otherOf, singleToCamera } from "./cast-roles";
 
 const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth"];
 
@@ -123,7 +123,8 @@ function castWho(member: CastMember): string {
 /**
  * The start frame of a beat whose named cast shapes it (`./cast-roles`), as one narrative
  * paragraph: which image is which person, each person in place (left to right in cast order) in
- * their own wardrobe, who speaks and how the listener reacts (or a silent reaction), the beat, one
+ * their own wardrobe, who speaks and how the listener reacts (a single talking to someone just off
+ * camera, or a silent reaction), the beat, one
  * continuous photograph, and each identity kept apart. Exclusions are phrased positively.
  */
 export function geminiCastStillPrompt(spec: StillSpec, cast: readonly CastMember[]): string {
@@ -131,13 +132,22 @@ export function geminiCastStillPrompt(spec: StillSpec, cast: readonly CastMember
   const format = formatOf(spec);
   const two = cast.length > 1;
   const shape = format === "16:9" ? "horizontal 16:9" : "vertical";
-  const lines: string[] = [two ? `A candid ${shape} photo of two people talking in one scene.` : `A candid ${shape} close-up reaction shot of one person in a scene.`];
+  const single = !two && onCameraSpeaker(cast, beat.type) === 0;
+  const lens = singleToCamera(cast, beat);
+  const lines: string[] = [
+    two
+      ? `A candid live-action ${shape} photo of two people talking in one scene.`
+      : single
+        ? `A candid live-action ${shape} medium close-up of one person ${lens ? "speaking straight into the camera" : "talking to someone just off camera"} in a scene.`
+        : `A candid live-action ${shape} close-up reaction shot of one person in a scene.`,
+  ];
   const images = cast.flatMap(castImageClauses);
   if (images.length) lines.push(`${capitalize(images.join(", and "))}.`);
   if (two) cast.forEach((member, index) => lines.push(`${capitalize(SIDES[index])} is ${castWho(member)}.`));
   else lines.push(`The only person in the frame is ${castWho(cast[0])}.`);
   const speaker = onCameraSpeaker(cast, beat.type);
-  if (!two) lines.push(`${cast[0].name} is quiet, lips closed, with a small natural reaction, eyes away from the camera.`);
+  if (single) lines.push(`${cast[0].name} is speaking, lips slightly parted mid-sentence, ${lens ? "eyes straight on the lens" : "eyes on someone just to one side of the camera rather than on the lens"}.`);
+  else if (!two) lines.push(`${cast[0].name} is quiet, lips closed, with a small natural reaction, eyes away from the camera.`);
   else if (speaker < 0) lines.push("Both are quiet, lips closed, with natural expressions, their eyes away from the camera.");
   else {
     const talker = cast[speaker].name;
@@ -168,7 +178,7 @@ function capitalize(value: string): string {
 
 export function geminiStillPrompt(spec: StillSpec): string {
   if (spec.recompose) return geminiRecomposePrompt(spec);
-  if (castShapesPrompt(spec.cast, spec.beat.type)) return geminiCastStillPrompt(spec, spec.cast!);
+  if (castShapesPrompt(spec.cast)) return geminiCastStillPrompt(spec, spec.cast!);
   const { beat, character, product } = spec;
   const look = LOOK[formatOf(spec)];
   const lines: string[] = [OPENINGS[formatOf(spec)][beat.type]];
