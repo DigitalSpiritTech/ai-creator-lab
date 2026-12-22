@@ -162,7 +162,18 @@ const ClipSpecSchema = z
  */
 export const ReadVoiceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("hosted"), provider: z.string().min(1).max(40), id: z.string().min(1).max(200), label: text(120) }).strict(),
-  z.object({ kind: z.literal("sample"), assetId: IdSchema }).strict(),
+  z
+    .object({
+      kind: z.literal("sample"),
+      assetId: IdSchema,
+      /**
+       * The hosted voice this clone stands in for (A58): set when the speaker had a hosted voice and
+       * the read cloned the voice sample in its place (the hosted voice could not run here, or a
+       * cloning recipe was picked). Absent on a clone made while the speaker had no hosted voice.
+       */
+      standsInFor: z.object({ provider: z.string().min(1).max(40), id: z.string().min(1).max(200), label: text(120) }).strict().optional(),
+    })
+    .strict(),
 ]);
 
 const SpeechSpecSchema = z.object({ kind: z.literal("speech"), line: text(300), speakerId: IdSchema.optional(), voice: ReadVoiceSchema.optional() }).strict();

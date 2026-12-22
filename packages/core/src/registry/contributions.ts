@@ -185,7 +185,7 @@ export interface AssistantWouldRead {
  * The voice a read or voice-over was made in (A55): a hosted voice (provider, id, label) or a clone
  * of a voice sample (the sample's asset id).
  */
-export type AssistantReadVoice = { kind: "hosted"; provider: string; id: string; label: string } | { kind: "sample"; assetId: string };
+export type AssistantReadVoice = { kind: "hosted"; provider: string; id: string; label: string } | { kind: "sample"; assetId: string; standsInFor?: { provider: string; id: string; label: string } };
 
 /**
  * One b-roll or text-card beat of an episode with a line (`AssistantView.voiceOvers`, A55). `reader`
@@ -228,12 +228,19 @@ export interface AssistantBeatVoice {
     /** The voice the shown read was made in (A55): hosted or a cloned sample; null when it cannot be told. */
     voiceMadeIn: AssistantReadVoice | null;
     speaker: AssistantCastRef | null;
+    /**
+     * The read approved for this beat and then deleted everywhere (A58), while no read is approved
+     * now; null otherwise. A clip made from it stands while that read's job still matches the beat.
+     * Optional for stages built before A58; the project view always sets it.
+     */
+    deletedAssetId?: string | null;
     candidates: readonly { assetId: string; line: string | null; speaker: AssistantCastRef | null; voice: AssistantHostedVoice | null; voiceMadeIn: AssistantReadVoice | null; seconds: number | null; matches: boolean; problem: string | null }[];
   };
   /** The clip: its state, the approved one and the read it came from, and every clip with its read. */
   clip: {
     state: "empty" | "open" | "approved";
     assetId: string | null;
+    /** Whether the clip was driven by audio (A58: a read, or any audio its job ran on); that audio is its sound. */
     fromRead: boolean;
     readAssetId: string | null;
     readVoice: AssistantHostedVoice | null;
@@ -241,7 +248,8 @@ export interface AssistantBeatVoice {
     /**
      * Why the approved clip made from a read cannot stand for the beat now (A53): made from a read
      * that is not the beat's approved read, or from one that no longer matches the beat's line,
-     * speaker, or voice. Null when it can, with no approved clip, and for a clip not made from a read.
+     * speaker, or voice, or (A58) from audio that is not a read of the beat's line. Null when it can,
+     * with no approved clip, and for a clip driven by no audio.
      */
     problem: string | null;
     candidates: readonly { assetId: string; fromRead: boolean; readAssetId: string | null; readMatches: boolean | null; seconds: number | null; problem: string | null }[];

@@ -21,7 +21,7 @@ import { ReadVoiceSchema } from "@creator-lab/core/domain/shot-spec";
 import { inputVoiceId } from "@creator-lab/core/catalog/voice";
 import type { Store } from "@/server/store";
 import { beatCastIn, castMembers } from "@/server/tools/cast";
-import { pieceScript, readVoiceIdOf, recordingReadId, voiceById } from "@/server/tools/read";
+import { pieceScript, readVoiceIdOf, voiceById } from "@/server/tools/read";
 
 /** Whether a beat is an episode's talking beat, the one whose clip follows its read. */
 export function isEpisodeTalking(content: Pick<ContentPiece, "type">, beat: Pick<Beat, "type"> | undefined): boolean {
@@ -46,7 +46,9 @@ export function beatReadOf(store: Store, asset: Asset): BeatRead | undefined {
   const spec = request?.spec;
   const target = request?.target;
   if (spec?.kind !== "speech" || target?.kind !== "shot" || target.slot !== "voice") return undefined;
-  const voice = spec.voice ?? (spec.speakerId ? requestedVoice(store, request!, spec.speakerId) : undefined);
+  // The voice is what ran (A58): the job's own voice id or sample when it disagrees with its spec.
+  const ran = spec.speakerId ? requestedVoice(store, request!, spec.speakerId) : undefined;
+  const voice = ran && !sameVoice(ran, spec.voice) ? ran : (spec.voice ?? ran);
   return { beatIndex: target.beatIndex, line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}), ...(voice ? { voice } : {}) };
 }
 
@@ -63,6 +65,29 @@ function requestedVoice(store: Store, request: JobRequest, speakerId: string): R
   }
   const sample = request.inputs.find((input) => input.role === "voice");
   return sample ? { kind: "sample", assetId: sample.assetId } : undefined;
+}
+
+/** Whether two read voices are the same voice (provider and id, or the same sample). */
+function sameVoice(a: ReadVoice, b: ReadVoice | undefined): boolean {
+  if (!b || a.kind !== b.kind) return false;
+  return a.kind === "hosted" ? b.kind === "hosted" && a.provider === b.provider && a.id === b.id : b.kind === "sample" && a.assetId === b.assetId;
+}
+
+/**
+ * The audio an episode clip's sound was driven by (A58), from what its job ran: a chained recording's
+ * voice recording (a read cut in its pauses, or an audio-driven chain), else the job's one audio
+ * input, whatever its role. Null for a clip driven by no audio (the video model's own voice), an
+ * upload, or a clip whose job is gone.
+ */
+export function clipSoundId(store: Store, clip: Asset): string | null {
+  if (clip.provenance.source !== "generated") return null;
+  const job = store.jobs.get(clip.provenance.jobId);
+  if (!job) return null;
+  const chain = store.chains.forJob(job)?.chain;
+  if (chain?.spine) return chain.spine.assetId;
+  const inputs = chain ? chain.inputs : job.request.inputs;
+  const audio = inputs.find((input) => input.role === "voice" || store.assets.get(input.assetId)?.kind === "audio");
+  return audio?.assetId ?? null;
 }
 
 /** A character's voice as a read is judged against it (A53): its hosted voice and its active voice sample. */
@@ -94,12 +119,13 @@ export function beatNow(store: Store, projectId: string, beat: Beat): BeatNow {
 
 /**
  * Why an episode's voice-over cannot stand for its beat now (A55): its line, its reader, or its
- * reader's voice changed since it was made; null while it matches, and null for audio that is not a
- * generated read of the beat (an upload is not judged). A beat whose cast the tools refuse says why.
+ * reader's voice changed since it was made, or (A58) it is not a generated read of the beat's line at
+ * all; null while it matches. A beat whose cast the tools refuse says why.
  */
 export function voiceOverProblem(store: Store, content: ContentPiece, beat: Beat, asset: Asset): string | null {
   const made = beatReadOf(store, asset);
-  if (!made) return null;
+  // A voice slot takes only a generated read of the beat's line (A58): no path puts an upload there.
+  if (!made) return `This audio is not a read of beat ${beat.index}'s line. Make one with generate_voice_over and beatIndex ${beat.index}.`;
   if (made.beatIndex !== beat.index) return `This audio is beat ${made.beatIndex}'s voice-over, not beat ${beat.index}'s. Make one with generate_voice_over and beatIndex ${beat.index}.`;
   try {
     return beatReadProblem(made, beatNow(store, content.projectId, beat), characterName(store));
@@ -109,21 +135,28 @@ export function voiceOverProblem(store: Store, content: ContentPiece, beat: Beat
 }
 
 /**
- * Why an episode's talking clip made from a read cannot stand for its beat now (A53), in words a
+ * Why an episode's talking clip driven by audio cannot stand for its beat now (A53, A58), in words a
  * person can act on; null when it was made from the beat's approved read and that read still
- * matches the beat's line, speaker, and voice, and null for a clip not made from a read (the video
+ * matches the beat's line, speaker, and voice, and null for a clip driven by no audio (the video
  * model's own voice, on purpose or for a speaker with no voice: `fromRead` false in the view).
+ * Whichever tool made the card, a clip whose job ran on audio is judged: audio that is no read of
+ * the beat, or another beat's read, is a problem. When the approved read was deleted everywhere,
+ * the clip is judged by that read's job record and stands while it matches.
  */
 export function clipReadProblem(store: Store, content: ContentPiece, beat: Beat, clip: Asset): string | null {
-  const readId = recordingReadId(store, clip);
+  const readId = clipSoundId(store, clip);
   if (!readId) return null;
   const n = beat.index;
-  // A read that no longer matches the beat says why first (its line, speaker, or voice changed).
   const read = store.assets.get(readId);
   const made = read ? beatReadOf(store, read) : undefined;
+  // Audio that is no read of this beat's line (A58: a card made outside generate_clip).
+  const remake = `Make the clip again from the approved read (generate_clip with beatIndex ${n}).`;
+  if (!made) return `Beat ${n}'s clip was made from audio (${readId}) that is not a read of beat ${n}'s line, so its sound is not beat ${n}'s approved read. ${remake}`;
+  if (made.beatIndex !== n) return `Beat ${n}'s clip was made from beat ${made.beatIndex}'s read (${readId}), not from a read of beat ${n}'s line, so its sound is not beat ${n}'s approved read. ${remake}`;
+  // A read that no longer matches the beat says why first (its line, speaker, or voice changed).
   let problem: string | null;
   try {
-    problem = made ? beatReadProblem(made, beatNow(store, content.projectId, beat), characterName(store)) : `Beat ${n}'s clip was not made from a read of its line.`;
+    problem = beatReadProblem(made, beatNow(store, content.projectId, beat), characterName(store));
   } catch (error) {
     problem = error instanceof Error ? error.message : String(error);
   }
@@ -131,16 +164,31 @@ export function clipReadProblem(store: Store, content: ContentPiece, beat: Beat,
   const shot = content.shots.find((entry) => entry.beatIndex === n);
   const approvedId = shot?.voice.state === "approved" ? shot.voice.assetId : null;
   if (readId === approvedId) return null;
+  // The approved read deleted everywhere (A58): its job still says it matched, so the clip stands
+  // until another read is approved.
+  if (!approvedId && shot && deletedRead(store, shot, readId)) return null;
   return approvedId
     ? `Beat ${n}'s clip was made from another read (${readId}), not from beat ${n}'s approved read (${approvedId}), so its sound is not the approved read. Make the clip again from the approved read (generate_clip with beatIndex ${n}), or approve that other read again (restore it first if it was archived).`
     : `Beat ${n}'s clip was made from a read (${readId}) that is not approved for beat ${n} now, so its sound is not an approved read. Approve that read again (restore it first if it was archived), or make and approve a new read (generate_voice_over with beatIndex ${n}), then make the clip again from it (generate_clip with beatIndex ${n}).`;
+}
+
+/** Whether an asset was this shot's read and was deleted everywhere while approved (the shot names it broken). */
+function deletedRead(store: Store, shot: ContentPiece["shots"][number], assetId: string): boolean {
+  const asset = store.assets.get(assetId);
+  return shot.brokenAssetIds.includes(assetId) && asset?.state.state === "deleted" && asset.kind === "audio";
+}
+
+/** The read deleted everywhere while it was this beat's approved read, when no read is approved now; null otherwise. */
+function deletedReadId(store: Store, shot: ContentPiece["shots"][number]): string | null {
+  if (shot.voice.state === "approved") return null;
+  return shot.brokenAssetIds.find((id) => deletedRead(store, shot, id) && beatReadOf(store, store.assets.get(id)!)?.beatIndex === shot.beatIndex) ?? null;
 }
 
 /**
  * Refuses an episode's export while a talking beat's approved clip was made from a read that is not
  * the beat's approved, matching read (A53), or while a b-roll or text-card beat's approved voice-over
  * no longer matches its line, its reader, or its reader's voice (A55), naming the beat and the way
- * out. A clip not made from a read passes, and so does an uploaded voice-over. Every other piece passes.
+ * out. A clip driven by no audio (the video model's own voice) passes. Every other piece passes.
  */
 export function assertEpisodeClipsFollowReads(store: Store, content: ContentPiece, script: Script): void {
   if (content.type !== "episode") return;
@@ -157,6 +205,28 @@ export function assertEpisodeClipsFollowReads(store: Store, content: ContentPiec
     const problem = clip ? clipReadProblem(store, content, beat, clip) : null;
     if (problem) fail("conflict", `The episode cannot be exported yet. ${problem}`);
   }
+}
+
+/**
+ * How many of an episode's approved talking clips and approved voice-overs are out of date now (A58):
+ * what the export refuses (`assertEpisodeClipsFollowReads`), counted for the episode list.
+ */
+export function episodeOutOfDate(store: Store, content: ContentPiece, script: Script | undefined): { clipsOutOfDate: number; voiceOversOutOfDate: number } {
+  let clipsOutOfDate = 0;
+  let voiceOversOutOfDate = 0;
+  if (content.type !== "episode" || !script) return { clipsOutOfDate, voiceOversOutOfDate };
+  for (const shot of content.shots) {
+    const beat = script.beats[shot.beatIndex - 1];
+    if (isEpisodeVoiceOver(content, beat) && shot.voice.state === "approved") {
+      const asset = store.assets.get(shot.voice.assetId);
+      if (asset && voiceOverProblem(store, content, beat, asset)) voiceOversOutOfDate += 1;
+    }
+    if (isEpisodeTalking(content, beat) && shot.clip.state === "approved") {
+      const asset = store.assets.get(shot.clip.assetId);
+      if (asset && clipReadProblem(store, content, beat, asset)) clipsOutOfDate += 1;
+    }
+  }
+  return { clipsOutOfDate, voiceOversOutOfDate };
 }
 
 /**
@@ -185,17 +255,27 @@ export function approvedBeatRead(store: Store, content: ContentPiece, beatIndex:
  * episode's beat as it was (A48, the beat-level A44 check): a line or a speaker that changed since. A
  * clip card made from a read also refuses a read that no longer matches. Every other card passes.
  */
-export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationProposal, "target" | "spec" | "references">): void {
+export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationProposal, "target" | "spec" | "references" | "capability" | "slots" | "prompt" | "promptEdited">): void {
   const { target, spec } = proposal;
-  if (target?.kind !== "shot" || !spec) return;
+  if (target?.kind !== "shot") return;
   const content = store.content.get(target.contentId);
   if (!content || content.type !== "episode") return;
   const script = pieceScript(store, content);
   const beat = script.beats[target.beatIndex - 1];
   if (!beat) return;
+  const audio = proposal.references.map((reference) => store.assets.get(reference.assetId)).find((asset) => asset?.kind === "audio");
+  assertEpisodeSlotDoor(content, beat, { slot: target.slot, capability: proposal.capability, specKind: spec?.kind, drivenByAudio: !!audio });
+  if (!spec) return;
+  // A read says its beat's line as the script has it (A58): a read card's text edited into other
+  // words would be judged as the line while it says something else.
+  if (spec.kind === "speech" && target.slot === "voice" && proposal.promptEdited && words(proposal.prompt) !== words(spec.line)) {
+    fail("invalid", `A read of beat ${beat.index} says its line as the script has it, so its card's words cannot be edited. Change the line in the script (save_script), then propose the read again (generate_voice_over with beatIndex ${beat.index}); nothing was spent on this card.`);
+  }
+  // The voice the card will run in: its own voice id or sample, whatever its spec says (A58).
+  const voice = spec.kind === "speech" ? cardVoice(store, proposal, spec.voice) : undefined;
   // A voice-over card for a b-roll or text-card beat made for its line, reader, or voice as they were (A55).
   if (isEpisodeVoiceOver(content, beat) && spec.kind === "speech" && target.slot === "voice") {
-    const stale = staleBeatCardMessage("voice-over", { line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}), ...(spec.voice ? { voice: spec.voice } : {}) }, beatNow(store, content.projectId, beat), characterName(store));
+    const stale = staleBeatCardMessage("voice-over", { line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}), ...(voice ? { voice } : {}) }, beatNow(store, content.projectId, beat), characterName(store));
     if (stale) fail("conflict", stale);
     return;
   }
@@ -203,25 +283,60 @@ export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationPro
   const now = beatNow(store, content.projectId, beat);
   const nameOf = characterName(store);
   if (spec.kind === "speech" && target.slot === "voice") {
-    const stale = staleBeatCardMessage("read", { line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}), ...(spec.voice ? { voice: spec.voice } : {}) }, now, nameOf);
+    const stale = staleBeatCardMessage("read", { line: spec.line, ...(spec.speakerId ? { speakerId: spec.speakerId } : {}), ...(voice ? { voice } : {}) }, now, nameOf);
     if (stale) fail("conflict", stale);
     return;
   }
   if (spec.kind === "clip" && target.slot === "clip") {
     const stale = staleBeatCardMessage("clip", { line: spec.beat.spokenLine, ...(spec.beat.speakerId ? { speakerId: spec.beat.speakerId } : {}) }, now, nameOf);
     if (stale) fail("conflict", stale);
-    const voice = proposal.references.find((reference) => reference.role === "voice");
-    const read = voice ? store.assets.get(voice.assetId) : undefined;
-    if (read && read.kind === "audio") {
+    // The audio it runs on, whatever its role (A58).
+    if (audio) {
       // A clip card made from a read that is no longer the beat's approved read (A53).
       const shot = content.shots.find((entry) => entry.beatIndex === beat.index);
       const approvedId = shot?.voice.state === "approved" ? shot.voice.assetId : null;
-      if (beatReadOf(store, read) && approvedId !== read.id) {
-        fail("conflict", `This clip card for beat ${beat.index} was made from a read (${read.id}) that is not beat ${beat.index}'s approved read now. Propose the clip again (generate_clip with beatIndex ${beat.index}); nothing was spent on this card.`);
+      if (beatReadOf(store, audio) && approvedId !== audio.id) {
+        fail("conflict", `This clip card for beat ${beat.index} was made from a read (${audio.id}) that is not beat ${beat.index}'s approved read now. Propose the clip again (generate_clip with beatIndex ${beat.index}); nothing was spent on this card.`);
       }
-      assertBeatReadMatches(store, content, beat, read);
+      assertBeatReadMatches(store, content, beat, audio);
     }
   }
+}
+
+/**
+ * The tools made for an episode's sound are the only way into its slots (A58): a beat's `voice` slot
+ * takes only a read card (`generate_voice_over`, spec kind speech), and a talking beat's `clip` slot
+ * takes a card driven by audio only from `generate_clip` (spec kind clip). A clip in the video
+ * model's own voice (no audio) still goes in from any card. Checked when a card is built (every
+ * proposal goes through `buildProposal`: propose_candidates, regenerate_with, refine_still, the
+ * card's recipe selector, plugin tools) and again at submit (a card built elsewhere, or edited).
+ */
+export function assertEpisodeSlotDoor(content: Pick<ContentPiece, "type">, beat: Beat, card: { slot: string; capability: string; specKind: string | undefined; drivenByAudio: boolean }): void {
+  if (content.type !== "episode") return;
+  const n = beat.index;
+  if (card.slot === "voice" && card.specKind !== "speech") {
+    fail("invalid", `A voice for beat ${n} of an episode is made only from its line in its speaker's voice. Use generate_voice_over with beatIndex ${n} instead.`);
+  }
+  if (card.slot === "clip" && beat.type === "talking" && card.specKind !== "clip" && (card.capability === "speech_to_video" || card.drivenByAudio)) {
+    fail("invalid", `A talking clip for beat ${n} of an episode is made only from the beat's approved read. Use generate_clip with beatIndex ${n} instead.`);
+  }
+}
+
+/** Text compared as words: trimmed, with runs of white space as one space. */
+function words(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+/** The voice a read card runs in: the hosted voice its voice id names, or the sample it clones; its spec's voice when they agree. */
+function cardVoice(store: Store, proposal: Pick<GenerationProposal, "references" | "slots">, specVoice: ReadVoice | undefined): ReadVoice | undefined {
+  const hostedId = inputVoiceId(proposal.slots);
+  const sample = proposal.references.find((reference) => reference.role === "voice" || store.assets.get(reference.assetId)?.kind === "audio");
+  const ran: ReadVoice | undefined = hostedId
+    ? { kind: "hosted", provider: specVoice?.kind === "hosted" && specVoice.id === hostedId ? specVoice.provider : voiceById(hostedId).provider, id: hostedId, label: specVoice?.kind === "hosted" && specVoice.id === hostedId ? specVoice.label : voiceById(hostedId).label }
+    : sample
+      ? { kind: "sample", assetId: sample.assetId }
+      : undefined;
+  return ran && !sameVoice(ran, specVoice) ? ran : (specVoice ?? ran);
 }
 
 /** A character's own voice: the hosted voice and the active voice sample, and whether it has either. */
@@ -266,8 +381,8 @@ export type BeatReadCandidate = z.infer<typeof BeatReadCandidateSchema>;
 
 /**
  * One clip made for a beat (A51), at `beatVoices[].clip.candidates[]`: every clip in the beat's
- * `clip` slot (the approved one too), oldest first. `fromRead` is whether it was made from a read
- * (the read is its sound), `readAssetId` which read, and `readMatches` whether that read still
+ * `clip` slot (the approved one too), oldest first. `fromRead` is whether it was driven by audio (a
+ * read, or since A58 any audio its job ran on; that audio is its sound), `readAssetId` which audio, and `readMatches` whether that read still
  * matches the beat's line and speaker (null for a clip not made from a read). `problem` says what
  * changed when it does not.
  */
@@ -325,12 +440,19 @@ export const BeatVoiceViewSchema = z.object({
     /** The voice the shown read was made in (A55): `hosted` or `sample`; null when it cannot be told or there is none. */
     voiceMadeIn: ReadVoiceSchema.nullable(),
     speaker: CastRefSchema.nullable(),
+    /**
+     * The read that was approved for this beat and then deleted everywhere (A58), while no read is
+     * approved now; null otherwise. A clip made from it stands while that read's job still matches the
+     * beat (its line, speaker, and voice), and is flagged once another read is approved.
+     */
+    deletedAssetId: IdSchema.nullable(),
     /** Every read in the slot with what it was made for (A51). */
     candidates: z.array(BeatReadCandidateSchema),
   }),
   /**
-   * The beat's clip: its slot state and, when approved, whether it was made from a read (the read is
-   * its sound), from which read, the hosted voice that read was made in (null for a cloned read),
+   * The beat's clip: its slot state and, when approved, whether it was driven by audio (`fromRead`:
+   * a read, or any audio its job ran on, A58; that audio is its sound), from which audio
+   * (`readAssetId`), the hosted voice that read was made in (null for a cloned read),
    * and whose read it was. A clip not made from a read carries the video model's own voice.
    */
   clip: z.object({
@@ -343,8 +465,9 @@ export const BeatVoiceViewSchema = z.object({
     /**
      * Why the approved clip made from a read cannot stand for the beat now (A53): it was made from a
      * read that is not the beat's approved read, or from one that no longer matches the beat's line,
-     * speaker, or voice. Null when it can, when no clip is approved, and for a clip not made from a
-     * read (`fromRead` false: the video model's own voice). The export refuses the episode while it is set.
+     * speaker, or voice, or (A58) from audio that is not a read of the beat's line, whichever tool
+     * proposed it. Null when it can, when no clip is approved, and for a clip driven by no audio
+     * (`fromRead` false: the video model's own voice). The export refuses the episode while it is set.
      */
     problem: z.string().nullable(),
     /** Every clip in the slot with the read it was made from (A51). */
@@ -388,7 +511,7 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
     const state = slot.state === "empty" ? "none" : problem ? "stale" : slot.state === "approved" ? "approved" : "candidates";
     const readHosted = shown ? readVoiceIdOf(store, shown) : undefined;
     const clipAsset = shot.clip.state === "approved" ? store.assets.get(shot.clip.assetId) : undefined;
-    const madeFrom = clipAsset ? recordingReadId(store, clipAsset) : null;
+    const madeFrom = clipAsset ? clipSoundId(store, clipAsset) : null;
     const madeFromAsset = madeFrom ? store.assets.get(madeFrom) : undefined;
     const madeFromRead = madeFromAsset ? beatReadOf(store, madeFromAsset) : undefined;
     const madeFromVoice = madeFromAsset ? readVoiceIdOf(store, madeFromAsset) : undefined;
@@ -423,7 +546,7 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
     });
     const clipCandidates: BeatClipCandidate[] = slotIds(shot.clip).map((assetId) => {
       const asset = store.assets.get(assetId);
-      const readId = asset ? recordingReadId(store, asset) : null;
+      const readId = asset ? clipSoundId(store, asset) : null;
       const why = asset && readId ? (castProblem ?? clipReadProblem(store, content, beat, asset)) : null;
       return {
         assetId,
@@ -449,6 +572,7 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
         voice: readHosted ? voiceById(readHosted, speakerOf(said?.speakerId) ?? character ?? null) : null,
         voiceMadeIn: said?.voice ?? null,
         speaker: ref(said?.speakerId),
+        deletedAssetId: deletedReadId(store, shot),
         candidates: readCandidates,
       },
       clip: {

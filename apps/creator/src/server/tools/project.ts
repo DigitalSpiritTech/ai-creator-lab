@@ -51,7 +51,7 @@ import { RecordingViewSchema, recordingView } from "@/server/tools/read";
 import { castMembers, libraryLookup, linkedCharacters } from "@/server/tools/cast";
 import { projectPieceType } from "@/server/tools/script";
 import { OutlineEpisodeViewSchema, ScriptEpisodeViewSchema, outlineViews } from "@/server/tools/outline";
-import { BeatVoiceViewSchema, VoiceOverViewSchema, type WouldRead, beatVoiceViews, episodeLength, voiceOverViews } from "@/server/tools/beat-read";
+import { BeatVoiceViewSchema, VoiceOverViewSchema, type WouldRead, beatVoiceViews, episodeLength, episodeOutOfDate, voiceOverViews } from "@/server/tools/beat-read";
 import { wouldReadIn } from "@/server/tools/voice";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
 import { checkRevision } from "@/server/tools/shared";
@@ -200,6 +200,18 @@ export const EpisodeViewSchema = z.object({
   overLimit: z.boolean(),
   stillsApproved: z.number().int().nonnegative(),
   clipsApproved: z.number().int().nonnegative(),
+  /**
+   * Of `clipsApproved`, the talking beats' clips that are out of date (A58): driven by audio that is
+   * not the beat's approved, matching read (`beatVoices[].clip.problem` set). The export is refused
+   * while this is above 0.
+   */
+  clipsOutOfDate: z.number().int().nonnegative(),
+  /**
+   * The b-roll and text-card beats' approved voice-overs that are out of date (A58): their line,
+   * reader, or reader's voice changed, or the audio is not a read of the line (`voiceOvers[].problem`
+   * set while approved). The export is refused while this is above 0.
+   */
+  voiceOversOutOfDate: z.number().int().nonnegative(),
   /** The newest completed export's asset, or null. */
   exportAssetId: IdSchema.nullable(),
 });
@@ -272,6 +284,7 @@ export function episodeViews(store: Store, contents: ContentPiece[]): z.infer<ty
         overLimit: length.overLimit,
         stillsApproved: content.shots.filter((shot) => shot.still.state === "approved").length,
         clipsApproved: content.shots.filter((shot) => shot.clip.state === "approved").length,
+        ...episodeOutOfDate(store, content, script),
         exportAssetId: exported?.status === "completed" ? exported.assetId : null,
       };
     });

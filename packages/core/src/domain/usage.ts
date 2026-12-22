@@ -129,8 +129,20 @@ function addBroken(list: string[], assetId: string): string[] {
   return list.includes(assetId) ? list : [...list, assetId];
 }
 
+/** A shot's slots: its still, its clip, and its voice. */
+function shotSlots(shot: ContentPiece["shots"][number]): Slot[] {
+  return [shot.still, shot.clip, shot.voice];
+}
+
+/** Whether a slot holds an asset, as a candidate or as its approved choice. */
+function holds(slot: Slot, assetId: string): boolean {
+  return slot.state !== "empty" && (slot.candidateIds.includes(assetId) || (slot.state === "approved" && slot.assetId === assetId));
+}
+
 function dropFromSlot(slot: Slot, assetId: string): Slot {
-  if (slot.state === "empty" || !slot.candidateIds.includes(assetId)) return slot;
+  if (slot.state === "empty") return slot;
+  const approved = slot.state === "approved" && slot.assetId === assetId;
+  if (!approved && !slot.candidateIds.includes(assetId)) return slot;
   const candidateIds = slot.candidateIds.filter((id) => id !== assetId);
   if (candidateIds.length === 0) return { state: "empty" };
   if (slot.state === "approved" && slot.assetId === assetId) return { state: "open", candidateIds, selectedId: null };
@@ -211,9 +223,9 @@ export function planDeleteEverywhere(
   const contents: ContentPiece[] = [];
   for (const content of graph.contents) {
     const touched =
-      content.shots.some((shot) => [shot.still, shot.clip].some((slot) => slot.state !== "empty" && slot.candidateIds.includes(id))) ||
-      (content.take.state !== "empty" && content.take.candidateIds.includes(id)) ||
-      (content.read.state !== "empty" && content.read.candidateIds.includes(id)) ||
+      content.shots.some((shot) => shotSlots(shot).some((slot) => holds(slot, id))) ||
+      holds(content.take, id) ||
+      holds(content.read, id) ||
       (content.edl !== null && (content.edl.take.assetId === id || content.edl.transcriptAssetId === id));
     if (!touched) continue;
     // An EDL without its take means nothing (its versions stay in the history); one without its transcript still cuts.
@@ -224,12 +236,14 @@ export function planDeleteEverywhere(
       read: dropFromSlot(content.read, id),
       edl,
       shots: content.shots.map((shot) => {
-        const wasApproved = [shot.still, shot.clip].some((slot) => slot.state === "approved" && slot.assetId === id);
+        // Every slot a shot has (A58: its voice too, an episode's read or a voice-over).
+        const wasApproved = shotSlots(shot).some((slot) => slot.state === "approved" && slot.assetId === id);
         // A Short's reframed beat without its source still or clip has nothing left to crop.
         return settleReframe({
           ...shot,
           still: dropFromSlot(shot.still, id),
           clip: dropFromSlot(shot.clip, id),
+          voice: dropFromSlot(shot.voice, id),
           brokenAssetIds: wasApproved ? addBroken(shot.brokenAssetIds, id) : shot.brokenAssetIds,
         });
       }),
@@ -237,7 +251,7 @@ export function planDeleteEverywhere(
   }
   const pieces: PluginPiece[] = [];
   for (const piece of graph.pieces ?? []) {
-    const touched = Object.values(piece.slots).some((slot) => slot.state !== "empty" && slot.candidateIds.includes(id));
+    const touched = Object.values(piece.slots).some((slot) => holds(slot, id));
     if (!touched) continue;
     const wasApproved = Object.values(piece.slots).some((slot) => slot.state === "approved" && slot.assetId === id);
     pieces.push({
