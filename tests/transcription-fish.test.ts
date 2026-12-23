@@ -672,7 +672,8 @@ describe("B37: idempotency across builds", () => {
     }
     const changed = Object.entries(DEVELOP_SNAPSHOTS).filter(([key, hash]) => now.get(key) !== hash).map(([key]) => key);
     // B43 gave Wan 2.2 S2V's sidecar the cover rule, on purpose: a Wan S2V card saved before it is a conflict, not "existing".
-    assert.deepEqual(changed, ["starter:wan-2.2-s2v"]);
+    // B45 recorded the December 23 run, on purpose: Qwen Image Edit's two cost hints and Z-Image Turbo's 9:16 verified ratio.
+    assert.deepEqual(changed.sort(), ["starter:qwen-image-edit-2511-1ref", "starter:qwen-image-edit-2511-2ref", "starter:wan-2.2-s2v", "starter:z-image-turbo-t2i"]);
     assert.deepEqual([...now.keys()].filter((key) => !(key in DEVELOP_SNAPSHOTS)), [`starter:${FISH_TRANSCRIBE_ID}`, "starter:ltx-2.5-a2v", "starter:router-fish-s3-pro"], "the only new recipes: Fish (B32), LTX 2.5 audio to video (B41), and Fish Audio S3 Pro (B35, listed by A40)");
     // The new sidecar keys are optional with no default, so no other snapshot grows them.
     for (const recipe of starters) if (recipe.kind === "workflow" && recipe.id !== FISH_TRANSCRIBE_ID) assert.ok(!("partnerNodes" in recipe.sidecar) && !("textNode" in recipe.sidecar), recipe.id);

@@ -24,7 +24,7 @@
  * again after a crash pays again (at most the cap); check the balance before rerunning.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { copyFile, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { WorkflowGraphSchema, type WorkflowRecipe } from "@creator-lab/core/catalog";
@@ -32,6 +32,7 @@ import { type Asset, AssetSchema } from "@creator-lab/core/domain/asset";
 import { addTakeCandidates } from "@creator-lab/core/domain/content";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import { createProject } from "@creator-lab/core/domain/project";
+import { wordCount } from "@creator-lab/core/domain/common";
 import type { BeatInput } from "@creator-lab/core/domain/script";
 import { alignBeats, parseTranscript } from "@creator-lab/core/domain/transcript";
 import { CREDITS_PER_BALANCE_CENT, CREDITS_PER_USD, readAllowanceUsd, readCreditBalance } from "@creator-lab/executors/allowance";
@@ -109,9 +110,17 @@ async function importTake(store: Store, projectId: string, path: string): Promis
   );
 }
 
-/** The ad's lines as talking beats sharing the recording's length (1 to 15 s each, the script's bounds). */
-function beatsFor(lines: string[], seconds: number): BeatInput[] {
-  const each = Math.min(15, Math.max(1, Math.round((seconds / lines.length) * 10) / 10));
+/**
+ * The ad's lines as talking beats sharing the recording's length by their words: each beat gets its
+ * line's share of the words, rounded up to a tenth of a second, within the script's 1 to 15 s. An
+ * equal share squeezed a long line next to a short one under `save_script`'s words-per-second check
+ * (B42, twice, nothing spent). When the recording holds every word at the check's brisk pace (three
+ * words a second, `maxWords`), every line passes it: a line's share is then at least its words over
+ * three. A shorter recording, or a line past 45 words, is still refused by `save_script`.
+ */
+export function beatsFor(lines: string[], seconds: number): BeatInput[] {
+  const words = lines.map((line) => Math.max(1, wordCount(line)));
+  const total = words.reduce((sum, count) => sum + count, 0);
   return lines.map((line, index) => ({
     type: "talking",
     purpose: index === 0 ? "hook" : index === lines.length - 1 && lines.length > 1 ? "cta" : "proof",
@@ -120,8 +129,14 @@ function beatsFor(lines: string[], seconds: number): BeatInput[] {
     visual: "Avery talking to the camera with the Ridgeline bottle.",
     setting: "a car interior",
     productVisible: true,
-    durationSeconds: each,
+    durationSeconds: shareSeconds((seconds * words[index]) / total),
   }));
+}
+
+/** A beat's share in seconds, rounded up to a tenth (so never below the share), within 1 to 15 s. */
+function shareSeconds(share: number): number {
+  const tenths = Math.ceil(Math.round(share * 1e6) / 1e5);
+  return Math.min(150, Math.max(10, tenths)) / 10;
 }
 
 function readLines(): { lines: string[]; from: string } {
@@ -255,7 +270,20 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error) => {
-  console.error("FAILED:", error instanceof Error ? error.message : error);
-  process.exit(1);
-});
+/** Whether this file is the command being run, not a module a test imported for `beatsFor`. */
+function isEntry(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(resolve(entry)) === realpathSync(import.meta.filename);
+  } catch {
+    return false;
+  }
+}
+
+if (isEntry()) {
+  main().catch((error) => {
+    console.error("FAILED:", error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}
