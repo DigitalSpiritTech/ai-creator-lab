@@ -33,8 +33,8 @@
  *
  * Run again through the app on December 23, 2026 (docs/VERIFICATION.md, 13:01; TASKS B42), in a
  * second stock voice: five one-line reads for a Microdrama's beats, three in Sarah and two in Adrian,
- * MP3 mono at 44.1 kHz, 1.85 to 7.55 s, under 0.5 credits together (live quotes of 0.09 to 0.36
- * each). The verified date stays the first run's.
+ * MP3 mono at 44.1 kHz, 1.85 to 7.55 s, under 1 credit together by the balance (live quotes of 0.09
+ * to 0.36 each, 0.84 in all). The verified date stays the first run's.
  * @packageDocumentation
  */
 import { type RouterRecipe, RouterRecipeSchema } from "@creator-lab/core/catalog";

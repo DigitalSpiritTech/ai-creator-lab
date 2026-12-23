@@ -133,7 +133,11 @@ export function beatsFor(lines: string[], seconds: number): BeatInput[] {
   }));
 }
 
-/** A beat's share in seconds, rounded up to a tenth (so never below the share), within 1 to 15 s. */
+/**
+ * A beat's share in seconds, rounded up to a tenth (so never below the share), within 1 to 15 s.
+ * The beats can add up to a little more than the recording (up to a tenth a beat, more where the
+ * 1 s floor applies); only the script's words-per-second check reads these lengths.
+ */
 function shareSeconds(share: number): number {
   const tenths = Math.ceil(Math.round(share * 1e6) / 1e5);
   return Math.min(150, Math.max(10, tenths)) / 10;
