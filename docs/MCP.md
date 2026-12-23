@@ -124,7 +124,7 @@ What `get_project_state` says about voices, for an episode only:
 
 - `summaries[].beatVoices`, one entry for each talking beat: the speaker, the voice a read would be made in now (`voice.source`: `hosted`, `sample`, `unavailable`, or `none`, with a `note`), the read (`state`: `none`, `candidates`, `approved`, or `stale`; `problem`; and each candidate's line, speaker, the voice it was made in, seconds, `matches`, and `problem`), and the clip (`state`, `fromRead`, `readAssetId`, `problem`, and each candidate's `readMatches`). `clip.problem` is set when the approved clip was not made from the beat's approved, matching read.
 - `summaries[].voiceOvers`, one entry for each b-roll or text-card beat with a line (A55), beside `beatVoices` and not in it: the `reader`, `readerNamed`, `state`, `voiceLabel`, `problem`, and the candidates, judged the same way.
-- `episodes[]`: `plannedSeconds`, `madeSeconds` (each beat's approved clip, else its approved matching read, else its planned seconds; a flagged clip still counts here, as in `madeFrom.clip` and `clipsApproved`), `madeFrom`, `limitSeconds` (180), `overLimit`, `stillsApproved`, `clipsApproved`, `clipsOutOfDate` and `voiceOversOutOfDate` (approved clips and off-screen voice-overs the server flags; the export is refused while either is above 0), and `exportAssetId`.
+- `episodes[]`: `plannedSeconds`, `madeSeconds` (each beat's approved clip, else its approved matching read, else its planned seconds; a flagged clip still counts here, as in `madeFrom.clip` and `clipsApproved`), `madeFrom`, `limitSeconds` (180), `overLimit`, `stillsApproved`, `clipsApproved`, `clipsOutOfDate` and `voiceOversOutOfDate` (approved clips and off-screen voice-overs the server flags, including an approved clip the slot list refuses on an off-screen beat; the export is refused while either is above 0), and `exportAssetId`.
 - `beatVoices[].read.deletedAssetId`: the approved read was deleted everywhere (`delete_asset_everywhere`), which leaves the voice slot empty. The clip made from it stands while the deleted read's job record still matches the beat, until another read is approved. In `voiceMadeIn`, a read cloned from the voice sample can carry `standsInFor` (the hosted voice it was made in place of, because the hosted voice could not run here or a cloning recipe was picked). `clip.fromRead` and `clip.readAssetId` mean "driven by audio" and "which audio": a clip driven by audio that is no read of the beat has them set, with a `problem`.
 
 Behaviour for an episode that differs from an Ad's:
@@ -141,30 +141,36 @@ Since the third review (A60) the door is a list of what each slot of an episode'
 
 | Slot | Capability | Inputs | Made by |
 | --- | --- | --- | --- |
-| still | `text_to_image` | no audio | `compose_still` with no references, or a free still card |
-| still | `image_edit` | images, no audio | `compose_still` from references, `refine_still`, or a free still card |
-| talking beat's clip | `image_to_video` | images, no audio | `generate_clip` from the still (the model's own voice), or a free clip card from images |
-| talking beat's clip | `first_last_to_video` | images, no audio | `generate_clip` with `mode: "first_last"`, or a free clip card from images |
-| talking beat's clip | `speech_to_video`, a clip spec | images and exactly one audio | `generate_clip` from the beat's approved read (chained or not); the read is judged on its own |
-| b-roll or text-card clip | `image_to_video` | images, no audio | `generate_clip` from the still, or a free clip card from images |
-| b-roll or text-card clip | `first_last_to_video` | images, no audio | `generate_clip` with `mode: "first_last"`, or a free clip card from images |
-| voice (a read or a voice-over) | `text_to_speech`, a speech spec | no images, at most one audio (the voice sample) | `generate_voice_over` (a hosted voice, or cloned from the voice sample) |
+| still | `text_to_image` | 0 to 16 images, no audio | `compose_still` with no references, or a free still card |
+| still | `image_edit` | 0 to 16 images, no audio | `compose_still` from references, `refine_still`, or a free still card |
+| talking beat's clip | `image_to_video` | 0 to 16 images, no audio | `generate_clip` from the still (the video model's own voice), or a free clip card from images |
+| talking beat's clip | `first_last_to_video` | 0 to 16 images, no audio | `generate_clip` with mode first_last, or a free clip card from images |
+| talking beat's clip | `speech_to_video`, a clip spec | 0 to 16 images, exactly one audio | `generate_clip` from the beat's approved read (chained or not); the read is judged on its own |
+| b-roll or text-card clip | `image_to_video` | 0 to 16 images, no audio | `generate_clip` from the still, or a free clip card from images |
+| b-roll or text-card clip | `first_last_to_video` | 0 to 16 images, no audio | `generate_clip` with mode first_last, or a free clip card from images |
+| voice (a read or a voice-over) | `text_to_speech`, a speech spec, a hosted voice named by id | no images, no audio | `generate_voice_over` in the speaker's hosted voice (its id, no audio) |
+| voice (a read or a voice-over) | `text_to_speech`, a speech spec, no hosted voice | no images, exactly one audio | `generate_voice_over` cloned from the speaker's voice sample (that it is the speaker's current sample is the voice rule's check, at submit and at approval) |
+
+The export applies the same list to what is already approved: `Beat 3's still was made with ..., and ..., so the episode cannot use it. ...` (`still`, `clip`, `read`, or `voice-over`), or, with no job record, `Beat 3's clip has no record of how it was made (an upload or a copy), so the episode cannot use it. ...`, each prefixed at export with `The episode cannot be exported yet. `. In the view the same problem shows in `beatVoices[].clip.problem`, `beatVoices[].read.problem`, and `voiceOvers[].problem`; a still is refused at the export only. This state cannot be reached through the tools, because approval refuses it first; it matters only for a store edited by hand.
+
+A text to speech job with neither a hosted voice nor exactly one audio is refused.
 
 `video_upscale`, `text_to_video`, `references_to_video`, and any card or job with a video input are refused in an episode. The sentences of A58 and A59 below are unchanged and come first for the cases they cover; the list's sentences come after, for everything else. They have three shapes (the beat's number and the way it was made vary):
 
-- A card, when proposed or submitted: `This card cannot make beat 3's clip in an episode: it makes it with a video upscale from a video, and a talking clip is made from images (image to video, or first and last frames), or by generate_clip from the beat's approved read. Make the clip from the beat's still (generate_clip with beatIndex 3).` The middle names how the card makes it (for example `image to video from images and audio`), and the rule names what the slot takes (a still, a b-roll or text-card clip, or a voice).
-- A candidate, at approval: `Beat 3's clip was made with a video upscale from a video, and a talking clip is made from images (image to video, or first and last frames), or by generate_clip from the beat's approved read, so it cannot be approved. Make the clip from the beat's still (generate_clip with beatIndex 3).`
+- A card, when proposed or submitted: `This card cannot make beat 3's clip in an episode: it makes it with a video upscale from a video, and a talking clip is made from images (image to video, or first and last frames), or from the beat's approved read. Make the clip from the beat's still (generate_clip with beatIndex 3).` The middle names how the card makes it (for example `image to video from images and audio`), and the rule names what the slot takes (a still, a b-roll or text-card clip, or a voice).
+- A candidate, at approval: `Beat 3's clip was made with a video upscale from a video, and a talking clip is made from images (image to video, or first and last frames), or from the beat's approved read, so it cannot be approved. Make the clip from the beat's still (generate_clip with beatIndex 3).`
 - An asset with no job record, at approval: `Beat 3's clip has no record of how it was made (an upload or a copy), so it cannot be approved for an episode. Make the clip from the beat's still (generate_clip with beatIndex 3).`
 
 Three more stale cards are refused at submit, with nothing spent:
 
-- A read card for a beat that lost its line: `This read card for beat 3 was made for a line beat 3 no longer has. Add a line to beat 3 in the script, then propose the read again (generate_voice_over with beatIndex 3); nothing was spent on this card.`
+- A read card for a beat that lost its line (for an off-screen beat it says `This voice-over card ...` and `propose the voice-over again`): `This read card for beat 3 was made for a line beat 3 no longer has. Add a line to beat 3 in the script, then propose the read again (generate_voice_over with beatIndex 3); nothing was spent on this card.`
 - A clip card whose beat changed type: `This clip card for beat 3 was made for a talking beat, and beat 3 is now b-roll. Propose the clip again (generate_clip with beatIndex 3); nothing was spent on this card.` (`b-roll`, `a text card`, or `a talking beat` as the beat is and was.)
 - A clip card whose starting still is no longer the beat's approved still: `This clip card for beat 3 was made from a still that is not beat 3's approved still now. Propose the clip again from the approved still (generate_clip with beatIndex 3); nothing was spent on this card.`
 
 In a series, `extract_voice_sample` with `clipAssetId` takes only a clip of a beat that character speaks. Otherwise (each ends `Choose a clip of a beat <name> speaks (extract_voice_sample with that clip as clipAssetId).`):
 
 - A clip of an off-screen beat: `This clip is beat 3's of episode 2, which is b-roll, so its sound is not anyone's voice. ...`
+- (An archived or unlinked speaker is named by name in these sentences, not by id.)
 - A clip of another character's beat: `This clip is beat 3's of episode 2, which Jonah Pike speaks, so its sound is Jonah Pike's voice, not Avery Lane's. ...`
 - A clip that belongs to no beat: `This clip is not a clip of any episode's beat, so whose voice it carries cannot be told. ...`
 
@@ -194,7 +200,7 @@ The sentences a caller meets for something out of date (the beat's number and na
 
 Other refusals specific to a series: a series cast naming a character that is not linked or is archived; an episode already linked to another script ("Episode 2 is already linked to ... Untie it first (microdrama_link_script with episodeNumber 2 and scriptId null), or link the other script to another episode."); an outline save that drops a planned episode; three people in frame; a talking beat with no speaker, or a speaker who is not in frame; an episode number past 99; a still that needs more reference images than any runnable recipe takes. Each answers in plain sentences that name the field or the beat.
 
-One corner is warned about and not refused (the warning counts a hosted voice, the clones of one voice sample as one voice, and the model's own voice on purpose): a stand-in clone (made in place of the hosted voice the character has now) and a read in the hosted voice can both match, so a character can be heard in two voices in an episode. The app says so before the export button and the export still runs; over MCP, compare each approved read's `voiceMadeIn` for a character.
+One corner is warned about and not refused (the warning counts a hosted voice, the clones of one voice sample as one voice, and the model's own voice on purpose): a stand-in clone (made in place of the hosted voice the character has now) and a read in the hosted voice can both match, so a character can be heard in two voices in an episode. The app says so before the export button and the export still runs; the studio's assistant says it too, counting the video model's own voice on purpose, and offers to make the odd beats again in the voice the character would be read in now (for a beat whose approved read is already in that voice, only its clip from that read; otherwise the read and then the clip). Over MCP, compare each approved read's `voiceMadeIn` for a character.
 
 The MCP server appends the plugin's guidance to `generate_voice_over` and `generate_clip` ("In a Microdrama series: ...") so a client reading the tool list sees the read-then-clip path without the assistant's prompt. The offline tests are `tests/microdrama-tools.test.ts`, `tests/microdrama-voice.test.ts`, `tests/microdrama-outline.test.ts`, `tests/microdrama-review-fixes.test.ts`, and `tests/episode-voice-over.test.ts`; the acceptance smoke makes "The Spare Key" through the HTTP routes.
 
