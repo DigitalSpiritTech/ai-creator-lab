@@ -125,6 +125,7 @@ export const extractVoiceSampleTool = defineTool({
     if (input.clipAssetId) {
       const clip = requireActiveAsset(store, input.clipAssetId, ["video"]);
       if (clip.projectId !== input.projectId) fail("invalid", "Choose a clip from this project.");
+      assertSeriesClipSpeaker(store, input.projectId, clip, character);
       const line = clipLine(store, input.projectId, clip.id);
       sample = await extractVoiceSample(store, clip, line, { now: context.now(), newId: context.newId });
       updated = store.library.update(setCharacterReference(character, "voice", sample, context.now())) as CharacterItem;
@@ -138,6 +139,41 @@ export const extractVoiceSampleTool = defineTool({
     return { character: updated, sample: { assetId: sample.id, durationSeconds: sample.audio?.durationSeconds ?? 0, transcript: sample.audio?.transcript ?? null } };
   },
 });
+
+/**
+ * In a series (a project with episodes), a character's voice sample comes only from a clip of a beat
+ * that character speaks (A60): a talking beat whose speaker, as the tools read it (the one the beat
+ * names, in a two-shot too, else the project's first character), is this character. A clip of
+ * another character's beat, of a b-roll or text-card beat, or of no episode's beat (a loose clip) is
+ * refused, naming whose it is. A project without episodes (an Ad, a Video, a Short) is unchanged.
+ */
+function assertSeriesClipSpeaker(store: Store, projectId: string, clip: Asset, character: CharacterItem): void {
+  const episodes = store.content.listByProject(projectId).filter((content) => content.type === "episode");
+  if (!episodes.length) return;
+  const name = character.bible.name;
+  const choose = `Choose a clip of a beat ${name} speaks (extract_voice_sample with that clip as clipAssetId).`;
+  for (const content of episodes) {
+    const script = store.scripts.get(content.scriptId, content.scriptVersion);
+    for (const shot of content.shots) {
+      const slot = shot.clip;
+      const holds = slot.state !== "empty" && (slot.candidateIds.includes(clip.id) || (slot.state === "approved" && slot.assetId === clip.id));
+      const beat = script?.beats[shot.beatIndex - 1];
+      if (!holds || !beat) continue;
+      const where = `This clip is beat ${beat.index}'s of episode ${content.episode?.number ?? "?"}`;
+      if (beat.type !== "talking") fail("invalid", `${where}, which is ${beat.type === "broll" ? "b-roll" : "a text card"}, so its sound is not anyone's voice. ${choose}`);
+      let speaker: { id: string; name: string } | null;
+      try {
+        speaker = beatCastIn(store, projectId, beat).speaker;
+      } catch {
+        speaker = beat.speakerId ? { id: beat.speakerId, name: beat.speakerId } : null;
+      }
+      if (speaker?.id === character.id) return;
+      const other = speaker?.name ?? "no character";
+      fail("invalid", `${where}, which ${other} speaks, so its sound is ${other}'s voice, not ${name}'s. ${choose}`);
+    }
+  }
+  fail("invalid", `This clip is not a clip of any episode's beat, so whose voice it carries cannot be told. ${choose}`);
+}
 
 /** The spoken line of the beat a clip is approved for, when it is a talking beat. */
 function clipLine(store: Store, projectId: string, clipAssetId: string): string | undefined {
