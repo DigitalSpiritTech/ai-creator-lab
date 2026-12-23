@@ -28,14 +28,29 @@ export interface MixedVoices {
 
 const OWN_VOICE = "own";
 
+/**
+ * The sound a voice is: a hosted voice by provider and id, a clone by its sample (D31). Clones of one
+ * sample are one sound whether or not they stood in for a hosted voice, as the assistant groups them.
+ */
 function voiceKey(voice: MadeIn): string {
-  if (voice.kind === "hosted") return `hosted:${voice.provider}:${voice.id}`;
-  return `sample:${voice.assetId}:${voice.standsInFor ? `${voice.standsInFor.provider}:${voice.standsInFor.id}` : ""}`;
+  return voice.kind === "hosted" ? `hosted:${voice.provider}:${voice.id}` : `sample:${voice.assetId}`;
 }
 
-function voiceLabel(voice: MadeIn, name: string): string {
-  if (voice.kind === "hosted") return voice.label;
-  return voice.standsInFor ? `a clone of ${name}'s voice sample in place of ${voice.standsInFor.label}` : `a clone of ${name}'s voice sample`;
+/** What a clone stood in for, as a key ("" for a plain clone); a hosted voice has none. */
+function standsInKey(voice: MadeIn): string {
+  return voice.kind === "sample" && voice.standsInFor ? `${voice.standsInFor.provider}:${voice.standsInFor.id}` : "";
+}
+
+/**
+ * A group's label: the hosted voice's name, or "a clone of Avery Lane's voice sample", with "in place
+ * of Sarah" only when every clone in the group stood in for that same hosted voice.
+ */
+function groupLabel(voices: readonly MadeIn[], name: string): string {
+  const first = voices[0];
+  if (first.kind === "hosted") return first.label;
+  const standsIn = new Set(voices.map(standsInKey));
+  const one = standsIn.size === 1 && first.standsInFor ? first.standsInFor : null;
+  return one ? `a clone of ${name}'s voice sample in place of ${one.label}` : `a clone of ${name}'s voice sample`;
 }
 
 /**
@@ -46,36 +61,40 @@ function voiceLabel(voice: MadeIn, name: string): string {
  * and are named on their own.
  */
 export function mixedVoices(beats: readonly BeatVoice[] | undefined, voiceOvers: readonly VoiceOver[] | undefined): MixedVoices[] {
-  const people = new Map<string, { name: string; voices: Map<string, HeardVoice> }>();
-  const hear = (characterId: string, name: string, key: string, label: string, beatIndex: number) => {
-    const person = people.get(characterId) ?? { name, voices: new Map<string, HeardVoice>() };
+  type Group = HeardVoice & { made: MadeIn[] };
+  const people = new Map<string, { name: string; voices: Map<string, Group> }>();
+  const hear = (characterId: string, name: string, key: string, made: MadeIn | null, beatIndex: number) => {
+    const person = people.get(characterId) ?? { name, voices: new Map<string, Group>() };
     people.set(characterId, person);
-    const voice = person.voices.get(key) ?? { key, label, beats: [] };
+    const voice = person.voices.get(key) ?? { key, label: "", beats: [], made: [] };
     person.voices.set(key, voice);
     voice.beats.push(beatIndex);
+    if (made) voice.made.push(made);
   };
   for (const beat of beats ?? []) {
     const speaker = beat.read.speaker ?? beat.speaker;
     if (!speaker?.characterId) continue;
     const ownOnPurpose = beat.clip.state === "approved" && !beat.clip.fromRead && !beat.clip.problem && beat.voice.source !== "none";
     if (ownOnPurpose) {
-      hear(speaker.characterId, speaker.name, OWN_VOICE, "the video model's own voice", beat.beatIndex);
+      hear(speaker.characterId, speaker.name, OWN_VOICE, null, beat.beatIndex);
       continue;
     }
     if (beat.read.state !== "approved" || !beat.read.voiceMadeIn) continue;
-    hear(speaker.characterId, speaker.name, voiceKey(beat.read.voiceMadeIn), voiceLabel(beat.read.voiceMadeIn, speaker.name), beat.beatIndex);
+    hear(speaker.characterId, speaker.name, voiceKey(beat.read.voiceMadeIn), beat.read.voiceMadeIn, beat.beatIndex);
   }
   for (const entry of voiceOvers ?? []) {
     if (entry.state !== "approved" || !entry.voiceMadeIn) continue;
     const made = entry.candidates.find((candidate) => candidate.assetId === entry.assetId);
     const reader = made?.reader ?? (entry.reader ? { characterId: entry.reader.characterId, name: entry.reader.name } : null);
     if (!reader?.characterId) continue;
-    hear(reader.characterId, reader.name, voiceKey(entry.voiceMadeIn), voiceLabel(entry.voiceMadeIn, reader.name), entry.beatIndex);
+    hear(reader.characterId, reader.name, voiceKey(entry.voiceMadeIn), entry.voiceMadeIn, entry.beatIndex);
   }
   const mixed: MixedVoices[] = [];
   for (const [characterId, person] of people) {
     if (person.voices.size < 2) continue;
-    const voices = [...person.voices.values()].map((voice) => ({ ...voice, beats: [...voice.beats].sort((a, b) => a - b) })).sort((a, b) => a.beats[0] - b.beats[0]);
+    const voices = [...person.voices.values()]
+      .map(({ made, ...voice }) => ({ ...voice, label: voice.key === OWN_VOICE ? "the video model's own voice" : groupLabel(made, person.name), beats: [...voice.beats].sort((a, b) => a - b) }))
+      .sort((a, b) => a.beats[0] - b.beats[0]);
     mixed.push({ characterId, name: person.name, voices });
   }
   return mixed.sort((a, b) => a.voices[0].beats[0] - b.voices[0].beats[0]);

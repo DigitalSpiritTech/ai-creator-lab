@@ -128,7 +128,7 @@ describe("audio that is not the beat's read, flagged like any out-of-date state 
     const s = await spareKey((avery) => [{ ...hallway, type: "broll", purpose: "cliffhanger", spokenLine: "Whose door is it?", visual: "The key turning slowly in an unmarked lock.", durationSeconds: 3, speakerId: avery }]);
     await s.finishOthers();
     const [vo] = (await generateAssets(s.store, s.now, { projectId: s.project.id, kind: "audio", target: { kind: "shot", contentId: s.content.id, beatIndex: 3, slot: "voice" } })).assetIds;
-    const sentence = "This audio is not a read of beat 3's line. Make one.";
+    const sentence = "This audio is not a read of beat 3's line. Make one for beat 3 on the Shots tab.";
     let v = await view(s, s.project.id);
     assert.equal(voiceOverCandidateOutOfDate(voiceOverOf(v, s.content.id, 3)!, vo), sentence);
     let three = row(render(v, createElement(ShotsTab, { host })), 3);
