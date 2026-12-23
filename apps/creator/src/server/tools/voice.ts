@@ -25,7 +25,7 @@ import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/
 import { requireActiveAsset } from "@/server/tools/shared";
 import { beatCastIn, castMember, linkedCharacters } from "@/server/tools/cast";
 import { firstCharacter } from "@creator-lab/core/domain/cast";
-import { type WouldRead, isEpisodeTalking, ownVoice } from "@/server/tools/beat-read";
+import { type WouldRead, characterName, isEpisodeTalking, ownVoice } from "@/server/tools/beat-read";
 import type { Store } from "@/server/store";
 
 function linkedCharacter(store: Store, projectId: string, characterId?: string): CharacterItem {
@@ -165,7 +165,8 @@ function assertSeriesClipSpeaker(store: Store, projectId: string, clip: Asset, c
       try {
         speaker = beatCastIn(store, projectId, beat).speaker;
       } catch {
-        speaker = beat.speakerId ? { id: beat.speakerId, name: beat.speakerId } : null;
+        // An archived or unlinked speaker is still named from its record (A61), never by its id.
+        speaker = beat.speakerId ? { id: beat.speakerId, name: characterName(store)(beat.speakerId) } : null;
       }
       if (speaker?.id === character.id) return;
       const other = speaker?.name ?? "no character";

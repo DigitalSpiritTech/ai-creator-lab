@@ -39,7 +39,7 @@ async function loose(s: Spare, input: Record<string, unknown>): Promise<string> 
 }
 
 const talkingClip = (n: number, card: string) =>
-  `This card cannot make beat ${n}'s clip in an episode: it makes it with ${card}, and a talking clip is made from images (image to video, or first and last frames), or by generate_clip from the beat's approved read. Make the clip from the beat's still (generate_clip with beatIndex ${n}).`;
+  `This card cannot make beat ${n}'s clip in an episode: it makes it with ${card}, and a talking clip is made from images (image to video, or first and last frames), or from the beat's approved read. Make the clip from the beat's still (generate_clip with beatIndex ${n}).`;
 const brollClip = (n: number, card: string) =>
   `This card cannot make beat ${n}'s clip in an episode: it makes it with ${card}, and a b-roll clip is made from images (image to video, or first and last frames). Make the clip from the beat's still (generate_clip with beatIndex ${n}).`;
 
@@ -60,13 +60,16 @@ describe("the list itself (A60, pure)", () => {
     assert.ok(!yes("talking_clip", "text_to_video", []));
     assert.ok(yes("off_screen_clip", "image_to_video", ["image"], "clip"));
     assert.ok(!yes("off_screen_clip", "speech_to_video", ["image", "audio"], "clip"));
-    assert.ok(yes("voice", "text_to_speech", [], "speech"));
+    // A61: a hosted read takes no audio, a cloned read exactly one.
+    assert.ok(episodeSlotAccepts("voice", { capability: "text_to_speech", specKind: "speech", inputs: [], hostedVoice: true }));
+    assert.ok(!episodeSlotAccepts("voice", { capability: "text_to_speech", specKind: "speech", inputs: ["audio"], hostedVoice: true }));
+    assert.ok(!yes("voice", "text_to_speech", [], "speech"));
     assert.ok(yes("voice", "text_to_speech", ["audio"], "speech"));
     assert.ok(!yes("voice", "text_to_speech", ["audio"], "free"));
     assert.ok(!yes("voice", "text_to_speech", ["image", "audio"], "speech"));
     assert.ok(!yes("voice", "text_to_speech", ["other"], "speech"));
     assert.deepEqual([episodeSlotOf("clip", "talking"), episodeSlotOf("clip", "broll"), episodeSlotOf("clip", "textcard"), episodeSlotOf("voice", "broll")], ["talking_clip", "off_screen_clip", "off_screen_clip", "voice"]);
-    assert.equal(EPISODE_SLOT_RULES.length, 8);
+    assert.equal(EPISODE_SLOT_RULES.length, 9);
   });
 });
 
@@ -88,7 +91,7 @@ describe("an episode's slots take only what the app makes for them (A60, point 1
     }
     // One made loose and put in the candidate list (a late arrival) is refused at approval.
     const upscaled = await loose(s, { capability: "video_upscale", recipeId: UPSCALE, referenceAssetIds: [jonahClip], aspectRatio: "9:16" });
-    for (const [beatIndex, slotWords] of [[1, "a talking clip is made from images (image to video, or first and last frames), or by generate_clip from the beat's approved read"], [3, "a b-roll clip is made from images (image to video, or first and last frames)"]] as const) {
+    for (const [beatIndex, slotWords] of [[1, "a talking clip is made from images (image to video, or first and last frames), or from the beat's approved read"], [3, "a b-roll clip is made from images (image to video, or first and last frames)"]] as const) {
       candidate(s, beatIndex, "clip", upscaled);
       assert.equal(
         await s.refused("approve", { kind: "clip", contentId: s.content.id, beatIndex, assetId: upscaled }),
@@ -120,7 +123,7 @@ describe("an episode's slots take only what the app makes for them (A60, point 1
     const read = await s.ok<GenerationProposal>("generate_voice_over", { projectId: s.project.id, contentId: s.content.id, beatIndex: 1, recipeId: TTS });
     assert.equal(
       await s.refused("submit_proposal", { proposal: { ...read, capability: "speech_to_video", recipeId: "mock-speech-to-video" }, wait: true, confirmUnquoted: true }),
-      "This card cannot make beat 1's read in an episode: it makes it with speech to video, and a voice is a read of the beat's line made from text, cloned from at most one voice sample. Make the read from the beat's line (generate_voice_over with beatIndex 1).",
+      "This card cannot make beat 1's read in an episode: it makes it with speech to video, and a voice is a read of the beat's line made from text, in the speaker's hosted voice with no recording, or cloned from exactly one voice sample. Make the read from the beat's line (generate_voice_over with beatIndex 1).",
     );
   });
 
@@ -178,7 +181,8 @@ describe("stale beat cards at submit (A60, point 2)", () => {
     const jobs = s.store.jobs.listByProject(s.project.id).length;
     assert.equal(
       await s.refused("submit_proposal", { proposal: card, wait: true, confirmUnquoted: true }),
-      "This read card for beat 1 was made for a line beat 1 no longer has. Add a line to beat 1 in the script, then propose the read again (generate_voice_over with beatIndex 1); nothing was spent on this card.",
+      // A61: beat 1 is b-roll now, so its line would be a voice-over.
+      "This voice-over card for beat 1 was made for a line beat 1 no longer has. Add a line to beat 1 in the script, then propose the voice-over again (generate_voice_over with beatIndex 1); nothing was spent on this card.",
     );
     assert.equal(s.store.jobs.listByProject(s.project.id).length, jobs, "nothing ran");
   });

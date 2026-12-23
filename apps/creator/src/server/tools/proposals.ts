@@ -495,7 +495,7 @@ function episodeSlotDoor(store: Store, spec: ProposalSpec, assets: Asset[]): voi
   if (!content || content.type !== "episode") return;
   const beat = store.scripts.get(content.scriptId, content.scriptVersion)?.beats[target.beatIndex - 1];
   if (!beat) return;
-  assertEpisodeSlotDoor(content, beat, { slot: target.slot, capability: spec.capability, specKind: shotOf(spec).kind, inputs: assets.map(inputKindOf) });
+  assertEpisodeSlotDoor(content, beat, { slot: target.slot, capability: spec.capability, specKind: shotOf(spec).kind, inputs: assets.map(inputKindOf), hostedVoice: inputVoiceId(spec.slots) !== undefined });
 }
 
 /** Every segment of a chained recording priced by the executor, as one estimate for the card. */
