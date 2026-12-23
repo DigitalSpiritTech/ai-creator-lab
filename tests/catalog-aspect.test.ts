@@ -92,7 +92,8 @@ const EXPECTED: Record<string, string[]> = {
 
 /** The ratios docs/VERIFICATION.md records a passing run at, per verified starter recipe. */
 const VERIFIED: Record<string, string[]> = {
-  "z-image-turbo-t2i": ["1:1", "4:5"],
+  // 9:16 from December 23, 2026 (TASKS B42): an episode's b-roll still through the app, 576x1024.
+  "z-image-turbo-t2i": ["1:1", "4:5", "9:16"],
   "qwen-image-edit-2511-1ref": ["9:16"],
   "qwen-image-edit-2511-2ref": ["9:16", "16:9"],
   "qwen-image-edit-2511-3ref": ["9:16"],
@@ -354,6 +355,8 @@ test("verified ratios are the ones docs/VERIFICATION.md records, and only on ver
   assert.equal(isAspectRatioVerified(byId("qwen-image-edit-2511-3ref"), "16:9"), false, "supported, not verified yet");
   assert.equal(supportsAspectRatio(byId("qwen-image-edit-2511-3ref"), "16:9"), true);
   assert.equal(isAspectRatioVerified(byId("z-image-turbo-t2i"), "1:1"), true, "the face lock");
+  assert.equal(isAspectRatioVerified(byId("z-image-turbo-t2i"), "9:16"), true, "the December 23 b-roll still, through the app");
+  assert.equal(isAspectRatioVerified(byId("z-image-turbo-t2i"), "16:9"), false, "offered, not verified yet");
   assert.equal(isAspectRatioVerified(byId("flux-2-dev-edit-2ref"), "9:16"), false, "never run");
   assert.equal(isAspectRatioVerified(byId("ltx-2.5-a2v"), "9:16"), true, "the December 22 recording from a read, through the app");
   assert.equal(isAspectRatioVerified(byId("ltx-2.5-a2v"), "16:9"), false, "not a ratio it makes");

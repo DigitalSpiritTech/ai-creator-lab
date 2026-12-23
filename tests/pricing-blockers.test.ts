@@ -120,6 +120,12 @@ const SNAPSHOTS = JSON.parse(readFileSync(new URL("./fixtures/recipe-snapshots-9
 const CHANGED_BY_A28 = ["starter:chatterbox-turbo-tts", "starter:qwen3-tts-voice-clone"];
 /** B43 gave Wan 2.2 S2V's sidecar the cover rule (`limits.length.cover`) and a note to match, on purpose. */
 const CHANGED_BY_B43 = ["starter:wan-2.2-s2v"];
+/**
+ * B45 recorded the December 23 run (B42) on purpose: Z-Image Turbo's verified ratios take 9:16, and the
+ * two Qwen Image Edit cost hints take the measured figures. A card for one of them saved by an earlier
+ * build resubmits as a conflict, as Wan S2V's does after B43.
+ */
+const CHANGED_BY_B45 = ["starter:qwen-image-edit-2511-1ref", "starter:qwen-image-edit-2511-2ref", "starter:z-image-turbo-t2i"];
 
 /** The Router models 9db97bc's fixture was generated with. */
 const ADAPTER_MODELS = [
@@ -144,6 +150,6 @@ describe("B37: recipe snapshots match the build before B34", () => {
       for (const recipe of list) now.set(`${from}:${recipe.id}`, createHash("sha256").update(JSON.stringify(RecipeSchema.parse(recipe))).digest("hex").slice(0, 16));
     }
     const changed = Object.entries(SNAPSHOTS).filter(([key, hash]) => now.get(key) !== hash).map(([key]) => key);
-    assert.deepEqual(changed.sort(), [...CHANGED_BY_A28, ...CHANGED_BY_B43].sort());
+    assert.deepEqual(changed.sort(), [...CHANGED_BY_A28, ...CHANGED_BY_B43, ...CHANGED_BY_B45].sort());
   });
 });

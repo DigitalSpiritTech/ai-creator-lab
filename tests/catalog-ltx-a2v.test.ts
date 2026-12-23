@@ -123,7 +123,7 @@ describe("the recipe", () => {
     assert.equal(purposeRecipe(recipes, "read_recording")?.id, "ltx-2.5-a2v");
   });
 
-  test("verified by the December 22, 2026 run through the app: its date, 9:16 verified, the run's cost in its hint", async () => {
+  test("verified by the December 22, 2026 run through the app: its first date kept, 9:16 verified, the December 23 runs' cost in its hint", async () => {
     const ltx = await recipe();
     // docs/VERIFICATION.md, 2026-12-22 13:01: a recording from a read, three segments at 576x1024.
     assert.equal(ltx.verified, "2026-12-22");
@@ -131,8 +131,10 @@ describe("the recipe", () => {
     assert.equal(isAspectRatioVerified(ltx, "9:16"), true);
     assert.equal(isAspectRatioVerified(ltx, "16:9"), false);
     assert.ok(ltx.costHint.length <= 200, `${ltx.costHint.length} characters`);
-    assert.match(ltx.costHint, /^About 13 credits for three runs of 121, 73, and 81 frames at 576x1024 \(December 22, 2026\), so about 5\.7 for a full 121-frame run\./);
-    // One run is thin evidence: the ceiling set from the B40 spike's dearest run per frame stays.
+    // docs/VERIFICATION.md, 2026-12-23 13:01 (B42): beat clips from their reads, in one run and in two.
+    assert.match(ltx.costHint, /^About 8 credits for a 71-frame clip and 10 for three runs of 61, 61, and 121 frames at 576x1024 \(December 23, 2026\); 13 for three on December 22\./);
+    // The ceiling set from the B40 spike's dearest run per frame stays: 8 for 71 frames scales to
+    // about 13.6 for 121, under its 18.9 credits.
     assert.equal(ltx.ceilingUsd, 0.09);
     assert.match(ltx.costHint, /Reserves up to 0\.09 USD \(18\.9 credits\) a run\.$/);
     assert.doesNotMatch(`${ltx.costHint} ${ltx.notes}`, /not (yet )?(verified|run)|unverified|expected/i);

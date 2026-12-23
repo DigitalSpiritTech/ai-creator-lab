@@ -27,8 +27,9 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "z-image-turbo-t2i": {
     title: "Z-Image Turbo on Comfy Cloud",
     verified: "2026-10-26",
-    // VERIFICATION: 1:1 from the October 26 spike face and product (1024x1024); 4:5 from the 16:35 live-check face lock (896x1120).
-    verifiedAspectRatios: ["1:1", "4:5"],
+    // VERIFICATION: 1:1 from the October 26 spike face and product (1024x1024); 4:5 from the 16:35 live-check face lock (896x1120);
+    // 9:16 from the December 23 13:01 Microdrama run through the app (TASKS B42), an episode's b-roll still at 576x1024.
+    verifiedAspectRatios: ["1:1", "4:5", "9:16"],
     costHint: "About 2 to 3 credits per 1024x1024 still.",
     ceilingUsd: 0.03,
     defaults: { width: 1024, height: 1024 },
@@ -36,9 +37,11 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "qwen-image-edit-2511-1ref": {
     title: "Qwen Image Edit 2511, one reference, on Comfy Cloud",
     verified: "2026-10-27",
-    // VERIFICATION: the October 27 11:30 spike body, 768x1344.
+    // VERIFICATION: the October 27 11:30 spike body, 768x1344. The December 23 13:01 Microdrama run
+    // (TASKS B42) measured 4 to 5 credits for a single still from a reference sheet, and the same for
+    // one text-guided edit (refine_still), by whole-credit balance readings.
     verifiedAspectRatios: ["9:16"],
-    costHint: "About 6 credits at 768x1344.",
+    costHint: "About 4 to 5 credits a still or one text-guided edit (December 23, 2026); about 6 at 768x1344 on October 27.",
     ceilingUsd: 0.05,
     defaults: { width: 768, height: 1344 },
   },
@@ -46,9 +49,11 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     title: "Qwen Image Edit 2511, two references, on Comfy Cloud",
     verified: "2026-10-26",
     // VERIFICATION: 9:16 from the October 26 spike composite (768x1344); 16:9 from the December 10
-    // F14 still (1344x768, the sheet and the product).
+    // F14 still (1344x768, the sheet and the product). The December 23 13:01 Microdrama run (TASKS
+    // B42) made two people in one still from their two reference sheets, about 5.5 credits a
+    // candidate at 768x1344, and two reference sheets at about 6 each.
     verifiedAspectRatios: ["9:16", "16:9"],
-    costHint: "About 7 credits at 768x1344.",
+    costHint: "About 5.5 credits a still at 768x1344 and about 6 a reference sheet (December 23, 2026).",
     ceilingUsd: 0.05,
     defaults: { width: 768, height: 1344 },
   },
@@ -232,12 +237,22 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   // so about 5.7 for 121: under half the spike's dearest rate, from one recording whose per-job cost
   // was not read. Cloud bills GPU time and the first segment took twice as long as the others, so the
   // ceiling stays at 0.09 USD until more runs show the spike's rate was the outlier.
+  //
+  // The December 23 13:01 Microdrama run through the app (TASKS B42) made a beat's clip from its
+  // read four times at 576x1024: clips of 71, 76, and 61 frames in one run each, and one 7.55 s read
+  // in two runs (61 and 121 frames) cut in its pause. By whole-credit balance readings: 8 credits for
+  // the 71-frame clip (about 0.11 a frame, so about 13.6 for 121 frames, still under the 18.9-credit
+  // ceiling) and 10 for episode 2's three runs of 61, 61, and 121 frames. The 76-frame clip was read
+  // together with a b-roll clip by ltx-2.5-i2v (14 for the two), so it has no figure of its own. The
+  // ceiling stays.
   "ltx-2.5-a2v": {
     title: "LTX 2.5 audio to video on Comfy Cloud",
+    // The first logged run's date, as every recipe here keeps; later runs are noted above.
     verified: "2026-12-22",
-    // VERIFICATION: the December 22 13:01 recording from a read, 576x1024.
+    // VERIFICATION: the December 22 13:01 recording from a read and the December 23 13:01 beat clips
+    // from their reads (one run, and two), 576x1024.
     verifiedAspectRatios: ["9:16"],
-    costHint: "About 13 credits for three runs of 121, 73, and 81 frames at 576x1024 (December 22, 2026), so about 5.7 for a full 121-frame run. Reserves up to 0.09 USD (18.9 credits) a run.",
+    costHint: "About 8 credits for a 71-frame clip and 10 for three runs of 61, 61, and 121 frames at 576x1024 (December 23, 2026); 13 for three on December 22. Reserves up to 0.09 USD (18.9 credits) a run.",
     ceilingUsd: 0.09,
     fitImages: true,
     defaults: { width: 576, height: 1024, length: 121 },
@@ -287,7 +302,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     title: "LTX 2.5 image to video on Comfy Cloud",
     verified: "2026-10-26",
     // VERIFICATION: 9:16 from the October 26 spike and every later LTX row (576x1024); 16:9 from the
-    // December 10 F14 clip (1024x576).
+    // December 10 F14 clip (1024x576). The December 23 B42 b-roll clip (73 frames at 576x1024) was
+    // read together with a 76-frame ltx-2.5-a2v clip, 14 credits for the two, so its hint is unchanged.
     verifiedAspectRatios: ["9:16", "16:9"],
     costHint: "About 10 credits for 121 frames at 576x1024 with audio.",
     ceilingUsd: 0.08,
@@ -680,7 +696,8 @@ export const DEFAULT_RECIPE_IDS: Partial<Record<Capability, { primary: string; s
  *
  * `read_recording` is the talking recording made from an approved read (A41): LTX 2.5 audio to video,
  * chosen by the B40 spike for following a long read in segments, verified through the app on
- * December 22, 2026 (B41).
+ * December 22, 2026 (B41). The same recipe made a Microdrama beat's clip from its read on December
+ * 23, 2026 (B42), in one run and in two.
  */
 export const DEFAULT_PURPOSE_RECIPE_IDS: Partial<Record<RecipeTag, string>> = { read_recording: "ltx-2.5-a2v" };
 

@@ -30,6 +30,11 @@
  * paragraphs, with a pause of 0.53 to 0.71 s at every paragraph break; 0.47 credits each as Router
  * reported, equal to the live quote. At that rate a 60 s read is about 2.6 credits, so the ceiling
  * stands.
+ *
+ * Run again through the app on December 23, 2026 (docs/VERIFICATION.md, 13:01; TASKS B42), in a
+ * second stock voice: five one-line reads for a Microdrama's beats, three in Sarah and two in Adrian,
+ * MP3 mono at 44.1 kHz, 1.85 to 7.55 s, under 0.5 credits together (live quotes of 0.09 to 0.36
+ * each). The verified date stays the first run's.
  * @packageDocumentation
  */
 import { type RouterRecipe, RouterRecipeSchema } from "@creator-lab/core/catalog";
@@ -45,8 +50,8 @@ export interface StockVoice {
 }
 
 /**
- * Fish Audio's stock voices this repository has run (the December 17 comparison and B40), by their
- * Fish ids. Only these two: other presets are not listed until their ids are read from Fish.
+ * Fish Audio's stock voices this repository has run (the December 17 comparison and B40; both
+ * through the app on December 23, 2026, B42), by their Fish ids. Only these two: other presets are not listed until their ids are read from Fish.
  */
 export const FISH_STOCK_VOICES: readonly StockVoice[] = Object.freeze([
   Object.freeze({ provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" }),
@@ -59,7 +64,8 @@ export const FISH_S3_PRO_RECIPE: RouterRecipe = RouterRecipeSchema.parse({
   title: "Fish Audio S3 Pro voice on Comfy Router",
   capability: "text_to_speech",
   openWeights: false,
-  // VERIFICATION: the December 22 13:01 run through the app (two reads in Sarah; B35).
+  // VERIFICATION: the December 22 13:01 run through the app (two reads in Sarah; B35), and the
+  // December 23 13:01 Microdrama run (reads in Sarah and Adrian; B42).
   verified: "2026-12-22",
   costHint: "0.47 credits for an 11 s four-line read through the app (December 22, 2026), as Router reported; about 0.15 a line. Reserves 0.02 USD (4.2 credits), 1.5 times a 60 s read.",
   ceilingUsd: 0.02,
