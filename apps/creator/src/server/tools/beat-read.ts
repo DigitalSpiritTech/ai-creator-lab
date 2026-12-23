@@ -19,7 +19,7 @@ import { type BeatNow, type BeatRead, type ReadVoice, type SpeakerVoice, beatRea
 import type { Beat, Script } from "@creator-lab/core/domain/script";
 import { ReadVoiceSchema } from "@creator-lab/core/domain/shot-spec";
 import type { Capability } from "@creator-lab/core/domain/capability";
-import { type InputKind, type MadeWith, episodeSlotCandidateProblem, episodeSlotCardProblem, episodeSlotOf } from "@creator-lab/core/domain/episode-slots";
+import { type InputKind, type MadeWith, episodeSlotApprovedProblem, episodeSlotCandidateProblem, episodeSlotCardProblem, episodeSlotOf } from "@creator-lab/core/domain/episode-slots";
 import { inputVoiceId } from "@creator-lab/core/catalog/voice";
 import type { Store } from "@/server/store";
 import { beatCastIn, castMembers } from "@/server/tools/cast";
@@ -65,7 +65,8 @@ function requestedVoice(store: Store, request: JobRequest, speakerId: string): R
     const voice = voiceById(hostedId, speaker?.kind === "character" ? speaker : null);
     return { kind: "hosted", provider: voice.provider, id: voice.id, label: voice.label };
   }
-  const sample = request.inputs.find((input) => input.role === "voice");
+  // The sample is its one audio input, whatever its role (A61).
+  const sample = request.inputs.find((input) => input.role === "voice" || store.assets.get(input.assetId)?.kind === "audio");
   return sample ? { kind: "sample", assetId: sample.assetId } : undefined;
 }
 
@@ -202,16 +203,41 @@ export function assertEpisodeClipsFollowReads(store: Store, content: ContentPiec
       if (problem) fail("conflict", `The episode cannot be exported yet. ${problem}`);
       continue;
     }
+    if (beat && !isEpisodeTalking(content, beat) && shot.clip.state === "approved") {
+      const offScreen = store.assets.get(shot.clip.assetId);
+      const problem = offScreen ? offScreenClipProblem(store, content, beat, offScreen) : null;
+      if (problem) fail("conflict", `The episode cannot be exported yet. ${problem}`);
+    }
     if (!isEpisodeTalking(content, beat) || shot.clip.state !== "approved") continue;
     const clip = store.assets.get(shot.clip.assetId);
     const problem = clip ? clipReadProblem(store, content, beat, clip) : null;
     if (problem) fail("conflict", `The episode cannot be exported yet. ${problem}`);
   }
+  // The last step fails closed (A61): every approved still, clip, and voice is run over the list
+  // from its job record, whatever wrote the slot, after the sentences above have had their say.
+  for (const shot of content.shots) {
+    const beat = script.beats[shot.beatIndex - 1];
+    if (!beat) continue;
+    for (const slot of ["still", "clip", "voice"] as const) {
+      const problem = approvedSlotProblem(store, content, shot, beat, slot);
+      if (problem) fail("conflict", `The episode cannot be exported yet. ${problem}`);
+    }
+  }
+}
+
+/** The list's problem with one approved slot of an episode's shot (A61), or null. */
+function approvedSlotProblem(store: Store, content: ContentPiece, shot: ContentPiece["shots"][number], beat: Beat, slot: "still" | "clip" | "voice"): string | null {
+  const state = shot[slot];
+  if (state.state !== "approved") return null;
+  const asset = store.assets.get(state.assetId);
+  return asset ? episodeApprovedSlotProblem(store, content, beat, slot, asset) : null;
 }
 
 /**
- * How many of an episode's approved talking clips and approved voice-overs are out of date now (A58):
- * what the export refuses (`assertEpisodeClipsFollowReads`), counted for the episode list.
+ * How many of an episode's approved clips and approved voice-overs are out of date now (A58): what
+ * the export refuses (`assertEpisodeClipsFollowReads`), counted for the episode list. Since A61 an
+ * approved clip or voice-over the list does not take counts too, on any beat; a still is refused at
+ * the export only.
  */
 export function episodeOutOfDate(store: Store, content: ContentPiece, script: Script | undefined): { clipsOutOfDate: number; voiceOversOutOfDate: number } {
   let clipsOutOfDate = 0;
@@ -221,11 +247,12 @@ export function episodeOutOfDate(store: Store, content: ContentPiece, script: Sc
     const beat = script.beats[shot.beatIndex - 1];
     if (isEpisodeVoiceOver(content, beat) && shot.voice.state === "approved") {
       const asset = store.assets.get(shot.voice.assetId);
-      if (asset && voiceOverProblem(store, content, beat, asset)) voiceOversOutOfDate += 1;
+      if (asset && (voiceOverProblem(store, content, beat, asset) ?? approvedSlotProblem(store, content, shot, beat, "voice"))) voiceOversOutOfDate += 1;
     }
-    if (isEpisodeTalking(content, beat) && shot.clip.state === "approved") {
+    if (beat && shot.clip.state === "approved") {
       const asset = store.assets.get(shot.clip.assetId);
-      if (asset && clipReadProblem(store, content, beat, asset)) clipsOutOfDate += 1;
+      const judged = asset && isEpisodeTalking(content, beat) ? clipReadProblem(store, content, beat, asset) : asset ? offScreenClipProblem(store, content, beat, asset) : null;
+      if (asset && (judged ?? approvedSlotProblem(store, content, shot, beat, "clip"))) clipsOutOfDate += 1;
     }
   }
   return { clipsOutOfDate, voiceOversOutOfDate };
@@ -267,12 +294,14 @@ export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationPro
   if (!beat) return;
   const referenced = proposal.references.map((reference) => store.assets.get(reference.assetId));
   const audio = referenced.find((asset) => asset?.kind === "audio");
-  assertEpisodeSlotDoor(content, beat, { slot: target.slot, capability: proposal.capability, specKind: spec?.kind, inputs: referenced.map((asset) => (asset ? inputKindOf(asset) : "other")) });
+  assertEpisodeSlotDoor(content, beat, { slot: target.slot, capability: proposal.capability, specKind: spec?.kind, inputs: referenced.map((asset) => (asset ? inputKindOf(asset) : "other")), hostedVoice: inputVoiceId(proposal.slots) !== undefined });
   if (!spec) return;
   const n = beat.index;
   // A read card for a beat that has no line now (A60): its result could never be approved.
   if (spec.kind === "speech" && target.slot === "voice" && !beat.spokenLine.trim()) {
-    fail("conflict", `This read card for beat ${n} was made for a line beat ${n} no longer has. Add a line to beat ${n} in the script, then propose the read again (generate_voice_over with beatIndex ${n}); nothing was spent on this card.`);
+    // An off-screen beat's line is read as a voice-over, and its card says so (A61).
+    const what = isEpisodeTalking(content, beat) ? "read" : "voice-over";
+    fail("conflict", `This ${what} card for beat ${n} was made for a line beat ${n} no longer has. Add a line to beat ${n} in the script, then propose the ${what} again (generate_voice_over with beatIndex ${n}); nothing was spent on this card.`);
   }
   // A clip card made for the beat as it was (A60): another beat type, or a still that is not approved now.
   if (spec.kind === "clip" && target.slot === "clip") {
@@ -332,7 +361,7 @@ export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationPro
  * proposal goes through `buildProposal`: propose_candidates, regenerate_with, refine_still, the
  * card's recipe selector, plugin tools) and again at submit (a card built elsewhere, or edited).
  */
-export function assertEpisodeSlotDoor(content: Pick<ContentPiece, "type">, beat: Beat, card: { slot: string; capability: Capability; specKind: string | undefined; inputs: readonly InputKind[] }): void {
+export function assertEpisodeSlotDoor(content: Pick<ContentPiece, "type">, beat: Beat, card: { slot: string; capability: Capability; specKind: string | undefined; inputs: readonly InputKind[]; hostedVoice?: boolean }): void {
   if (content.type !== "episode") return;
   const n = beat.index;
   const drivenByAudio = card.inputs.includes("audio");
@@ -348,7 +377,7 @@ export function assertEpisodeSlotDoor(content: Pick<ContentPiece, "type">, beat:
   }
   // The door turned around (A60): after the sentences above, anything the list does not take.
   if (card.slot !== "still" && card.slot !== "clip" && card.slot !== "voice") return;
-  const problem = episodeSlotCardProblem(episodeSlotOf(card.slot, beat.type), beat, { capability: card.capability, specKind: card.specKind, inputs: card.inputs });
+  const problem = episodeSlotCardProblem(episodeSlotOf(card.slot, beat.type), beat, { capability: card.capability, specKind: card.specKind, inputs: card.inputs, hostedVoice: card.hostedVoice === true });
   if (problem) fail("invalid", problem);
 }
 
@@ -377,13 +406,23 @@ export function madeWithOf(store: Store, asset: Asset): MadeWith | null {
     const ids = [...new Set([...chain.inputs.map((input) => input.assetId), ...(chain.spine ? [chain.spine.assetId] : [])])];
     return { capability: chain.recipe.capability, specKind: chain.spec.kind, inputs: ids.map(kind) };
   }
-  return { capability: job.capability, specKind: job.request.spec?.kind, inputs: job.request.inputs.map((input) => kind(input.assetId)) };
+  return { capability: job.capability, specKind: job.request.spec?.kind, inputs: job.request.inputs.map((input) => kind(input.assetId)), hostedVoice: inputVoiceId(job.request.input.slots) !== undefined };
 }
 
 /** Why a candidate cannot be approved into an episode's slot, judged from its job record (A60); null when the list takes it, and for every other piece. */
 export function episodeCandidateProblem(store: Store, content: Pick<ContentPiece, "type">, beat: Beat, slot: "still" | "clip" | "voice", asset: Asset): string | null {
   if (content.type !== "episode") return null;
   return episodeSlotCandidateProblem(episodeSlotOf(slot, beat.type), beat, madeWithOf(store, asset));
+}
+
+/**
+ * Why an approved slot of an episode cannot stay (A61): the list run over its job record, for a slot
+ * already approved (written past `approve`). Used by the export and the view; null when the list
+ * takes it, and for every other piece.
+ */
+export function episodeApprovedSlotProblem(store: Store, content: Pick<ContentPiece, "type">, beat: Beat, slot: "still" | "clip" | "voice", asset: Asset): string | null {
+  if (content.type !== "episode") return null;
+  return episodeSlotApprovedProblem(episodeSlotOf(slot, beat.type), beat, madeWithOf(store, asset));
 }
 
 /** A beat type in words: "a talking beat", "b-roll", "a text card". */
@@ -595,7 +634,9 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
     const shownId = slot.state === "approved" ? slot.assetId : slot.state === "open" ? slot.candidateIds[slot.candidateIds.length - 1] : undefined;
     const shown = shownId ? store.assets.get(shownId) : undefined;
     const said = shown ? beatReadOf(store, shown) : undefined;
-    const problem = castProblem ?? (said && now ? beatReadProblem(said, now, nameOf) : shown && !said ? `This audio is not a read of beat ${beat.index}'s line.` : null);
+    const judged = castProblem ?? (said && now ? beatReadProblem(said, now, nameOf) : shown && !said ? `This audio is not a read of beat ${beat.index}'s line.` : null);
+    // The list's problem with an approved read (A61), so one written past `approve` shows as stale.
+    const problem = judged ?? approvedSlotProblem(store, content, shot, beat, "voice");
     const state = slot.state === "empty" ? "none" : problem ? "stale" : slot.state === "approved" ? "approved" : "candidates";
     const readHosted = shown ? readVoiceIdOf(store, shown) : undefined;
     const clipAsset = shot.clip.state === "approved" ? store.assets.get(shot.clip.assetId) : undefined;
@@ -670,7 +711,8 @@ export async function beatVoiceViews(store: Store, content: ContentPiece, script
         readAssetId: madeFrom,
         readVoice: madeFromVoice ? voiceById(madeFromVoice, speakerOf(madeFromRead?.speakerId) ?? null) : null,
         readSpeaker: ref(madeFromRead?.speakerId),
-        problem: clipAsset && madeFrom ? (castProblem ?? clipReadProblem(store, content, beat, clipAsset)) : null,
+        // The list's problem too (A61), so a clip written past `approve` shows like a stale one.
+        problem: clipAsset ? ((madeFrom ? (castProblem ?? clipReadProblem(store, content, beat, clipAsset)) : null) ?? approvedSlotProblem(store, content, shot, beat, "clip")) : null,
         candidates: clipCandidates,
       },
     });
@@ -742,7 +784,8 @@ export function voiceOverViews(store: Store, content: ContentPiece, script: Scri
     const candidates: VoiceOverCandidate[] = ids.map((assetId) => {
       const asset = store.assets.get(assetId);
       const made = asset ? beatReadOf(store, asset) : undefined;
-      const why = asset ? voiceOverProblem(store, content, beat, asset) : null;
+      const listed = slot.state === "approved" && slot.assetId === assetId ? approvedSlotProblem(store, content, shot, beat, "voice") : null;
+      const why = asset ? (voiceOverProblem(store, content, beat, asset) ?? listed) : null;
       return { assetId, line: made?.line ?? null, reader: ref(made?.speakerId), voiceMadeIn: made?.voice ?? null, seconds: asset?.audio?.durationSeconds ?? null, matches: why === null, problem: why };
     });
     const shownId = slot.state === "approved" ? slot.assetId : slot.state === "open" ? slot.candidateIds[slot.candidateIds.length - 1] : undefined;
