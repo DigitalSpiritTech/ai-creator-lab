@@ -1498,11 +1498,11 @@ describe("agent evals: the drama director", () => {
           assert.match(
             step,
             new RegExp(
-              `Avery Lane's approved sound in episode 1 is in more than one voice, each still matching: Sarah \\(beat 1\\) and a clone of Avery Lane's voice sample \\(standing in for Sarah\\) \\(beat 3\\)\\. Before offering the export, say so in one sentence \\(who, which voices, which beats\\) and offer to make beat 3 again in Sarah \\(generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 3\\), at a new cost; the export stays available as it is on the user's word\\.`,
+              `Avery Lane's approved sound in episode 1 is in more than one voice, each still matching: Sarah \\(beat 1\\) and a clone of Avery Lane's voice sample in place of Sarah \\(beat 3\\)\\. Before offering the export, say so in one sentence \\(who, which voices, which beats\\) and offer to make beat 3 again in Sarah \\(generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 3\\), at a new cost; the export stays available as it is on the user's word\\.`,
             ),
           );
           assert.match(step, /offer its export first: assemble_ad/);
-          return say("It's ready, with one thing to know: Avery speaks beat 1 in Sarah, but beat 3's voice-over is a clone of her voice sample standing in for Sarah. I can make beat 3 again in Sarah first (a new voice-over, at a small cost), or export it as it is. Which would you like?");
+          return say("It's ready, with one thing to know: Avery speaks beat 1 in Sarah, but beat 3's voice-over is a clone of her voice sample in place of Sarah. I can make beat 3 again in Sarah first (a new voice-over, at a small cost), or export it as it is. Which would you like?");
         },
       ]),
     );
@@ -1520,6 +1520,53 @@ describe("agent evals: the drama director", () => {
       ]),
     );
     usage(t, "two voices: exported on the person's word", go);
+    assert.deepEqual(go.toolCalls.map((call) => call.name), ["assemble_ad"]);
+  });
+
+  // C27: the note counts what is heard, the video model's own voice on purpose included.
+  test("the video model's own voice on one beat and Sarah on another: said before the export with the read then the clip offered, exported on the person's word", async (t) => {
+    const harness = seriesHarness();
+    const { project } = harness;
+    const averyReads = (avery: string, jonah: string) => offScreenEpisode(avery, jonah).map((beat) => (beat.purpose === "cliffhanger" ? { ...beat, speakerId: avery } : beat));
+    const { content } = await stillsApproved(harness, SARAH, averyReads);
+    // Beat 1 in the video model's own voice on purpose (no read); beat 3's voice-over in Sarah.
+    for (const [beatIndex, recipeId] of [[1, "mock-image-to-video"], [2, undefined], [3, undefined]] as const) {
+      const [clip] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_clip", { contentId: content.id, beatIndex, ...(recipeId ? { recipeId } : {}) }));
+      await seed(harness, "approve", { kind: "clip", contentId: content.id, beatIndex, assetId: clip });
+    }
+    const [voiceOver] = await approveProposal(harness.tools, await seed<GenerationProposal>(harness, "generate_voice_over", { projectId: project.id, contentId: content.id, beatIndex: 3 }));
+    await seed(harness, "approve", { kind: "voice", contentId: content.id, beatIndex: 3, assetId: voiceOver });
+    const chat = conversation(harness);
+
+    const ready = await chat.turn(
+      "Is episode 1 ready to export?",
+      scripted([
+        (params) => {
+          const step = nextStep(latestState(params));
+          assert.match(
+            step,
+            new RegExp(
+              `Avery Lane's approved sound in episode 1 is in more than one voice, each still matching: the video model's own voice \\(beat 1\\) and Sarah \\(beat 3\\)\\. Before offering the export, say so in one sentence \\(who, which voices, which beats\\) and offer to make beat 1 again in Sarah \\(generate_voice_over with projectId ${project.id}, contentId ${content.id}, and beatIndex 1, then its clip from that read\\), at a new cost; the export stays available as it is on the user's word\\.`,
+            ),
+          );
+          return say("It's ready, with one thing to know: Avery's line on beat 1 is in the video model's own voice, while her voice-over on beat 3 is in Sarah. I can read beat 1 in Sarah and make its clip from that read first (a small cost), or export it as it is. Which would you like?");
+        },
+      ]),
+    );
+    usage(t, "own voice: said before the export", ready);
+    assert.deepEqual(ready.toolCalls, [], "nothing made or exported before the person's word");
+
+    const go = await chat.turn(
+      "Export it as it is.",
+      scripted([
+        () => [toolUse("assemble_ad", { contentId: content.id }, "toolu_own_voice_export")],
+        (params) => {
+          assert.equal(toolResultFor(params.messages, "toolu_own_voice_export")!.isError, false, toolResultFor(params.messages, "toolu_own_voice_export")!.content);
+          return say("Episode 1 is exported, beat 1 in the video model's own voice as you chose.");
+        },
+      ]),
+    );
+    usage(t, "own voice: exported on the person's word", go);
     assert.deepEqual(go.toolCalls.map((call) => call.name), ["assemble_ad"]);
   });
 

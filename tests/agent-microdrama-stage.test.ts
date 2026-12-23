@@ -474,7 +474,7 @@ describe("the drama director's stage", () => {
     const done = beatThree({ state: "approved", assetId: A, candidateIds: [A], voiceLabel: "Sarah", voiceMadeIn: SARAH, candidates: [voiceOverCandidate(A, true)] });
     assert.match(stage({ documents, contents: allDone(), voiceOvers: done }).state.join("\n"), /3\. broll\/cliffhanger, .*voice-over approved, read by Avery Lane in Sarah/);
     const unnamed = beatThree({ readerNamed: false, state: "approved", assetId: A, candidateIds: [A], voiceLabel: "Avery Lane's cloned voice", voiceMadeIn: { kind: "sample", assetId: B }, candidates: [voiceOverCandidate(A, true, { kind: "sample", assetId: B } as never)] });
-    assert.match(stage({ documents, contents: allDone(), voiceOvers: unnamed }).state.join("\n"), /voice-over approved, read by Avery Lane \(the beat names no speaker: the project's first character\) in Avery Lane's cloned voice/);
+    assert.match(stage({ documents, contents: allDone(), voiceOvers: unnamed }).state.join("\n"), /voice-over approved, read by Avery Lane \(the beat names no speaker: the project's first character\) in a clone of Avery Lane's voice sample/);
     const none = stage({ documents, contents: episode([[approved(A), approved(A), approved(C)], [approved(A), approved(A), empty], [approved(A), approved(A), empty]]), cast: [ready(AVERY, "Avery Lane", "Sarah")], voiceOvers: beatThree({}) });
     assert.match(none.state.join("\n"), /voice-over empty, read by Avery Lane in Sarah/);
     assert.equal(none.stepId, "voice");
@@ -506,7 +506,8 @@ describe("the drama director's stage", () => {
   test("an episode's read, voice-over, and talking clip never go through propose_candidates; what it is still for in a series", () => {
     assert.match(MICRODRAMA_SYSTEM_PROMPT, /Never use propose_candidates for an episode's read, voice-over, or talking clip \(the server refuses those cards\): generate_voice_over and generate_clip make them, with beatIndex, and a beat's clip carries only that beat's approved read, never another beat's or another character's\./);
     const describe = (name: string) => agentTools("episode").find((tool) => tool.name === name)!.description ?? "";
-    assert.match(describe("propose_candidates"), /In a series it never makes a beat's read or voice-over \(generate_voice_over\) or a talking beat's clip from a read or any audio \(generate_clip\): the server refuses those cards\. It is still for what the user asks for in their own prompt: a beat's still \(compose_still is the usual way\), a b-roll or text-card clip, a talking clip in the video model's own voice \(no audio reference\), and loose images such as a series poster\./);
+    assert.match(describe("propose_candidates"), /In a series it never makes a beat's read or voice-over \(generate_voice_over\) or a talking beat's clip from a read or any audio \(generate_clip\): the server refuses those cards\. It is still for what the user asks for in their own prompt: a beat's still from text or images \(compose_still is the usual way\), a clip from images alone \(image to video, or first and last frames; on a talking beat that is the video model's own voice\), and loose images such as a series poster\. An episode's slot never takes text to video, references to video, an upscale, or a video as input\./);
+    assert.match(describe("extract_voice_sample"), /In a series, pass characterId; a clip must be of a beat that character speaks \(another character's beat, b-roll, a text card, or a loose clip is refused\)\./);
     assert.doesNotMatch(agentTools("ad").find((tool) => tool.name === "propose_candidates")!.description ?? "", /In a series/, "the Ad's text is its own");
   });
 
@@ -537,13 +538,13 @@ describe("the drama director's stage", () => {
     const lines = result.guidance.split("\n");
     assert.equal(
       lines[0],
-      `Avery Lane's approved sound in episode 1 is in more than one voice, each still matching: a clone of Avery Lane's voice sample (standing in for Sarah) (beat 1) and Sarah (beat 3). Before offering the export, say so in one sentence (who, which voices, which beats) and offer to make beat 1 again in Sarah (generate_voice_over with projectId ${project.id}, contentId ${CONTENT}, and beatIndex 1, then its clip), at a new cost; the export stays available as it is on the user's word.`,
+      `Avery Lane's approved sound in episode 1 is in more than one voice, each still matching: a clone of Avery Lane's voice sample in place of Sarah (beat 1) and Sarah (beat 3). Before offering the export, say so in one sentence (who, which voices, which beats) and offer to make beat 1 again in Sarah (generate_voice_over with projectId ${project.id}, contentId ${CONTENT}, and beatIndex 1, then its clip from that read), at a new cost; the export stays available as it is on the user's word.`,
     );
     assert.match(lines[1], /offer its export first: assemble_ad/);
     // The voice kept is the one a new read would be made in: with Sarah unable to run here, the clone is kept and beat 3 is made again.
     const clonesHere: AssistantCastMember = { ...ready(AVERY, "Avery Lane", "Sarah"), voice: { ...ready(AVERY, "Avery Lane", "Sarah").voice, wouldRead: { source: "sample", hosted: { provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" }, sampleAssetId: B, recipeId: "mock-voice-clone", recipeTitle: "Mock clone", note: null } } };
     const kept = stage({ documents, contents: allDone(), cast: [clonesHere], beatVoices: read, voiceOvers: voiceOver });
-    assert.match(kept.guidance, /offer to make beat 3 again in a clone of Avery Lane's voice sample \(standing in for Sarah\) \(generate_voice_over with projectId [^)]*beatIndex 3\)/);
+    assert.match(kept.guidance, /offer to make beat 3 again in a clone of Avery Lane's voice sample in place of Sarah \(generate_voice_over with projectId [^)]*beatIndex 3\)/);
     // One voice throughout: no word.
     const same = beatThree({ ...voiceOver![CONTENT][0], voiceMadeIn: standIn, voiceLabel: "Avery Lane's cloned voice" });
     assert.doesNotMatch(stage({ documents, contents: allDone(), cast: [ready(AVERY, "Avery Lane", "Sarah")], beatVoices: read, voiceOvers: same }).guidance, /more than one voice/);

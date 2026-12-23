@@ -270,7 +270,11 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
     ].join(" "),
     propose_candidates: [
       AGENT_TOOL_DESCRIPTIONS.propose_candidates,
-      "In a series it never makes a beat's read or voice-over (generate_voice_over) or a talking beat's clip from a read or any audio (generate_clip): the server refuses those cards. It is still for what the user asks for in their own prompt: a beat's still (compose_still is the usual way), a b-roll or text-card clip, a talking clip in the video model's own voice (no audio reference), and loose images such as a series poster.",
+      "In a series it never makes a beat's read or voice-over (generate_voice_over) or a talking beat's clip from a read or any audio (generate_clip): the server refuses those cards. It is still for what the user asks for in their own prompt: a beat's still from text or images (compose_still is the usual way), a clip from images alone (image to video, or first and last frames; on a talking beat that is the video model's own voice), and loose images such as a series poster. An episode's slot never takes text to video, references to video, an upscale, or a video as input.",
+    ].join(" "),
+    extract_voice_sample: [
+      AGENT_TOOL_DESCRIPTIONS.extract_voice_sample,
+      "In a series, pass characterId; a clip must be of a beat that character speaks (another character's beat, b-roll, a text card, or a loose clip is refused).",
     ].join(" "),
     archive_library_item: [
       AGENT_TOOL_DESCRIPTIONS.archive_library_item,

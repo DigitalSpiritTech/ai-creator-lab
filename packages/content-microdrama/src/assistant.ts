@@ -35,6 +35,10 @@
  * episode is said before the export, without blocking it. A read deleted everywhere leaves its clip
  * standing, so the stage does not send the user back to it.
  *
+ * C27: the two-voices note counts what is heard, as the Export tab does: a talking beat's clip in the
+ * video model's own voice on purpose, else its read, and an off-screen line's voice-over; a stand-in
+ * is named in the screen's words ("a clone of Avery Lane's voice sample in place of Sarah").
+ *
  * The read-then-clip guidance for talking beats (A48) lives in one place, {@link READ_THEN_CLIP}; its
  * tool texts are also what an MCP client reads for those two tools in a series (A51).
  * @packageDocumentation
@@ -300,10 +304,10 @@ function readText(slot: Slot, voice: AssistantBeatVoice | undefined): string {
   return `${state}${source}`;
 }
 
-/** A voice a read or voice-over was made in, in a few words: "Sarah", or "Avery Lane's cloned voice". */
+/** A voice a read or voice-over was made in, in the screen's words: "Sarah", or "a clone of Avery Lane's voice sample in place of Sarah". */
 function madeIn(voice: AssistantReadVoice | null, name: string | undefined): string | null {
   if (!voice) return null;
-  return voice.kind === "hosted" ? voice.label : `${name ?? "the reader"}'s cloned voice`;
+  return soundLabel([voice], name ?? "the reader");
 }
 
 /**
@@ -314,10 +318,10 @@ function madeIn(voice: AssistantReadVoice | null, name: string | undefined): str
 function voiceOverText(slot: Slot, entry: AssistantVoiceOver | undefined, cast: readonly AssistantCastMember[] | undefined): string {
   if (!entry) return `voice-over ${slotText(slot)}`;
   const reader = entry.reader ? `${entry.reader.name}${entry.readerNamed ? "" : " (the beat names no speaker: the project's first character)"}` : "no one (no character of the project reads it)";
-  const made = entry.voiceLabel ?? madeIn(entry.voiceMadeIn, entry.reader?.name);
+  const made = madeIn(entry.voiceMadeIn, entry.candidates.find((candidate) => candidate.assetId === entry.assetId)?.reader?.name ?? entry.reader?.name) ?? entry.voiceLabel;
   const member = cast?.find((candidate) => candidate.characterId === entry.reader?.characterId);
   const would = member?.voice.wouldRead;
-  const now = would?.source === "hosted" && would.hosted ? would.hosted.label : would?.source === "sample" ? `${member!.name}'s cloned voice` : null;
+  const now = would?.source === "hosted" && would.hosted ? would.hosted.label : would?.source === "sample" ? `a clone of ${member!.name}'s voice sample${would.hosted ? ` in place of ${would.hosted.label}` : ""}` : null;
   const earlier = entry.candidates.filter((candidate) => !candidate.matches && candidate.assetId !== entry.assetId).length;
   if (entry.state === "approved") return `voice-over approved, read by ${reader}${made ? ` in ${made}` : ""}`;
   if (entry.state === "stale") return `voice-over out of date (another line, reader, or voice)${made ? `, made in ${made}` : ""}; read now by ${reader}${now ? ` in ${now}` : ""}`;
@@ -705,42 +709,88 @@ function finished({ content, script }: Episode, view: AssistantView): boolean {
   });
 }
 
+/** A sound as a key: a hosted voice by provider and id, a clone by its sample (clones of one sample are one sound, stand-in or not: D31). */
+function soundKey(voice: AssistantReadVoice): string {
+  return voice.kind === "hosted" ? `hosted:${voice.provider}:${voice.id}` : `sample:${voice.assetId}`;
+}
+
+/**
+ * A group of sounds in the screen's words (`heard-voices.ts`, D31): the hosted voice's name, or "a
+ * clone of Avery Lane's voice sample", with "in place of Sarah" only when every clone in the group
+ * stood in for that same hosted voice.
+ */
+function soundLabel(voices: readonly AssistantReadVoice[], name: string): string {
+  const first = voices[0];
+  if (first.kind === "hosted") return first.label;
+  const standsIn = new Set(voices.map((voice) => (voice.kind === "sample" && voice.standsInFor ? `${voice.standsInFor.provider}:${voice.standsInFor.id}` : "")));
+  return standsIn.size === 1 && first.standsInFor ? `a clone of ${name}'s voice sample in place of ${first.standsInFor.label}` : `a clone of ${name}'s voice sample`;
+}
+
+const OWN_VOICE = "own";
+
 /**
  * A character's approved sound in one episode in more than one voice, every part matching (A58
- * leaves this open on purpose: a stand-in clone on one beat, the hosted voice on another). From
- * `voiceMadeIn` on approved reads and voice-overs, grouped by the sound (a hosted voice by provider
- * and id, a clone by its sample). The voice kept is the one a new read would be made in now (the
- * Cast's `wouldRead`), so making the others again brings them into it; else the most-used one. One
- * sentence per character, for before the export is offered; it does not block it. Empty when none.
+ * leaves this open on purpose). It counts what is heard, state for state as the Export tab
+ * (`apps/creator/src/lib/client/heard-voices.ts`): a talking beat's approved clip in the video
+ * model's own voice on purpose (`clip.fromRead` false, no problem, and the speaker has a voice), even
+ * with a read approved on the beat, else its approved read's `voiceMadeIn`; an off-screen line's
+ * approved voice-over, by the reader it was made for. Out-of-date items are left out: they block the
+ * export on their own. The voice to bring the others into is the one a new read would be made in
+ * now (the Cast's `wouldRead`), since making a beat again gives that voice; without it, the most-used
+ * voice other than the model's own. An own-voice beat is offered its clip from the approved read when
+ * that read is in the voice kept, else the read and then the clip. One sentence per character, for
+ * before the export is offered; it never blocks it. Empty when none.
  */
 function mixedVoices(episode: Episode, view: AssistantView, projectId: string): string {
   const { content } = episode;
-  type Part = { key: string; label: string; beats: { beat: number; talking: boolean }[] };
+  type Heard = { beat: number; talking: boolean; read: AssistantReadVoice | null };
+  type Part = { key: string; voices: AssistantReadVoice[]; heard: Heard[] };
   const byCharacter = new Map<string, { name: string; parts: Map<string, Part> }>();
-  const add = (who: { characterId: string; name: string } | null | undefined, voice: AssistantReadVoice | null, beat: number, talking: boolean) => {
-    if (!who || !voice) return;
-    const key = voice.kind === "hosted" ? `hosted:${voice.provider}:${voice.id}` : `sample:${voice.assetId}`;
-    const label = voice.kind === "hosted" ? voice.label : `a clone of ${who.name}'s voice sample${voice.standsInFor ? ` (standing in for ${voice.standsInFor.label})` : ""}`;
+  const hear = (who: { characterId: string; name: string } | null | undefined, key: string, voice: AssistantReadVoice | null, heard: Heard) => {
+    if (!who) return;
     const character = byCharacter.get(who.characterId) ?? { name: who.name, parts: new Map<string, Part>() };
-    const part = character.parts.get(key) ?? { key, label, beats: [] };
-    part.beats.push({ beat, talking });
+    const part = character.parts.get(key) ?? { key, voices: [], heard: [] };
+    if (voice) part.voices.push(voice);
+    part.heard.push(heard);
     character.parts.set(key, part);
     byCharacter.set(who.characterId, character);
   };
-  for (const entry of view.beatVoices?.[content.id] ?? []) if (entry.read.state === "approved") add(entry.read.speaker ?? entry.speaker, entry.read.voiceMadeIn, entry.beatIndex, true);
-  for (const entry of view.voiceOvers?.[content.id] ?? []) if (entry.state === "approved") add(entry.reader, entry.voiceMadeIn, entry.beatIndex, false);
+  for (const entry of view.beatVoices?.[content.id] ?? []) {
+    const speaker = entry.read.speaker ?? entry.speaker;
+    const read = entry.read.state === "approved" ? entry.read.voiceMadeIn : null;
+    if (entry.clip.state === "approved" && !entry.clip.fromRead && !entry.clip.problem && entry.voice.source !== "none") hear(speaker, OWN_VOICE, null, { beat: entry.beatIndex, talking: true, read });
+    else if (read) hear(speaker, soundKey(read), read, { beat: entry.beatIndex, talking: true, read });
+  }
+  for (const entry of view.voiceOvers?.[content.id] ?? []) {
+    if (entry.state !== "approved" || !entry.voiceMadeIn) continue;
+    const reader = entry.candidates.find((candidate) => candidate.assetId === entry.assetId)?.reader ?? entry.reader;
+    hear(reader, soundKey(entry.voiceMadeIn), entry.voiceMadeIn, { beat: entry.beatIndex, talking: false, read: null });
+  }
   const sentences: string[] = [];
   for (const [characterId, { name, parts }] of byCharacter) {
     if (parts.size < 2) continue;
+    const all = [...parts.values()].map((part) => ({ ...part, label: part.key === OWN_VOICE ? "the video model's own voice" : soundLabel(part.voices, name), heard: part.heard.sort((a, b) => a.beat - b.beat) })).sort((a, b) => a.heard[0].beat - b.heard[0].beat);
     const would = view.cast?.find((member) => member.characterId === characterId)?.voice.wouldRead;
-    const wouldKey = would?.source === "hosted" && would.hosted ? `hosted:${would.hosted.provider}:${would.hosted.id}` : would?.source === "sample" && would.sampleAssetId ? `sample:${would.sampleAssetId}` : undefined;
-    const all = [...parts.values()].map((part) => ({ ...part, beats: part.beats.sort((a, b) => a.beat - b.beat) }));
-    const keep = all.find((part) => part.key === wouldKey) ?? [...all].sort((a, b) => b.beats.length - a.beats.length || a.beats[0].beat - b.beats[0].beat)[0];
-    const again = all.filter((part) => part !== keep).flatMap((part) => part.beats).sort((a, b) => a.beat - b.beat);
-    const voices = all.map((part) => `${part.label} (${beatList(part.beats.map((entry) => entry.beat))})`).join(" and ");
-    const how = again.map((entry) => `generate_voice_over with projectId ${projectId}, contentId ${content.id}, and beatIndex ${entry.beat}${entry.talking ? ", then its clip" : ""}`).join("; ");
+    const target =
+      would?.source === "hosted" && would.hosted
+        ? { key: `hosted:${would.hosted.provider}:${would.hosted.id}`, label: would.hosted.label }
+        : would?.source === "sample" && would.sampleAssetId
+          ? { key: `sample:${would.sampleAssetId}`, label: all.find((part) => part.key === `sample:${would.sampleAssetId}`)?.label ?? `a clone of ${name}'s voice sample${would.hosted ? ` in place of ${would.hosted.label}` : ""}` }
+          : (() => {
+              const most = all.filter((part) => part.key !== OWN_VOICE).sort((a, b) => b.heard.length - a.heard.length || a.heard[0].beat - b.heard[0].beat)[0];
+              return { key: most.key, label: most.label };
+            })();
+    const again = all.filter((part) => part.key !== target.key).flatMap((part) => part.heard).sort((a, b) => a.beat - b.beat);
+    const voices = all.map((part) => `${part.label} (${beatList(part.heard.map((entry) => entry.beat))})`).join(" and ");
+    const how = again
+      .map((entry) =>
+        entry.talking && entry.read && soundKey(entry.read) === target.key
+          ? `its clip from the approved read: generate_clip with contentId ${content.id} and beatIndex ${entry.beat}`
+          : `generate_voice_over with projectId ${projectId}, contentId ${content.id}, and beatIndex ${entry.beat}${entry.talking ? ", then its clip from that read" : ""}`,
+      )
+      .join("; ");
     sentences.push(
-      `${name}'s approved sound in episode ${episode.number} is in more than one voice, each still matching: ${voices}. Before offering the export, say so in one sentence (who, which voices, which beats) and offer to make ${beatList(again.map((entry) => entry.beat))} again in ${keep.label} (${how}), at a new cost; the export stays available as it is on the user's word.`,
+      `${name}'s approved sound in episode ${episode.number} is in more than one voice, each still matching: ${voices}. Before offering the export, say so in one sentence (who, which voices, which beats) and offer to make ${beatList(again.map((entry) => entry.beat))} again in ${target.label} (${how}), at a new cost; the export stays available as it is on the user's word.`,
     );
   }
   return sentences.join("\n");
