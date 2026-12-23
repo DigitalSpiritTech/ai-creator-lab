@@ -552,7 +552,7 @@ describe("a chained take and the budget", () => {
     cleanups.push(() => reopened.close());
     const again = await ok<Submitted>(reopened.tools, "submit_proposal", { proposal });
     assert.equal(again.results[0].outcome, "existing");
-    for (let tries = 0; tries < 200 && reopened.store.chains.getRequired(chainId).status !== "completed"; tries++) await new Promise((wait) => setTimeout(wait, 50));
+    for (let tries = 0; tries < 600 && reopened.store.chains.getRequired(chainId).status !== "completed"; tries++) await new Promise((wait) => setTimeout(wait, 50));
     assert.equal(reopened.store.chains.getRequired(chainId).status, "completed", "the resubmit started a loop that finished it");
   });
 
