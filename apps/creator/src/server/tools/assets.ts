@@ -19,7 +19,7 @@ import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
 import { assertReadMatches, assertRecordingMatches, pieceScript } from "@/server/tools/read";
-import { assertBeatReadMatches, beatNow, beatReadOf, characterName, clipReadProblem, isEpisodeTalking, isEpisodeVoiceOver, offScreenClipProblem, voiceOverProblem } from "@/server/tools/beat-read";
+import { assertBeatReadMatches, beatNow, beatReadOf, characterName, clipReadProblem, episodeCandidateProblem, isEpisodeTalking, isEpisodeVoiceOver, offScreenClipProblem, voiceOverProblem } from "@/server/tools/beat-read";
 import { defineTool } from "@/server/tools/registry";
 import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
 
@@ -108,7 +108,7 @@ export const approve = defineTool({
       const content = store.content.getRequired(input.contentId!);
       // An episode's talking beat (A48): a read of words, a speaker, or a voice (A53) the beat no
       // longer has is never approved, nor a clip made from another read than the beat's approved one.
-      const beat = content.type === "episode" && (input.kind === "voice" || input.kind === "clip") ? pieceScript(store, content).beats[input.beatIndex! - 1] : undefined;
+      const beat = content.type === "episode" ? pieceScript(store, content).beats[input.beatIndex! - 1] : undefined;
       const talking = !!beat && isEpisodeTalking(content, beat);
       // A b-roll or text-card beat's off-screen voice-over, judged the same way (A55).
       const voiceOver = input.kind === "voice" && !!beat && isEpisodeVoiceOver(content, beat);
@@ -130,6 +130,11 @@ export const approve = defineTool({
       // An off-screen beat's clip is never driven by audio (A59).
       if (beat && !talking && input.kind === "clip") {
         const problem = offScreenClipProblem(store, content, beat, asset);
+        if (problem) fail("invalid", problem);
+      }
+      // An episode's slot takes only what the app's tools make for it, judged from the job record (A60).
+      if (beat) {
+        const problem = episodeCandidateProblem(store, content, beat, input.kind, asset);
         if (problem) fail("invalid", problem);
       }
       // Another read approved: a clip made from the old one keeps its approval and is flagged (its

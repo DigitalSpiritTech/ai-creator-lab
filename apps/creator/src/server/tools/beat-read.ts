@@ -18,6 +18,8 @@ import { type CharacterItem, type ProviderVoice, ProviderVoiceSchema, libraryIte
 import { type BeatNow, type BeatRead, type ReadVoice, type SpeakerVoice, beatReadProblem, staleBeatCardMessage } from "@creator-lab/core/domain/read";
 import type { Beat, Script } from "@creator-lab/core/domain/script";
 import { ReadVoiceSchema } from "@creator-lab/core/domain/shot-spec";
+import type { Capability } from "@creator-lab/core/domain/capability";
+import { type InputKind, type MadeWith, episodeSlotCandidateProblem, episodeSlotCardProblem, episodeSlotOf } from "@creator-lab/core/domain/episode-slots";
 import { inputVoiceId } from "@creator-lab/core/catalog/voice";
 import type { Store } from "@/server/store";
 import { beatCastIn, castMembers } from "@/server/tools/cast";
@@ -263,9 +265,26 @@ export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationPro
   const script = pieceScript(store, content);
   const beat = script.beats[target.beatIndex - 1];
   if (!beat) return;
-  const audio = proposal.references.map((reference) => store.assets.get(reference.assetId)).find((asset) => asset?.kind === "audio");
-  assertEpisodeSlotDoor(content, beat, { slot: target.slot, capability: proposal.capability, specKind: spec?.kind, drivenByAudio: !!audio });
+  const referenced = proposal.references.map((reference) => store.assets.get(reference.assetId));
+  const audio = referenced.find((asset) => asset?.kind === "audio");
+  assertEpisodeSlotDoor(content, beat, { slot: target.slot, capability: proposal.capability, specKind: spec?.kind, inputs: referenced.map((asset) => (asset ? inputKindOf(asset) : "other")) });
   if (!spec) return;
+  const n = beat.index;
+  // A read card for a beat that has no line now (A60): its result could never be approved.
+  if (spec.kind === "speech" && target.slot === "voice" && !beat.spokenLine.trim()) {
+    fail("conflict", `This read card for beat ${n} was made for a line beat ${n} no longer has. Add a line to beat ${n} in the script, then propose the read again (generate_voice_over with beatIndex ${n}); nothing was spent on this card.`);
+  }
+  // A clip card made for the beat as it was (A60): another beat type, or a still that is not approved now.
+  if (spec.kind === "clip" && target.slot === "clip") {
+    if (spec.beat.type !== beat.type) {
+      fail("conflict", `This clip card for beat ${n} was made for ${typeWords(spec.beat.type)}, and beat ${n} is now ${typeWords(beat.type)}. Propose the clip again (generate_clip with beatIndex ${n}); nothing was spent on this card.`);
+    }
+    const shot = content.shots.find((entry) => entry.beatIndex === n);
+    const start = proposal.references.find((reference) => reference.role === "image1" || reference.role === "first");
+    if (start && (shot?.still.state !== "approved" || shot.still.assetId !== start.assetId)) {
+      fail("conflict", `This clip card for beat ${n} was made from a still that is not beat ${n}'s approved still now. Propose the clip again from the approved still (generate_clip with beatIndex ${n}); nothing was spent on this card.`);
+    }
+  }
   // A read says its beat's line as the script has it (A58): a read card's text edited into other
   // words would be judged as the line while it says something else.
   if (spec.kind === "speech" && target.slot === "voice" && proposal.promptEdited && words(proposal.prompt) !== words(spec.line)) {
@@ -313,19 +332,64 @@ export function assertBeatCardMatches(store: Store, proposal: Pick<GenerationPro
  * proposal goes through `buildProposal`: propose_candidates, regenerate_with, refine_still, the
  * card's recipe selector, plugin tools) and again at submit (a card built elsewhere, or edited).
  */
-export function assertEpisodeSlotDoor(content: Pick<ContentPiece, "type">, beat: Beat, card: { slot: string; capability: string; specKind: string | undefined; drivenByAudio: boolean }): void {
+export function assertEpisodeSlotDoor(content: Pick<ContentPiece, "type">, beat: Beat, card: { slot: string; capability: Capability; specKind: string | undefined; inputs: readonly InputKind[] }): void {
   if (content.type !== "episode") return;
   const n = beat.index;
+  const drivenByAudio = card.inputs.includes("audio");
   if (card.slot === "voice" && card.specKind !== "speech") {
     fail("invalid", `A voice for beat ${n} of an episode is made only from its line in its speaker's voice. Use generate_voice_over with beatIndex ${n} instead.`);
   }
-  const audio = card.capability === "speech_to_video" || card.drivenByAudio;
+  const audio = card.capability === "speech_to_video" || drivenByAudio;
   if (card.slot === "clip" && beat.type === "talking" && card.specKind !== "clip" && audio) {
     fail("invalid", `A talking clip for beat ${n} of an episode is made only from the beat's approved read. Use generate_clip with beatIndex ${n} instead.`);
   }
   if (card.slot === "clip" && beat.type !== "talking" && audio) {
     fail("invalid", `Beat ${n} of an episode is ${offScreenKind(beat)}, so its clip is made from its still and never driven by audio: its sound is the clip's own, with a line read as a voice-over mixed in at export. Use generate_clip with beatIndex ${n} instead.`);
   }
+  // The door turned around (A60): after the sentences above, anything the list does not take.
+  if (card.slot !== "still" && card.slot !== "clip" && card.slot !== "voice") return;
+  const problem = episodeSlotCardProblem(episodeSlotOf(card.slot, beat.type), beat, { capability: card.capability, specKind: card.specKind, inputs: card.inputs });
+  if (problem) fail("invalid", problem);
+}
+
+/** What an asset is as an input: an image (a still or a sheet), audio, a video, or anything else. */
+export function inputKindOf(asset: Pick<Asset, "kind">): InputKind {
+  if (asset.kind === "image" || asset.kind === "sheet") return "image";
+  if (asset.kind === "audio" || asset.kind === "video") return asset.kind;
+  return "other";
+}
+
+/**
+ * How a candidate was made, from its job record (A60): a chained recording's capability, spec, and
+ * inputs with its voice recording, else its job's. Null for an asset with no job record (an upload,
+ * an import, a copy) or whose job is gone.
+ */
+export function madeWithOf(store: Store, asset: Asset): MadeWith | null {
+  if (asset.provenance.source !== "generated") return null;
+  const job = store.jobs.get(asset.provenance.jobId);
+  if (!job) return null;
+  const kind = (id: string): InputKind => {
+    const found = store.assets.get(id);
+    return found ? inputKindOf(found) : "other";
+  };
+  const chain = store.chains.forJob(job)?.chain;
+  if (chain) {
+    const ids = [...new Set([...chain.inputs.map((input) => input.assetId), ...(chain.spine ? [chain.spine.assetId] : [])])];
+    return { capability: chain.recipe.capability, specKind: chain.spec.kind, inputs: ids.map(kind) };
+  }
+  return { capability: job.capability, specKind: job.request.spec?.kind, inputs: job.request.inputs.map((input) => kind(input.assetId)) };
+}
+
+/** Why a candidate cannot be approved into an episode's slot, judged from its job record (A60); null when the list takes it, and for every other piece. */
+export function episodeCandidateProblem(store: Store, content: Pick<ContentPiece, "type">, beat: Beat, slot: "still" | "clip" | "voice", asset: Asset): string | null {
+  if (content.type !== "episode") return null;
+  return episodeSlotCandidateProblem(episodeSlotOf(slot, beat.type), beat, madeWithOf(store, asset));
+}
+
+/** A beat type in words: "a talking beat", "b-roll", "a text card". */
+function typeWords(type: string): string {
+  if (type === "talking") return "a talking beat";
+  return type === "broll" ? "b-roll" : "a text card";
 }
 
 /** An off-screen beat's kind in words: "b-roll" or "a text card". */
