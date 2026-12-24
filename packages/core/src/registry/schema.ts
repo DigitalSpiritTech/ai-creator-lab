@@ -72,6 +72,14 @@ export const ContentTypeSchema = z
     description: label(400),
     /** The content piece `type` stored for this content type (`ad`). */
     pieceType: PluginIdSchema,
+    /**
+     * Plugin pieces of other types this content type keeps beside its own: one versioned document per
+     * project that is not a piece being made, such as the Microdrama series (logline, cast, outline)
+     * beside its episodes. Each is a plugin piece whose body the same plugin registers; it has no
+     * slots, is saved and restored like any piece body (document kind `piece`), and is in the
+     * plugin's tool scope. Absent on content types that keep none.
+     */
+    documentPieceTypes: z.array(PluginIdSchema).min(1).max(4).optional(),
     /** The panel the project workspace shows first. */
     defaultPanel: PanelIdSchema,
     /** Other ways through this content type (the Quick Ad), besides the full flow. */

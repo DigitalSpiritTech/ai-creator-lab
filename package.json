@@ -25,6 +25,7 @@
     "spike:transcribe": "node --import tsx --conditions=react-server apps/creator/scripts/spike/transcribe.ts",
     "spike:compare": "node --import tsx --conditions=react-server apps/creator/scripts/spike/compare.ts",
     "spike:quotes": "node --import tsx --conditions=react-server apps/creator/scripts/spike/quotes.ts",
+    "spike:voice": "node --import tsx --conditions=react-server apps/creator/scripts/spike/voice.ts",
     "mcp": "node --import tsx apps/creator/scripts/mcp.ts",
     "live-check": "node --import tsx --conditions=react-server apps/creator/scripts/live-check.ts",
     "e2e-real": "node --import tsx --conditions=react-server apps/creator/scripts/e2e-real.ts",

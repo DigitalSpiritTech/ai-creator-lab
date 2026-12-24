@@ -5,6 +5,9 @@
  * @packageDocumentation
  */
 import type { Tool as AnthropicTool } from "@anthropic-ai/sdk/resources/messages";
+import { MAX_BEATS, MAX_SECONDS } from "@creator-lab/core/domain/content";
+import { READ_THEN_CLIP } from "@creator-lab/content-microdrama/assistant";
+import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
 import { AGENT_TOOLS, agentToolsFor, toolsToJsonSchema } from "@/server/tools";
 
 const PROPOSAL_NOTE = "Returns a proposal (recipe, prompt, references, count, estimated cost); nothing is generated until the user approves it on the card.";
@@ -88,13 +91,13 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     'Example: "use the voice from beat 3\'s clip instead".',
   ].join(" "),
   generate_voice_over: [
-    `Propose a voice recording for one beat: its line read in the creator's cloned voice. One recording by default. On b-roll and text cards the approved recording is mixed over the clip at export; on a talking beat it is the speech for a lip-synced clip (generate_clip, mode speech). Chatterbox needs a sample over 5 s and Qwen3-TTS one with a transcript (clip samples have one, uploads do not): leave recipeId out, repeat the card's reason, and on a refusal offer its fix (a longer upload, or extract_voice_sample from a talking clip). ${PROPOSAL_NOTE}`,
-    "Call it once per b-roll or text card beat with a line, after a talking clip is approved (its voice is the sample) or the user uploaded a recording; on talking beats only when the user wants one voice across the ad.",
-    "Example: beat 1's talking clip is approved and beat 2 is b-roll with a line.",
+    `Propose a voice recording: one beat's line (beatIndex), or with read true (and contentId) the read: every line of the Ad in beat order as one recording. The voice: a recipeId you pass, the project's preference, the character's hosted voice (Fish Audio on Comfy Router, with a Comfy key; no sample), then the voice cloned from the character's voice sample. A b-roll or text card beat's recording is mixed over its clip at export, a talking beat's drives generate_clip mode speech, an approved read drives generate_take. If the sample does not suit a cloning recipe, leave recipeId out, repeat the card's reason, offer a refusal's fix. ${PROPOSAL_NOTE}`,
+    "Once per b-roll or text card beat with a line; with read true before a recording when the character has a hosted voice.",
+    "Example: Avery's hosted voice is Sarah and the user chose the recording, so pass contentId and read true.",
   ].join(" "),
   approve: [
-    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, the Ad's talking recording for a recording with cutaways (kind take, contentId, assetId), or this project's reference sheet. The other candidates are archived. Only when the user chose that candidate.",
-    'Example: "approve the first sheet" gives kind sheet, the asset id, projectId, and characterId.',
+    "Approve the candidate the user chose: a beat's still, clip (needs an approved still), or voice-over (kind still, clip, or voice, with contentId and beatIndex); the Ad's talking recording (kind take, contentId, assetId); the read (kind read, contentId, assetId; refused when a line changed since it was read, so make a new read); or this project's reference sheet. The other candidates are archived. Never to move a step along: only for the candidate the user chose.",
+    'Example: "the read sounds right" gives kind read, the contentId, and the read\'s asset id.',
   ].join(" "),
   archive_asset: [
     "Move an asset to the Archive (restorable) with a short reason, or restore it with restore true. Approved references cannot be archived.",
@@ -161,8 +164,9 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     'Example: "quick ad: Ridgeline 32 oz bottle keeps drinks cold 24 hours, for commuters on TikTok" gives productSummary "Ridgeline 32 oz bottle keeps drinks cold 24 hours" and audience "Commuters, on TikTok".',
   ].join(" "),
   generate_take: [
-    `Propose the Ad's full talking recording for a recording-with-cutaways export: one continuous clip from the first talking beat's approved still in which the creator says every beat's line in order, as long as the beats added up (60 s at most). Longer than its recipe makes in one run, it is chained in segments and priced as a whole; a recipe that cannot make the length is refused with the ones that can. Leave recipeId out unless the user named a model. Approve one with approve kind take. ${PROPOSAL_NOTE}`,
-    'Example: the stills are approved and the user chose one natural continuous delivery with b-roll cut over it instead of a clip per beat.',
+    `Propose the Ad's full talking recording for a recording with cutaways: one continuous clip from the first talking beat's approved still, every line in order (60 s at most). With an approved read it follows the read: speech to video as long as the read, cut at its pauses, the read itself as its sound (LTX 2.5 audio to video by default); a stale read is refused. Without one it carries the video model's own voice (the card says so when the character has a hosted voice), chained in segments when longer than one run and priced as a whole.`,
+    "A recipeId naming an image_to_video recipe makes it in the model's own voice even with a read approved: the card says the read is not used, and the read stays approved. Otherwise leave recipeId out unless the user named a model. Approve with kind take.",
+    `${PROPOSAL_NOTE} Example: the read is approved and the user chose one continuous delivery.`,
   ].join(" "),
   transcribe_take: [
     `Propose a transcription of the approved talking recording with word timestamps, so the beats can be placed on it; then save_edl drafts the edit decision list. Leave recipeId out. When no transcription recipe can run it is refused with what each is waiting for: say so, do not call it again, and offer the clip-per-beat build. ${PROPOSAL_NOTE}`,
@@ -181,11 +185,16 @@ export const AGENT_TOOL_DESCRIPTIONS: Record<string, string> = {
     "Move the 9:16 crop of a reframed beat in a Short: contentId is the Short, focusX from 0 (left edge) to 1 (right edge), 0.5 the center. Also sets a crop on a Short beat whose approved clip is still horizontal but has none. Refused on a vertical clip and on a Video's beats. Nothing is generated.",
     'Example: the user says "beat 2 cuts off her hand on the right", so move its focusX a little right.',
   ].join(" "),
+  set_character_voice: [
+    'Set the hosted voice a Library character\'s lines are read in: voice { provider: "fishaudio", id, label }; voice null clears it. Nothing is generated or spent; the bible and the voice sample stay as they are.',
+    `Stock voices: ${FISH_STOCK_VOICES.map((voice) => `${voice.label} (id ${voice.id})`).join(", ")}. Any other id must be a Fish Audio voice id the user gave you, copied exactly, with the name they call it as label. Never make up, guess, or alter an id.`,
+    'Example: the user says "use Sarah for Avery", so pass Sarah\'s id above with label Sarah.',
+  ].join(" "),
 };
 
 /**
- * Descriptions that differ in one content type's projects, so a Video's script, shots, and export
- * read in its own terms. Each content type's tool list stays the same from turn to turn (cached).
+ * Descriptions that differ in one content type's projects, so a Video's (or a Microdrama episode's)
+ * script, shots, and export read in its own terms, and a plugin's own tools are described for the model. Each content type's tool list stays the same from turn to turn (cached).
  */
 export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, string>> = {
   video: {
@@ -205,6 +214,80 @@ export const CONTENT_TYPE_TOOL_DESCRIPTIONS: Record<string, Record<string, strin
     assemble_ad: [
       "Join a piece's approved clips in order into its export, with the on-screen text burned in (captions false to skip, mute true to drop audio) and approved voice-overs mixed over their clips: the Video at 1920 x 1080 with YouTube chapter lines from its sections, a Short at 1080 x 1920 with reframed beats cropped around their focus. Every beat needs an approved clip first.",
       "Example: every clip of the Short is approved and the user asks for its export, so pass the Short's contentId.",
+    ].join(" "),
+  },
+  // A Microdrama series (C21; the outline link and the length as made, C23). generate_voice_over and
+  // generate_clip come from the plugin's one block (READ_THEN_CLIP in
+  // @creator-lab/content-microdrama/assistant), which MCP clients also read.
+  episode: {
+    get_project_state: [
+      "Read the series: the cast with each character's face, body, sheet, and voice (and the voice a read would be made in), the Library characters not linked yet (with their ids), the series document and its outline with each episode's linked script, each episode's beats with who is in frame and who speaks, every read and clip with what it was made for, each episode's length as planned and as made, the approvals, saved scripts, and exports.",
+      "The project state block already carries this; call it when you need it fresh or an id it leaves out.",
+    ].join(" "),
+    link_library_item: [
+      "Attach a Library character (or set) to this series without changing it, so it can be cast and its references used: itemId from the project state's Library characters. Only a character the user asked for by name; never to get past a refusal, and never a guessed id.",
+      'Example: the user says "Jonah is in this one too", and the project state lists Jonah Pike with his characterId.',
+    ].join(" "),
+    save_script: [
+      `Save an episode's script as ordered beats (talking, broll, textcard), or a new version (scriptId and baseVersion): at most ${MAX_BEATS.episode} beats and ${MAX_SECONDS.episode} s; purposes hook, setup, conflict, reveal, twist, cliffhanger; title the outline's episode title (an episode has that one title). Then link it to its outlined episode (microdrama_link_script) before plan_shots. Lines hold at most 3 words per second of the beat (2.5 is natural); onScreenText is subtitles, at most two lines of six words; productVisible false.`,
+      "Each beat names who is in frame (inFrame: one or two linked characterIds, listed left to right as they stand in the frame) and who speaks its line (speakerId). A talking beat must name its speaker, and the speaker must be in its inFrame; on b-roll or a text card the speaker's line is an off-screen voice-over; a silent reaction is b-roll with the listener in inFrame and no line; an insert has no inFrame. Ids only from the project state.",
+      "A refusal names the beat and the fix in plain words (a talking beat with no speaker, a speaker not in frame, a character not linked): fix that beat and save again, or ask the user; never link someone to get past it. Editing a visual or who is in frame withdraws that beat's still and clip; a line or speaker change withdraws a talking beat's clip and its read (a b-roll beat's voice-over); a length change only its clip.",
+      'Example beat: { "type": "talking", "purpose": "conflict", "spokenLine": "Then whose door does it open?", "inFrame": [<Avery\'s id>, <Jonah\'s id>], "speakerId": <Avery\'s id>, "visual": "Avery on the left, Jonah on the right in the hallway, the key held up between them.", "setting": "apartment hallway", "durationSeconds": 4 }.',
+    ].join(" "),
+    plan_shots: [
+      "Make an episode from its saved script, after microdrama_link_script tied it to its episode in the outline: projectId and scriptId, with episodeNumber and title left out (the outline numbers and titles it); one shot per beat, vertical 9:16. episodeNumber (its number in the series outline) is only for a script not linked yet. A number or a title that disagrees with the outline is refused: leave them out, link the script to the episode it is for, or rename the episode in the outline (microdrama_save_series). With contentId instead, bring that episode up to its script's newest version, keeping approvals for unchanged beats (an episode keeps its number).",
+      "Example: episode 2's script was just saved and linked to episode 2, so pass projectId and its scriptId only.",
+    ].join(" "),
+    compose_still: [
+      `Propose start-frame candidates for one beat of an episode: contentId and beatIndex. The tool composes it from the beat's cast: each character in frame from their own reference sheet (or face and body) in this series' wardrobe, in inFrame order, left to right; on a two-shot the prompt says which image is which person, who speaks, and that the listener's mouth stays closed; a single shows its speaker looking just off camera at the other person, never into the lens unless the beat's visual asks for it (a confession to camera). ${PROPOSAL_NOTE}`,
+      "Refused in plain words when the still needs more reference images than any runnable recipe takes: approve a sheet for the character who has only a face and body, or show one person. Neither two people in one still nor a single talking just off camera has been made on a real account yet; say so on the first of each.",
+      "Example: episode 1 is planned and beat 1 (Avery alone) has no approved still.",
+    ].join(" "),
+    generate_voice_over: `${READ_THEN_CLIP.tools.generate_voice_over} ${PROPOSAL_NOTE}`,
+    generate_clip: `${READ_THEN_CLIP.tools.generate_clip} ${PROPOSAL_NOTE}`,
+    approve: [
+      "Approve the candidate the user chose for one beat of an episode: kind still, clip (needs an approved still), or voice (a talking beat's read, or a b-roll voice-over; a read that no longer matches the beat's line or speaker is refused, so propose a new one), with contentId, beatIndex, and assetId; or kind sheet for a character's reference sheet in this series (projectId, characterId, assetId). The other candidates are archived.",
+      "A clip not made from the beat's approved, matching read is refused (make it again from that read).",
+      "Only for the candidate the user chose in this conversation; never to move a step along, never your own pick, never because they asked to skip listening or looking.",
+      'Example: "the second read of beat 3 is Jonah" gives kind voice, the contentId, beatIndex 3, and that read\'s asset id.',
+    ].join(" "),
+    assemble_ad: [
+      "Export an episode: its approved clips joined in order into a 1080 x 1920 MP4 with the on-screen text burned in and the approved voice-overs mixed over their beats. Pass the episode's contentId; strategy component (an episode has no recording with cutaways). Every beat needs an approved clip first, and it is refused while a talking beat's clip is flagged (not made from the beat's approved, matching read; the project state names the beats).",
+      "Example: every clip of episode 1 is approved and the user asks for it.",
+    ].join(" "),
+    microdrama_save_series: [
+      "Save the series document: the first save creates it; each later save (pass the revision you read) is a new version that replaces the whole document, so send every field and every episode you keep. logline: one sentence. premise: the situation, the stakes, how a season runs. cast: each linked character's role by characterId (only linked characters, ids from the project state). episodes: number, title, hook (the first three seconds), cliffhanger (the open question it ends on), and an optional one-line synopsis. Nothing is generated.",
+      "Each episode's linked script is kept, and a planned episode stays in the outline (leaving it out is refused). This is the one way to rename an episode: change its title here and its planned episode takes the new title.",
+      "Example: the user approves the draft, so save it with both roles and three episodes; later, \"call episode 2 The door\" saves the same document with that title.",
+    ].join(" "),
+    microdrama_add_episode: [
+      "Add one episode to the outline as a new version of the series document: title, hook (what grabs the viewer in the first three seconds; from episode 2 on it picks up the previous episode's cliffhanger), cliffhanger (the open question it ends on), and an optional synopsis; with scriptId when its script is already saved, which links it at once. It takes the next number unless number is given (a number already outlined is refused); nothing is generated. Then its script (save_script) and its link (microdrama_link_script) if it has neither, and plan_shots with the scriptId.",
+      "Example: episode 1 is exported and the user wants the next one.",
+    ].join(" "),
+    set_character_voice: [
+      AGENT_TOOL_DESCRIPTIONS.set_character_voice,
+      "In a series one character's sound is in one voice: a new or cleared hosted voice makes every approved read and off-screen voice-over in the old hosted voice out of date, across the episodes; setting a hosted voice also makes those cloned from the voice sample out of date, except clones made in place of that same voice; clearing it leaves the clones as they are. The clips made from those reads go with them; the project state's Cast lines count them. Say so and ask once before calling.",
+    ].join(" "),
+    propose_candidates: [
+      AGENT_TOOL_DESCRIPTIONS.propose_candidates,
+      "In a series it never makes a beat's read or voice-over (generate_voice_over) or a talking beat's clip from a read or any audio (generate_clip): the server refuses those cards. It is still for what the user asks for in their own prompt: a beat's still from text or images (compose_still is the usual way), a clip from images alone (image to video, or first and last frames; on a talking beat that is the video model's own voice), and loose images such as a series poster. An episode's slot never takes text to video, references to video, an upscale, or a video as input.",
+    ].join(" "),
+    extract_voice_sample: [
+      AGENT_TOOL_DESCRIPTIONS.extract_voice_sample,
+      "In a series, pass characterId; a clip must be of a beat that character speaks (another character's beat, b-roll, a text card, or a loose clip is refused).",
+    ].join(" "),
+    archive_library_item: [
+      AGENT_TOOL_DESCRIPTIONS.archive_library_item,
+      "In a series, the project's first character reads the off-screen lines of beats that name no speaker: archiving it hands them to the next linked character and makes their voice-overs out of date (the Cast lines say which). Say so and ask once before calling.",
+    ].join(" "),
+    unlink_library_item: [
+      AGENT_TOOL_DESCRIPTIONS.unlink_library_item,
+      "In a series, the project's first character reads the off-screen lines of beats that name no speaker: unlinking it hands them to the next linked character and makes their voice-overs out of date (the Cast lines say which). Say so and ask once before calling.",
+    ].join(" "),
+    microdrama_link_script: [
+      "Tie a saved script to its episode in the series outline: projectId, episodeNumber (the outline's number), scriptId (save_script's), and the revision you read. Do it after save_script and before plan_shots, which then numbers and titles the episode from the outline. scriptId null unties it. Nothing is generated.",
+      "One script per episode and one episode per script. Refused in plain words: an episode already linked to another script (untie it first with scriptId null, only once the user agrees), a script already planned as another episode (link it to that one, or write this episode its own script), an episode planned from another script, a script linked to two episodes, a script not of this series, or a number not in the outline (add the episode first). Tell the user what the outline holds and what you suggest.",
+      "Example: episode 2's script was just saved, so pass episodeNumber 2 and its scriptId, then plan_shots with that scriptId.",
     ].join(" "),
   },
 };

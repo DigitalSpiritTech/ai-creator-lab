@@ -229,6 +229,7 @@ export function toastSubject(target: GenerationTarget, project: ToastProject, ou
     case "piece":
       return { one: "Still", many: "stills", place: `in ${target.slot}` };
     case "take":
+      if (target.slot === "read") return { one: "Read of every line", many: "reads of every line", place: "" };
       return target.slot === "clip" ? { one: "Recording", many: "recordings", place: "" } : { one: "Transcript", many: "transcripts", place: "" };
     case "loose": {
       const kind = project.view.assets.find((asset) => asset.id === outputIds[0])?.kind;
@@ -341,6 +342,8 @@ export interface FocusedBeat {
 export interface FocusedDocument {
   document?: DocumentFocus;
   scriptId?: string;
+  /** A Microdrama series' outlined episode whose script is to be written: the Script tab opens a new script for it. */
+  newEpisode?: { number: number; title: string };
   nonce: number;
 }
 

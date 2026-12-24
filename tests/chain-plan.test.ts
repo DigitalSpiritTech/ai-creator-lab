@@ -121,7 +121,8 @@ describe("strategy per recipe", async () => {
       "minimax-h3-multiframe": [8, "native H3 multi-frame", "native H3 multi-frame", "unsupported"],
       "wan-2.2-i2v": [5.063, "native one run", "chained first_frame x2", "chained first_frame x4"],
       "wan-2.2-flf2v": [5.063, "native one run", "native one run", "unsupported"],
-      "wan-2.2-s2v": [4.813, "native one run", "chained audio x3", "chained audio x5"],
+      // B43: its frames cover the recording, so 5 s (past 77 frames) is two runs, not one cut short.
+      "wan-2.2-s2v": [4.813, "chained audio x2", "chained audio x3", "chained audio x5"],
       "router-kling-3-omni-i2v": [15, "native Kling first/last", "native Kling first/last", "chained first_frame x2"],
       "router-kling-3-omni-flf2v": [15, "native Kling first/last", "native Kling first/last", "unsupported"],
       "router-wan-3-i2v": [5, "native one run", "chained first_frame x2", "chained first_frame x4"],

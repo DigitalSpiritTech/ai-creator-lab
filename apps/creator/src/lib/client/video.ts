@@ -58,6 +58,12 @@ export function pieceTotals(type: ContentPieceType, beats: readonly { durationSe
 /** What a limit message says when a draft goes past it, or null when it fits. */
 export function totalsProblem(type: ContentPieceType, totals: Totals): string | null {
   const label = PIECE_LABELS[type];
+  // "An episode": the product names keep their capital and their "A", as the messages always had.
+  if (type === "episode") {
+    if (totals.overBeats) return `An episode holds at most ${totals.maxBeats} beats; remove ${totals.beats - totals.maxBeats}.`;
+    if (totals.overSeconds) return `An episode runs at most ${totals.maxSeconds} s; this is ${formatSeconds(totals.seconds)}. Shorten or remove beats.`;
+    return null;
+  }
   if (totals.overBeats) return `A ${label} holds at most ${totals.maxBeats} beats; remove ${totals.beats - totals.maxBeats}.`;
   if (totals.overSeconds) return `A ${label} runs at most ${totals.maxSeconds} s; this is ${formatSeconds(totals.seconds)}. Shorten or remove beats.`;
   return null;
@@ -65,7 +71,7 @@ export function totalsProblem(type: ContentPieceType, totals: Totals): string | 
 
 /** The kind of piece a project's content type makes (`pieceType` from the registry); anything unknown is an Ad. */
 export function pieceTypeOf(pieceType: string | undefined): ContentPieceType {
-  return pieceType === "video" || pieceType === "short" ? pieceType : "ad";
+  return pieceType === "video" || pieceType === "short" || pieceType === "episode" ? pieceType : "ad";
 }
 
 /** Tailwind aspect class for a tile in a piece's format. */

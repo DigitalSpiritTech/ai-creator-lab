@@ -49,6 +49,8 @@ export interface Segment {
   voice?: VoiceOver;
   /** A Short's reframed beat: the horizontal source is cropped to 9:16 around `focusX` first. */
   reframe?: { focusX: number };
+  /** Speech already leveled to the voice level (an episode's clip made from its read, A48): kept as it is. */
+  leveled?: boolean;
 }
 
 /** The clip's own sound under a voice-over, as a gain (about -9 dB). */
@@ -155,7 +157,7 @@ function audioChain(index: number, input: number, segment: Segment): string {
     ? `anullsrc=r=${AUDIO_RATE}:cl=stereo,${length}${segment.voice ? `,volume=${DUCK_GAIN}` : ""}${label}`
     : [
         `[${input}:a:0]asetpts=PTS-STARTPTS`,
-        ...(segment.speech && !segment.voice ? [`loudnorm=I=${VOICE_LOUDNESS}:TP=-1.5:LRA=11`] : []),
+        ...(segment.speech && !segment.voice && !segment.leveled ? [`loudnorm=I=${VOICE_LOUDNESS}:TP=-1.5:LRA=11`] : []),
         `aresample=${AUDIO_RATE}`,
         "aformat=sample_fmts=fltp:channel_layouts=stereo",
         "apad",
@@ -245,11 +247,12 @@ export function planAssembly(
   ];
   const captioned = !!options.fontPath && segments.some((segment) => segment.caption.trim().length > 0);
   const voiced = options.mute ? 0 : segments.filter((segment) => segment.voice).length;
-  const spoken = options.mute ? 0 : segments.filter((segment) => segment.speech && segment.hasAudio && !segment.voice).length;
+  const spoken = options.mute ? 0 : segments.filter((segment) => segment.speech && segment.hasAudio && !segment.voice && !segment.leveled).length;
+  const reads = options.mute ? 0 : segments.filter((segment) => segment.leveled && segment.hasAudio).length;
   const summary = [
     `${segments.length} segment${segments.length === 1 ? "" : "s"} (${segments.map((segment) => `${segment.source} ${segment.frames}f${segment.voice ? " +voice" : ""}${segment.reframe ? ` reframed at ${segment.reframe.focusX.toFixed(2)}` : ""}`).join(", ")})`,
     `video: scale to fit, pad ${frame.width}x${frame.height}, setsar=1, fps=${EXPORT_FPS}${captioned ? ", drawtext captions" : ""}`,
-    options.mute ? "audio: none (muted)" : `audio: aresample ${AUDIO_RATE} Hz stereo, anullsrc for silent clips${spoken ? `, ${spoken} talking clip${spoken === 1 ? "" : "s"} leveled to ${VOICE_LOUDNESS} LUFS` : ""}${voiced ? `, ${voiced} voice-over${voiced === 1 ? "" : "s"} leveled to ${VOICE_LOUDNESS} LUFS and mixed over the clip at ${DUCK_GAIN} gain` : ""}`,
+    options.mute ? "audio: none (muted)" : `audio: aresample ${AUDIO_RATE} Hz stereo, anullsrc for silent clips${spoken ? `, ${spoken} talking clip${spoken === 1 ? "" : "s"} leveled to ${VOICE_LOUDNESS} LUFS` : ""}${reads ? `, ${reads} clip${reads === 1 ? "" : "s"} made from a read kept at the read's ${VOICE_LOUDNESS} LUFS` : ""}${voiced ? `, ${voiced} voice-over${voiced === 1 ? "" : "s"} leveled to ${VOICE_LOUDNESS} LUFS and mixed over the clip at ${DUCK_GAIN} gain` : ""}`,
     `join: concat filter n=${segments.length}:v=1:a=${audio}`,
     `encode: libx264 crf ${EXPORT_CRF} yuv420p +faststart${options.mute ? "" : `, aac ${AUDIO_BITRATE}`}`,
   ].join("; ");

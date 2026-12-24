@@ -23,6 +23,9 @@ import { type GenerationProposal, GenerationProposalSchema, GenerationTargetSche
 import { QUICK_AD } from "@creator-lab/core/domain/quick-ad";
 import { sourceBeatOf } from "@creator-lab/core/domain/short";
 import { EditedPromptSchema, type ShotSpecInput } from "@creator-lab/core/domain/shot-spec";
+
+/** A still's character references as its spec holds them. */
+type StillCharacter = NonNullable<Extract<ShotSpecInput, { kind: "still" }>["character"]>;
 import { assembleAd as assembleExport } from "@/server/assembly";
 import { defaultRecipes, recipesFor } from "@creator-lab/recipes/defaults";
 import { BudgetCrossingSchema, SpendWarningSchema, budgetCrossing, describeCrossing } from "@creator-lab/core/domain/spend";
@@ -32,9 +35,16 @@ import { cancelChain, chainSummary, currentJob, ensureChainLoop, runChainToCompl
 import { runToCompletion, spendPolicy, startGeneration } from "@/server/generation/run";
 import type { Store } from "@/server/store";
 import { BODY_REFERENCE, FACE_GARMENT, FACE_LOCK, inline } from "@creator-lab/recipes/prompts";
-import type { ChainedTake } from "@/server/tools/chain";
-import { buildProposal, candidateRequestId, estimateTake, nearestAspect, proposalChain, proposalRequest, runDeps } from "@/server/tools/proposals";
-import { type ToolContext, ownerOf } from "@/server/tools/registry";
+import { type ChainedTake, SPEECH_BREATH_SECONDS } from "@/server/tools/chain";
+import { assertCardMatchesScript } from "@/server/tools/read";
+import { approvedBeatRead, assertBeatCardMatches, isEpisodeTalking, ownVoice, voiceWords } from "@/server/tools/beat-read";
+import { beatReadLengthProblem } from "@/server/tools/chain";
+import { buildProposal, candidateRequestId, estimateTake, maxRunnableReferences, nearestAspect, proposalChain, proposalRequest, runDeps } from "@/server/tools/proposals";
+import { type CastMember, beatCastIn, castMember, castMembers } from "@/server/tools/cast";
+import { type ToolContext, ownerOf, requireGeneration } from "@/server/tools/registry";
+import { resolveMediaPath } from "@/server/media/paths";
+import { decodedAudioSeconds } from "@creator-lab/executors/media";
+import type { Beat } from "@creator-lab/core/domain/script";
 import { defineTool } from "@/server/tools/registry";
 import { referenceableIn } from "@/server/tools/shared";
 
@@ -271,46 +281,79 @@ export const composeStill = defineTool({
     })
     .strict(),
   output: GenerationProposalSchema,
-  run: (context, input) => {
+  run: async (context, input) => {
     const { store } = context;
     const content = store.content.getRequired(input.contentId);
     const script = store.scripts.get(content.scriptId, content.scriptVersion) ?? fail("storage", "This content piece's script version is missing.");
     const beat = script.beats[input.beatIndex - 1] ?? fail("not_found", `Beat ${input.beatIndex} is not in the script.`);
     const { character, product, sets } = projectCast(store, content.projectId);
+    const cast = beatCastIn(store, content.projectId, beat);
     const references: { role: string; assetId: string }[] = [];
-    const add = (assetId: string) => {
+    /** What each reference is, in the same order, for the refusal when there are too many. */
+    const labels: string[] = [];
+    const add = (assetId: string, label: string) => {
       references.push({ role: `image${references.length + 1}`, assetId });
+      labels.push(label);
       return references.length;
     };
-    const parts: Extract<ShotSpecInput, { kind: "still" }> = { kind: "still", beat, format: content.format };
+    const parts: Extract<ShotSpecInput, { kind: "still" }> = { kind: "still", beat, format: content.format, ...(content.type === "episode" ? { episode: true as const } : {}) };
     // A Short's beat from a horizontal Video is recomposed from the Video's approved still: it goes
     // first, so the renderer keeps the same person, product, set, and moment in a vertical frame.
     const recomposeFrom = recomposeSource(store, content, beat.index);
     if (recomposeFrom) {
-      add(recomposeFrom);
+      add(recomposeFrom, "the Video's approved still");
       parts.recompose = "16:9->9:16";
     }
-    if (character && beat.type === "talking") {
+    /** A character's references: this project's sheet, else the locked face and body. */
+    const referencesOf = ({ link, item }: CastMember): StillCharacter | undefined => {
+      const photographed = isPhoto(store, item.bible.references.faceAssetId);
+      const name = item.bible.name;
+      if (link.sheetAssetId) return { mode: "sheet", image: add(link.sheetAssetId, `${name}'s reference sheet`), photographed };
+      if (!item.bible.references.faceAssetId) return undefined;
+      const face = add(item.bible.references.faceAssetId, `${name}'s face`);
+      const body = item.bible.references.bodyAssetId ? add(item.bible.references.bodyAssetId, `${name}'s body`) : undefined;
+      return { mode: "face", face, body, photographed };
+    };
+    if (cast.named) {
+      // A beat that names its cast shows each character in frame, in order, from its own sheet (or
+      // face and body) in this project's wardrobe, on any kind of beat.
+      const members = castMembers(store, content.projectId);
+      const inFrame = cast.inFrame.map((entry) => members.find(({ item }) => item.id === entry.id)!);
+      parts.cast = inFrame.map((member) => {
+        const references = referencesOf(member);
+        return {
+          name: member.item.bible.name,
+          visualCore: member.item.bible.visualCore,
+          wardrobe: member.link.wardrobe,
+          ...(references ? { character: references } : {}),
+          speaks: cast.speaker?.id === member.item.id,
+        };
+      });
+      if (parts.cast.length) {
+        const [first] = parts.cast;
+        parts.visualCore = first.visualCore;
+        parts.wardrobe = first.wardrobe ?? null;
+        if (first.character) parts.character = first.character;
+      } else delete parts.cast;
+    } else if (character && beat.type === "talking") {
       const { link, item } = character;
       parts.visualCore = item.bible.visualCore;
       parts.wardrobe = link.wardrobe;
-      const photographed = isPhoto(store, item.bible.references.faceAssetId);
-      if (link.sheetAssetId) {
-        parts.character = { mode: "sheet", image: add(link.sheetAssetId), photographed };
-      } else if (item.bible.references.faceAssetId) {
-        const face = add(item.bible.references.faceAssetId);
-        const body = item.bible.references.bodyAssetId ? add(item.bible.references.bodyAssetId) : undefined;
-        parts.character = { mode: "face", face, body, photographed };
-      }
+      const references = referencesOf(character);
+      if (references) parts.character = references;
     }
     if (product) {
       const photo = product.imageAssetIds.find((id) => store.assets.get(id)?.state.state === "active");
-      parts.product = { name: product.name, ...(product.appearance ? { appearance: product.appearance } : {}), ...(photo ? { image: add(photo) } : {}) };
+      parts.product = { name: product.name, ...(product.appearance ? { appearance: product.appearance } : {}), ...(photo ? { image: add(photo, "the product photo") } : {}) };
     }
     const set = setForBeat(sets, beat.setting);
     if (set) {
       const photo = set.imageAssetIds.find((id) => store.assets.get(id)?.state.state === "active");
-      parts.set = { name: set.name, ...(photo ? { image: add(photo) } : {}), photo: isPhoto(store, photo) };
+      parts.set = { name: set.name, ...(photo ? { image: add(photo, `the photo of ${set.name}`) } : {}), photo: isPhoto(store, photo) };
+    }
+    if (references.length && !input.recipeId) {
+      const most = await maxRunnableReferences(context, "image_edit", content.format);
+      if (most !== undefined && references.length > most) fail("invalid", tooManyReferences(beat.index, labels, most, { faceAndBody: (parts.cast ?? []).filter((member) => member.character?.mode === "face" && member.character.body !== undefined).map((member) => member.name), twoInFrame: (parts.cast?.length ?? 0) > 1, set: !!parts.set?.image, product: !!parts.product?.image }));
     }
     return buildProposal(context, {
       projectId: content.projectId,
@@ -324,6 +367,21 @@ export const composeStill = defineTool({
     });
   },
 });
+
+/**
+ * The refusal for a still that needs more reference images than any recipe that can run here
+ * takes: how many it needs and what each is, the most a recipe takes, and what would make it fit.
+ */
+export function tooManyReferences(beatIndex: number, labels: readonly string[], most: number, ways: { faceAndBody: string[]; twoInFrame: boolean; set: boolean; product: boolean }): string {
+  const fixes = [
+    ...ways.faceAndBody.map((name) => `approve a reference sheet for ${name} in this project (one image in place of the face and the body)`),
+    ...(ways.twoInFrame ? ["show one character in this beat's frame"] : []),
+    ...(ways.set ? ["leave the set out of this beat's setting"] : []),
+    ...(ways.product ? ["unlink the product from this project"] : []),
+  ];
+  if (!fixes.length) fixes.push("choose a recipe that takes more reference images");
+  return `Beat ${beatIndex}'s still needs ${labels.length} reference images (${labels.join(", ")}), and the most any image edit recipe that can run here takes is ${most}. To make it fit, ${fixes.join(", or ")}.`;
+}
 
 /**
  * The still a Short's beat is recomposed from: the source Video's approved, active still for that
@@ -416,13 +474,16 @@ export const generateClip = defineTool({
     })
     .strict(),
   output: GenerationProposalSchema,
-  run: (context, input) => {
+  run: async (context, input) => {
     const { store } = context;
     const content = store.content.getRequired(input.contentId);
     const script = store.scripts.get(content.scriptId, content.scriptVersion) ?? fail("storage", "This content piece's script version is missing.");
     const beat = script.beats[input.beatIndex - 1] ?? fail("not_found", `Beat ${input.beatIndex} is not in the script.`);
     const shot = content.shots[input.beatIndex - 1];
-    const speech = input.mode === "speech";
+    // An episode's talking beat follows its read in its speaker's voice (A48), or is refused rather
+    // than drift into the video model's voice; a model named for the run uses its own voice on purpose.
+    const episodeVoice = isEpisodeTalking(content, beat) && shot?.still.state === "approved" && !(input.mode !== "first_last" && input.lastAssetId) ? await episodeClipVoice(context, content, beat, input) : undefined;
+    const speech = input.mode === "speech" || episodeVoice?.kind === "read";
     if (speech && beat.type !== "talking") {
       fail("invalid", `Beat ${beat.index} is ${beat.type === "broll" ? "b-roll" : "a text card"}; its line is a voice-over mixed in at export, not lip-synced. Use mode start.`);
     }
@@ -433,51 +494,75 @@ export const generateClip = defineTool({
       ? endingFrame(store, content, input.lastAssetId ?? fail("invalid", "Choose the ending frame (lastAssetId) for a first-and-last clip."), shot.still.assetId)
       : undefined;
     let take: Asset | undefined;
-    if (speech) {
+    if (episodeVoice?.kind === "read") {
+      take = episodeVoice.read;
+    } else if (speech) {
       if (shot.voice.state !== "approved") fail("invalid", `Approve a voice recording for beat ${beat.index} first (generate_voice_over), then make the clip from it.`);
       take = store.assets.getRequired(shot.voice.assetId);
       if (take.kind !== "audio" || !take.audio) fail("invalid", "The approved voice-over is not an audio recording.");
     }
     const cast = projectCast(store, content.projectId);
+    const beatCast = beatCastIn(store, content.projectId, beat);
+    const members = castMembers(store, content.projectId);
+    const memberOf = (id: string | undefined) => (id ? members.find(({ item }) => item.id === id) : undefined);
+    // The person a talking clip shows speaking is the beat's speaker; a named b-roll beat shows the
+    // first character in its frame. A beat without a cast uses the project's first character, as before.
+    const shown = beat.type !== "talking" && beatCast.named && beatCast.inFrame[0] ? memberOf(beatCast.inFrame[0].id) : beatCast.named ? memberOf(beatCast.speaker?.id) : cast.character;
+    const clipCharacter = ({ item, link }: CastMember) => ({
+      name: item.bible.name,
+      visualCore: item.bible.visualCore,
+      wardrobe: link.wardrobe ?? item.bible.wardrobeDefaults[0] ?? "the outfit shown in the start image",
+      voice: `a natural voice, ${inline(item.bible.voice.pace)}`.slice(0, 200),
+    });
+    const clipCast = beatCast.named ? beatCast.inFrame.map((entry) => ({ ...clipCharacter(memberOf(entry.id)!), speaks: beatCast.speaker?.id === entry.id })) : [];
     // The clip's length: as asked, else the beat's, except that a voice recording longer than the
     // beat sets it (plus a breath) so the voice is never cut: a lip-synced clip follows its recording
     // (audio sets the length where the model accepts it), and a start-mode talking beat with an
     // approved voice-over uses it as the clip's audio. Within the beat, a lip-synced clip lasts its
-    // recording plus a breath, as before.
-    const spoken = !speech && beat.type === "talking" && shot.voice.state === "approved" ? store.assets.get(shot.voice.assetId)?.audio?.durationSeconds : undefined;
+    // recording plus a breath, as before; on a recipe where the voice alone is one run, buildProposal
+    // shortens the breath to what that run allows (A52, speechClipLength).
+    // An episode's voice slot is its read, never the audio of a clip in the model's own voice.
+    const spoken = !speech && beat.type === "talking" && content.type !== "episode" && shot.voice.state === "approved" ? store.assets.get(shot.voice.assetId)?.audio?.durationSeconds : undefined;
     const voiceSeconds = take?.audio?.durationSeconds ?? spoken;
     const fromAudio =
       voiceSeconds === undefined
         ? beat.durationSeconds
         : voiceSeconds > beat.durationSeconds
-          ? voiceSeconds + 0.4
+          ? voiceSeconds + SPEECH_BREATH_SECONDS
           : take
-            ? Math.min(beat.durationSeconds, voiceSeconds + 0.4)
+            ? Math.min(beat.durationSeconds, voiceSeconds + SPEECH_BREATH_SECONDS)
             : beat.durationSeconds;
-    const durationSeconds = Math.round(Math.min(MAX_TAKE_SECONDS, input.durationSeconds ?? fromAudio) * 100) / 100;
-    const person = cast.character?.item.bible;
+    let durationSeconds = Math.round(Math.min(MAX_TAKE_SECONDS, input.durationSeconds ?? fromAudio) * 100) / 100;
+    let lead = episodeVoice?.kind === "own" ? episodeVoice.lead : undefined;
+    if (episodeVoice?.kind === "read") {
+      // The clip is as long as the read: the read is its sound, cut in its pauses (A41's planner).
+      const readSeconds = Math.round((await decodedAudioSeconds(resolveMediaPath(store.dataDir, episodeVoice.read.relativePath))) * 1000) / 1000;
+      const length = beatReadLengthProblem(beat.index, readSeconds);
+      if (length) fail("invalid", length);
+      if (input.durationSeconds !== undefined && Math.abs(input.durationSeconds - readSeconds) > 0.05) {
+        fail("invalid", `A clip made from beat ${beat.index}'s read is as long as the read (${readSeconds.toFixed(2)} s). Leave durationSeconds out, or change the line and make a new read.`);
+      }
+      durationSeconds = readSeconds;
+      if (Math.abs(readSeconds - beat.durationSeconds) >= 1) {
+        lead = `Beat ${beat.index} is planned at ${beat.durationSeconds} s and its read lasts ${readSeconds.toFixed(1)} s, so the clip, and beat ${beat.index} in the export, runs ${readSeconds.toFixed(1)} s.`;
+      }
+    }
     return buildProposal(context, {
       projectId: content.projectId,
       capability: firstLast ? "first_last_to_video" : speech ? "speech_to_video" : "image_to_video",
       recipeId: input.recipeId,
+      ...(lead ? { lead } : {}),
       shot: {
         kind: "clip",
         beat,
-        mode: input.mode,
+        mode: speech ? "speech" : input.mode,
         format: content.format,
         // The spec holds one run's length; a longer take is split into segment specs at submit.
         durationSeconds: Math.min(15, durationSeconds),
-        ...(person
-          ? {
-              character: {
-                name: person.name,
-                visualCore: person.visualCore,
-                wardrobe: cast.character!.link.wardrobe ?? person.wardrobeDefaults[0] ?? "the outfit shown in the start image",
-                voice: `a natural voice, ${inline(person.voice.pace)}`.slice(0, 200),
-              },
-            }
-          : {}),
+        ...(shown ? { character: clipCharacter(shown) } : {}),
+        ...(clipCast.length ? { cast: clipCast } : {}),
         ...(cast.product ? { product: { name: cast.product.name, ...(cast.product.appearance ? { appearance: cast.product.appearance } : {}) } } : {}),
+        ...(content.type === "episode" ? { episode: true as const } : {}),
       },
       references: lastAssetId
         ? [
@@ -497,6 +582,60 @@ export const generateClip = defineTool({
     });
   },
 });
+
+/**
+ * How an episode's talking beat gets its voice (A48), first match wins:
+ * - a model named for this run that makes video from images (image to video, or first and last):
+ *   the clip is made as before, in the model's own voice, on purpose; the card says so, and an
+ *   approved read stays approved;
+ * - an approved read (and no first-and-last mode): the clip is made from it;
+ * - a speaker with a voice (hosted or a sample) and no approved read: refused, naming the beat, the
+ *   speaker, and both ways forward;
+ * - a speaker with no voice at all: made as before, and the card says the voice is the model's own.
+ */
+async function episodeClipVoice(
+  context: ToolContext,
+  content: ContentPiece,
+  beat: Beat,
+  input: { recipeId?: string; mode: "start" | "first_last" | "speech" },
+): Promise<{ kind: "read"; read: Asset } | { kind: "own"; lead?: string }> {
+  const { store } = context;
+  const named = input.recipeId ? (await requireGeneration(context).recipes()).find((recipe) => recipe.id === input.recipeId) : undefined;
+  const onPurpose = named?.capability === "image_to_video" || named?.capability === "first_last_to_video";
+  const read = approvedBeatRead(store, content, beat.index);
+  const entry = beatCastIn(store, content.projectId, beat).speaker;
+  const speaker = entry ? castMember(store, content.projectId, entry.id).item : undefined;
+  const voice = speaker ? ownVoice(store, speaker) : undefined;
+  const n = beat.index;
+  const noVoice = speaker ? noVoiceLead(speaker.bible.name) : undefined;
+  if (onPurpose) {
+    if (read) return { kind: "own", lead: `This clip will carry the video model's own voice and will not use beat ${n}'s approved read. The read stays approved: to make the clip from it, propose the clip again without choosing a model.` };
+    if (speaker && voice?.has) {
+      const name = speaker.bible.name;
+      return { kind: "own", lead: `This clip will carry the video model's own voice, not ${voiceWords(speaker, voice)}, so ${name} can sound different in this beat than in the others. To keep ${name}'s voice, make and approve beat ${n}'s read (generate_voice_over with beatIndex ${n}), then propose the clip again without choosing a model.` };
+    }
+    return { kind: "own", lead: noVoice };
+  }
+  if (read && input.mode !== "first_last") return { kind: "read", read };
+  if (speaker && voice?.has) {
+    const name = speaker.bible.name;
+    if (read) {
+      fail("invalid", `Beat ${n} has an approved read in ${name}'s voice, and a first-and-last clip would carry the video model's own voice instead. Leave mode out to make the clip from the read, or name a first-and-last model for this run (recipeId) to use the model's own voice on purpose.`);
+    }
+    const slot = content.shots[n - 1]?.voice;
+    const reads = slot?.state === "open" && slot.candidateIds.length > 0;
+    const first = reads
+      ? `approve one of beat ${n}'s reads (approve kind voice), or make a new one in ${name}'s voice (generate_voice_over with beatIndex ${n})`
+      : `make and approve beat ${n}'s read in ${name}'s voice (generate_voice_over with beatIndex ${n}, then approve kind voice)`;
+    fail("invalid", `Beat ${n} is spoken by ${name}, who has a voice (${voiceWords(speaker, voice)}), and beat ${n} has no approved read, so this clip would carry the video model's own voice instead. Either ${first}, or name an image to video model for this run (recipeId) to use the model's own voice on purpose.`);
+  }
+  return { kind: "own", lead: noVoice };
+}
+
+/** What a clip card says when the speaker has no voice at all: the model's voice, and how to give one (A48). */
+function noVoiceLead(name: string): string {
+  return `This clip will carry the video model's own voice, which can differ from beat to beat: ${name} has no voice yet. To give ${name} one voice in every beat, set ${name}'s voice (set_character_voice) or give ${name} a voice sample (upload a recording on the Assets tab), then read each of ${name}'s lines (generate_voice_over) and make the clips from the reads.`;
+}
 
 const SubmitResultSchema = z.object({
   requestId: IdSchema,
@@ -537,6 +676,10 @@ export const submitProposal = defineTool({
     }
     const deps = runDeps(context);
     if (input.cancel) return cancelChained(context, proposal);
+    // A read or recording card made before a line changed never reserves or sends anything (A44), nor
+    // an episode beat's read or clip card made before its line or speaker changed (A48).
+    assertCardMatchesScript(context.store, proposal);
+    assertBeatCardMatches(context.store, proposal);
     const chained = await proposalChain(context, proposal);
     if (chained) return submitChained(context, proposal, chained, input);
     const request = await proposalRequest(context, proposal);
@@ -691,6 +834,7 @@ async function submitChained(
         ],
         images: [take.still.relativePath, ...(take.identity ? [take.identity.relativePath] : [])],
         spine: take.spine,
+        ...(take.join ? { join: take.join } : {}),
         target: proposal.target,
         ...base,
       },

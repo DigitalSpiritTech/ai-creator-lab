@@ -17,6 +17,7 @@ import {
   NO_PRODUCT_TEXT,
   PHOTO_MATCH,
   backdropFor,
+  castCore,
   clause,
   inline,
   onlyDescribedObjects,
@@ -24,6 +25,7 @@ import {
   sentence,
   withoutProductName,
 } from "./prompts";
+import { SIDES, castShape, onCameraSpeaker, otherOf, singleToCamera } from "./cast-roles";
 
 const NO_TEXT = "no text, captions, logos, or watermarks";
 const CONTRAST = "the outfit contrasts clearly with the background so the silhouette reads";
@@ -153,8 +155,100 @@ function productLine({ beat, product }: StillSpec): string | undefined {
   return product && beat.productVisible ? `Product: ${productAppearance(product)}${product.image ? `, the product from Image ${product.image}` : ""}, clearly visible, true to its shape, color, and materials.` : undefined;
 }
 
+type CastMember = NonNullable<StillSpec["cast"]>[number];
+
+/** The cast's reference images by index, then the product's and the set's, as `identityRefs` lists them. */
+function castRefs(spec: StillSpec, cast: readonly CastMember[]): [number, string][] {
+  const { beat, product, set } = spec;
+  const refs: [number, string][] = [];
+  for (const member of cast) {
+    const reference = member.character;
+    if (!reference) continue;
+    if (reference.mode === "sheet") refs.push([reference.image, `${member.name}'s character reference sheet`]);
+    else {
+      refs.push([reference.face, `${member.name}'s face`]);
+      if (reference.body) refs.push([reference.body, `${member.name}'s full body (build)`]);
+    }
+  }
+  if (product?.image) refs.push([product.image, beat.productVisible ? "product photo; reproduce this exact product" : "product photo, for reference only; the product is not in this shot"]);
+  if (set?.image) refs.push([set.image, set.photo ? `photo of the real place (${inline(set.name)}); match its layout, furniture, and lighting` : `the location, ${inline(set.name)}`]);
+  return refs;
+}
+
+/** "Avery Lane, a woman ..., wearing ... (Image 1)": a cast member by identity, wardrobe, and image. */
+function castPerson(member: CastMember): string {
+  const reference = member.character;
+  const image = !reference ? " (no image; described in words only)" : reference.mode === "sheet" ? ` (Image ${reference.image})` : ` (Image ${reference.face}${reference.body ? `, build from Image ${reference.body}` : ""})`;
+  return `${castCore(member)}${member.wardrobe ? `, wearing ${inline(member.wardrobe)}` : ""}${image}`;
+}
+
+/**
+ * The start frame of a beat whose named cast shapes it (`./cast-roles`). In an episode (`drama`, the
+ * default): two people in one frame (left to right in cast order, each from their own image, the
+ * speaker talking to the listener), one person talking to someone just off camera (a single), or one
+ * person reacting in silence, in a live-action look. Outside one: two people in the piece's own look,
+ * the speaker talking to the camera and the other beside them. Labeled segments as in
+ * {@link gptStillPrompt}, kept short enough for two full visual cores.
+ */
+export function gptCastStillPrompt(spec: StillSpec, cast: readonly CastMember[], drama = true): string {
+  const { beat, product, set } = spec;
+  const format = formatOf(spec);
+  const two = cast.length > 1;
+  const visual = product ? withoutProductName(beat.visual, product) : beat.visual;
+  const scene = set?.image ? `the place in Image ${set.image}` : set ? clause(set.name) : beat.setting ? clause(beat.setting) : undefined;
+  const speaker = onCameraSpeaker(cast, beat.type);
+  let action: string;
+  const single = !two && speaker === 0;
+  const lens = singleToCamera(cast, beat);
+  if (single) action = lens ? `${cast[0].name} is speaking straight into the camera, mouth slightly open mid-sentence.` : `${cast[0].name} is speaking to someone just off camera, mouth slightly open mid-sentence.`;
+  else if (!two) action = `${cast[0].name} is not speaking, mouth closed, a small natural reaction on the face.`;
+  else if (speaker < 0) action = "Neither is speaking; both have their mouths closed and natural expressions.";
+  else if (!drama) {
+    const talker = cast[speaker].name;
+    const listener = cast[otherOf(speaker)].name;
+    action = `${talker} is ${ACTIONS[format].talking}; ${listener} is beside ${talker}, not speaking, mouth closed, eyes on ${talker}, with a small natural reaction.`;
+  } else {
+    const talker = cast[speaker].name;
+    const listener = cast[otherOf(speaker)].name;
+    action = `${talker} is speaking to ${listener}, turned toward ${listener}, mouth slightly open mid-sentence; ${listener} listens, mouth closed, eyes on ${talker}, with a small natural reaction.`;
+  }
+  const subjects = two
+    ? `Subjects: ${cast.map((member, index) => `${SIDES[index]}, ${castPerson(member)}`).join("; ")}.`
+    : `Subject: ${castPerson(cast[0])}, the only person in the frame.`;
+  const keep = two
+    ? "keep each person's face, hair, build, and outfit as in their own image, never blending or swapping the two; "
+    : cast[0].character
+      ? keepIdentity({ ...spec, visualCore: cast[0].visualCore, character: cast[0].character })
+      : "";
+  const photographed = two && cast.some((member) => member.character?.photographed) ? "match each real person exactly as photographed; " : "";
+  const shape = format === "16:9" ? "horizontal 16:9" : "vertical 9:16";
+  return lines(
+    !drama
+      ? FRAME[format].use
+      : two
+        ? `Intended use: the start frame of a two-person dialogue beat in a ${shape} video.`
+        : single
+          ? `Intended use: a single in a dialogue scene, the start frame of one person's line in a ${shape} video.`
+          : `Intended use: a reaction shot, the start frame of one beat in a ${shape} video.`,
+    images(castRefs(spec, cast)),
+    scene ? `Scene: ${scene}.` : undefined,
+    subjects,
+    single
+      ? `Framing: a medium close-up; ${cast[0].name} ${lens ? "looks straight into the lens, speaking to the viewer" : "looks just off camera at the person they are talking to, never into the lens"}.`
+      : drama
+        ? `Framing: ${two ? "a medium two-shot" : "a close-up reaction shot"}; nobody looks at the camera.`
+        : "Framing: a medium two-shot.",
+    `Action: ${action} ${sentence(visual)}`,
+    productLine(spec),
+    drama ? "Style: photorealistic, candid live-action look, natural light, real-world textures." : FRAME[format].style,
+    `Constraints: ${two ? "one photograph of one moment, not a split screen, collage, or side-by-side panels; " : ""}${keep}${photographed}${inline(onlyDescribedObjects(visual))}; ${product && beat.productVisible ? `${NO_PRODUCT_TEXT}; ` : ""}${NO_TEXT}; ${FRAME[format].chrome}.`,
+  );
+}
+
 export function gptStillPrompt(spec: StillSpec): string {
   if (spec.recompose) return gptRecomposePrompt(spec);
+  const shape = castShape(spec);
+  if (shape !== "plain") return gptCastStillPrompt(spec, spec.cast!, shape === "drama");
   const { beat, character, product, set } = spec;
   const format = formatOf(spec);
   // The visual core puts the person in the frame; with no image of them (a bible and no locked

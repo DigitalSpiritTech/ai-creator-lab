@@ -571,6 +571,9 @@ describe("Video and Shorts in the client", () => {
       "Cut the Short Ridgeline in 30 s from the Video, 3 beats, 1 upscale to approve",
     );
     assert.equal(summarizeTool("set_reframe", { beatIndex: 2, focusX: 0.4 }, {}, "ok").title, "Moved the vertical crop for beat 2");
+    const avery = { character: { bible: { name: "Avery Lane" } } };
+    assert.equal(summarizeTool("set_character_voice", { voice: { provider: "fishaudio", id: "abc", label: "Sarah" } }, avery, "ok").title, "Set Avery Lane's voice to Sarah");
+    assert.equal(summarizeTool("set_character_voice", { voice: null }, avery, "ok").title, "Cleared Avery Lane's voice");
   });
 
   test("a 64-beat Video's Shots tab groups by chapter, opens the first group, and uses 16:9 tiles", () => {

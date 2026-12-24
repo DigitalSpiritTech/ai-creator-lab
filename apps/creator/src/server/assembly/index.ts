@@ -22,6 +22,8 @@ import { renderCutawayExport } from "@/server/assembly/cutaway-render";
 import { preflightRender, renderExport } from "@/server/assembly/render";
 import { removeMedia } from "@/server/media/files";
 import type { Store } from "@/server/store";
+import { assertEpisodeClipsFollowReads } from "@/server/tools/beat-read";
+import { readMadeClip } from "@/server/tools/read";
 
 export { captionFilters, escapeDrawtext, layoutCaption, wrapCaption } from "@/server/assembly/captions";
 export { planAssembly } from "@/server/assembly/graph";
@@ -72,7 +74,11 @@ async function startExport(store: Store, input: AssembleInput, exportId: string,
     const script =
       store.scripts.get(content.scriptId, content.scriptVersion) ?? fail("storage", "This content piece's script version is missing.");
     const find = (id: string) => store.assets.get(id);
-    if (input.strategy !== "take_cutaways") return { current, content, record: beginExport(exportId, content, script, find, context.now()) };
+    // An episode's talking clip made from a read must carry the beat's approved, matching read (A53).
+    assertEpisodeClipsFollowReads(store, content, script);
+    // An episode's talking clip made from its read carries the read, already leveled (A48): kept as it is.
+    const leveled = content.type === "episode" ? (id: string) => readMadeClip(store, id) : undefined;
+    if (input.strategy !== "take_cutaways") return { current, content, record: beginExport(exportId, content, script, find, context.now(), leveled) };
     const version = store.documents.latest("edl", content.id)?.version ?? 0;
     return { current, content, record: beginCutawayExport(exportId, content, script, version, find, context.now()) };
   };

@@ -33,7 +33,10 @@ import { reviseEdl } from "@creator-lab/core/domain/edl";
 import type { Store } from "@/server/store";
 import { type ToolContext, defineTool, ownerOf } from "@/server/tools/registry";
 import { checkPieceBody, savePiece } from "@/server/tools/pieces";
+import { linkedCharacters } from "@/server/tools/cast";
+import { serverPlugins } from "@/plugins/server";
 import { saveScriptRevision } from "@/server/tools/script";
+import { ownedLibraryItem } from "@/server/tools/shared";
 
 /** Appends a version of a document after its live record was saved. A save that changed nothing records nothing. */
 export function recordDocument<K extends StoredDocumentKind>(
@@ -54,15 +57,15 @@ export function recordDocument<K extends StoredDocumentKind>(
   });
 }
 
-/** The current content of a stored document, read from its live record. */
-function currentContent(store: Store, kind: StoredDocumentKind, subjectId: string) {
+/** The current content of a stored document, read from its live record; a bible or product card only of `ownerId`'s (A36). */
+function currentContent(store: Store, kind: StoredDocumentKind, subjectId: string, ownerId: string) {
   if (kind === "brief") {
     const brief = store.projects.getRequired(subjectId).brief;
     return brief ? briefContent(brief) : null;
   }
   if (kind === "piece") return store.pieces.getRequired(subjectId).body;
   if (kind === "edl") return store.content.getRequired(subjectId).edl;
-  const item = store.library.getRequired(subjectId);
+  const item = ownedLibraryItem(store, ownerId, subjectId);
   if (kind === "bible") return item.kind === "character" ? bibleContent(item) : fail("invalid", "This Library item is not a character.");
   return item.kind === "product" ? productContent(item) : fail("invalid", "This Library item is not a product.");
 }
@@ -91,7 +94,7 @@ export const listDocumentVersions = defineTool({
       return { kind, subjectId, current: script.version, versions: context.store.scripts.listVersions(subjectId).map(scriptVersionDocument) };
     }
     const versions = context.store.documents.list(kind, subjectId);
-    const live = currentContent(context.store, kind, subjectId);
+    const live = currentContent(context.store, kind, subjectId, ownerOf(context));
     const last = versions.at(-1);
     const current = live && last && sameContent(last.content, live) ? last.version : null;
     return { kind, subjectId, current, versions };
@@ -101,7 +104,7 @@ export const listDocumentVersions = defineTool({
 export const restoreDocumentVersion = defineTool({
   name: "restore_document_version",
   description:
-    "Restore an earlier version of a document: its content is saved again as the newest version, through the same rules as an edit, and every later step reads it. A restored bible keeps the locked face, body, and voice; a restored product card keeps only photos that are still active; a restored script withdraws approvals the way an edit would. Refused when that version is already current. Nothing is deleted, so a restore can itself be undone by restoring the version before it.",
+    "Restore an earlier version of a document: its content is saved again as the newest version, through the same rules as an edit, and every later step reads it. A restored bible keeps the locked face, body, and voice sample, and the provider voice; a restored product card keeps only photos that are still active; a restored script withdraws approvals the way an edit would. Refused when that version is already current. Nothing is deleted, so a restore can itself be undone by restoring the version before it.",
   input: ListInputSchema.extend({ version: z.number().int().positive() }).strict(),
   output: z.object({
     document: DocumentVersionSchema,
@@ -130,7 +133,7 @@ export const restoreDocumentVersion = defineTool({
         };
       }
       const source = store.documents.get(kind, subjectId, version) ?? missing();
-      if (sameContent(source.content, currentContent(store, kind, subjectId))) fail("invalid", "That version is already current.");
+      if (sameContent(source.content, currentContent(store, kind, subjectId, ownerOf(context)))) fail("invalid", "That version is already current.");
       const time = now();
       let skippedAssetIds: string[] = [];
       let document;
@@ -150,7 +153,12 @@ export const restoreDocumentVersion = defineTool({
         document = recordDocument(context, "edl", subjectId, saved.edl!, version);
       } else if (source.kind === "piece") {
         const piece = store.pieces.getRequired(subjectId);
-        const saved = savePiece(context, revisePiece(piece, { body: checkPieceBody(piece.type, source.content) }, time), version);
+        const body = checkPieceBody(piece.type, source.content);
+        // A restored body is checked against the project's links today, in the words used at save (A48).
+        const linked = linkedCharacters(store, piece.projectId);
+        const problem = serverPlugins.pieceType(piece.type)?.checkLinks?.(body, linked);
+        if (problem) fail("invalid", `Version ${version} cannot be restored as it is. ${problem}`);
+        const saved = savePiece(context, revisePiece(piece, { body }, time), version);
         document = context.store.documents.latest("piece", saved.id);
       } else {
         const item = store.library.getRequired(subjectId);

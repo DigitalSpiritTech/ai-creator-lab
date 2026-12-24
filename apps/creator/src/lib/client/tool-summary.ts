@@ -76,7 +76,7 @@ const TITLES: Record<string, (input: Dict, output: Dict) => string> = {
   refine_still: () => "Proposed a refined still",
   generate_clip: (input) => join([input.mode === "speech" ? "Proposed a lip-synced clip" : input.mode === "first_last" ? "Proposed a first-and-last clip" : "Proposed a clip", beat(input)]).replace(" · ", " for "),
   extract_voice_sample: () => "Took the voice sample from the clip",
-  generate_voice_over: (input) => join(["Proposed a voice recording", beat(input)]).replace(" · ", " for "),
+  generate_voice_over: (input) => (input.read === true ? "Proposed the read: every line in one voice" : join(["Proposed a voice recording", beat(input)]).replace(" · ", " for ")),
   approve: (input) => join([`Approved the ${str(input.kind) ?? "candidate"}`, beat(input)]).replace(" · ", " for "),
   archive_asset: () => "Archived an asset",
   delete_asset_everywhere: () => "Deleted an asset everywhere",
@@ -103,6 +103,12 @@ const TITLES: Record<string, (input: Dict, output: Dict) => string> = {
     return `Cut the Short${title ? ` ${title}` : ""} from the Video${beats ? `, ${beats} beat${beats === 1 ? "" : "s"}` : ""}${upscales ? `, ${upscales} upscale${upscales === 1 ? "" : "s"} to approve` : ""}`;
   },
   set_reframe: (input) => join(["Moved the vertical crop", beat(input)]).replace(" · ", " for "),
+  set_character_voice: (input, output) => {
+    const name = str(dict(dict(output.character).bible).name);
+    const whose = name ? `${name}'s voice` : "the character's voice";
+    const label = str(dict(input.voice).label);
+    return input.voice === null ? `Cleared ${whose}` : `Set ${whose}${label ? ` to ${label}` : ""}`;
+  },
   generate_take: () => "Proposed the full talking recording",
   transcribe_take: () => "Proposed a transcription of the recording",
   save_edl: (input, output) => {

@@ -8,9 +8,10 @@
  * (`SERVER_PLUGINS`, or a plugin's server half in `SERVER_PARTS`).
  * @packageDocumentation
  */
+import { microdramaPlugin } from "@creator-lab/content-microdrama";
 import { socialPostPlugin } from "@creator-lab/content-social-post";
 import { ugcAdPlugin } from "@creator-lab/content-ugc-ad";
 import { videoPlugin } from "@creator-lab/content-video";
 import type { PluginDefinition } from "@creator-lab/core/registry";
 
-export const INSTALLED_PLUGINS: readonly PluginDefinition[] = [ugcAdPlugin, socialPostPlugin, videoPlugin];
+export const INSTALLED_PLUGINS: readonly PluginDefinition[] = [ugcAdPlugin, socialPostPlugin, videoPlugin, microdramaPlugin];

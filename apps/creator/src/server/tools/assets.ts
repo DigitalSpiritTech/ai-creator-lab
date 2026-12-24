@@ -5,7 +5,9 @@
 import { z } from "zod";
 import { AssetKindSchema, AssetSchema } from "@creator-lab/core/domain/asset";
 import { IdSchema, RecipeIdSchema, text } from "@creator-lab/core/domain/common";
-import { ContentPieceSchema, type Shot, type ShortSource, approveCandidate, approveTake } from "@creator-lab/core/domain/content";
+import { type ContentPiece, ContentPieceSchema, type Shot, type ShortSource, approveCandidate, approveRead, approveTake } from "@creator-lab/core/domain/content";
+import { beatReadProblem } from "@creator-lab/core/domain/read";
+import type { Beat } from "@creator-lab/core/domain/script";
 import { fail } from "@creator-lab/core/domain/failure";
 import { CharacterLinkSchema, approveReferenceSheet } from "@creator-lab/core/domain/library";
 import { PluginPieceSchema, SlotKeySchema, approvePieceCandidate } from "@creator-lab/core/domain/piece";
@@ -16,16 +18,18 @@ import { attentionFocus } from "@/server/media/crop";
 import { archiveStoredAsset, deleteAssetEverywhere, restoreStoredAsset } from "@/server/media/lifecycle";
 import type { Store } from "@/server/store";
 import { recordDocument } from "@/server/tools/documents";
+import { assertReadMatches, assertRecordingMatches, pieceScript } from "@/server/tools/read";
+import { assertBeatReadMatches, beatNow, beatReadOf, characterName, clipReadProblem, episodeCandidateProblem, isEpisodeTalking, isEpisodeVoiceOver, offScreenClipProblem, voiceOverProblem } from "@/server/tools/beat-read";
 import { defineTool } from "@/server/tools/registry";
 import { archiveUnselected, jobSiblings, requireActiveAsset } from "@/server/tools/shared";
 
 const ApproveInputSchema = z
   .object({
     kind: z
-      .enum(["still", "clip", "voice", "sheet", "slot", "take"])
-      .describe("still, clip, or voice (a voice-over recording) for a beat's shot; sheet for a project's character reference sheet; slot for a named slot of a plugin content piece (such as a 4:5 still); take for an Ad's full talking recording (recording with cutaways)."),
+      .enum(["still", "clip", "voice", "sheet", "slot", "take", "read"])
+      .describe("still, clip, or voice (a voice-over recording) for a beat's shot; sheet for a project's character reference sheet; slot for a named slot of a plugin content piece (such as a 4:5 still); take for an Ad's full talking recording (recording with cutaways); read for the recording's read (every line in one voice), which the talking recording is then made from."),
     assetId: IdSchema,
-    contentId: IdSchema.optional().describe("Required for still, clip, voice, slot, and take."),
+    contentId: IdSchema.optional().describe("Required for still, clip, voice, slot, take, and read."),
     beatIndex: z.number().int().positive().optional().describe("Required for still, clip, and voice; beats start at 1."),
     slot: SlotKeySchema.optional().describe("Required for slot: the piece's slot key, such as 4:5."),
     projectId: IdSchema.optional().describe("Required for sheet."),
@@ -39,7 +43,7 @@ const ApproveInputSchema = z
         ? (["projectId", "characterId"] as const)
         : input.kind === "slot"
           ? (["contentId", "slot"] as const)
-          : input.kind === "take"
+          : input.kind === "take" || input.kind === "read"
             ? (["contentId"] as const)
             : (["contentId", "beatIndex"] as const);
     for (const key of needed) {
@@ -50,7 +54,7 @@ const ApproveInputSchema = z
 export const approve = defineTool({
   name: "approve",
   description:
-    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, a project's character reference sheet (needs a wardrobe), a named slot of a plugin content piece (kind slot, such as its 4:5 still), or an Ad's full talking recording (kind take, for a recording-with-cutaways export). The other candidates are archived with the reason 'not selected' unless archiveSiblings is false.",
+    "Approve one candidate: a beat's still, a beat's clip (needs an approved still), a beat's voice-over recording, a project's character reference sheet (needs a wardrobe), a named slot of a plugin content piece (kind slot, such as its 4:5 still), an Ad's full talking recording (kind take, for a recording-with-cutaways export; refused when the script's lines changed since it was made), or the recording's read (kind read: every line in one voice; refused when the script's lines changed since it was made). The other candidates are archived with the reason 'not selected' unless archiveSiblings is false.",
   input: ApproveInputSchema,
   output: z.object({
     content: ContentPieceSchema.nullable(),
@@ -83,14 +87,58 @@ export const approve = defineTool({
       if (input.kind === "take") {
         const asset = requireActiveAsset(store, input.assetId, ["video"]);
         const content = store.content.getRequired(input.contentId!);
+        // A recording made for lines that changed since is never approved for the new ones (A45).
+        assertRecordingMatches(store, asset, pieceScript(store, content));
         const result = approveTake(content, asset.id, time);
         const saved = result.content === content ? content : store.content.update(result.content);
         const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
         return { content: saved, link: null, archivedAssetIds };
       }
+      if (input.kind === "read") {
+        const asset = requireActiveAsset(store, input.assetId, ["audio"]);
+        const content = store.content.getRequired(input.contentId!);
+        // A read made from lines that changed since is never approved for the new ones.
+        assertReadMatches(store, asset, pieceScript(store, content));
+        const result = approveRead(content, asset.id, time);
+        const saved = result.content === content ? content : store.content.update(result.content);
+        const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
+        return { content: saved, link: null, archivedAssetIds };
+      }
       const kinds = input.kind === "still" ? (["image"] as const) : input.kind === "voice" ? (["audio"] as const) : (["video", "storyboard"] as const);
-      const asset = requireActiveAsset(store, input.assetId, [...kinds]);
       const content = store.content.getRequired(input.contentId!);
+      // An episode's talking beat (A48): a read of words, a speaker, or a voice (A53) the beat no
+      // longer has is never approved, nor a clip made from another read than the beat's approved one.
+      const beat = content.type === "episode" ? pieceScript(store, content).beats[input.beatIndex! - 1] : undefined;
+      const talking = !!beat && isEpisodeTalking(content, beat);
+      // A b-roll or text-card beat's off-screen voice-over, judged the same way (A55).
+      const voiceOver = input.kind === "voice" && !!beat && isEpisodeVoiceOver(content, beat);
+      // An off-screen beat with no line takes no voice-over (A59): the export would mix it in unjudged.
+      if (beat && !talking && !voiceOver && input.kind === "voice") {
+        fail("invalid", `Beat ${beat.index} has no line, so it takes no voice-over. Add a line to the script first, then make the voice-over (generate_voice_over with beatIndex ${beat.index}).`);
+      }
+      if ((talking || voiceOver) && input.kind === "voice") refuseArchivedRead(store, content, beat!, input.assetId);
+      const asset = requireActiveAsset(store, input.assetId, [...kinds]);
+      if (talking && input.kind === "voice") assertBeatReadMatches(store, content, beat!, asset);
+      if (voiceOver) {
+        const problem = voiceOverProblem(store, content, beat!, asset);
+        if (problem) fail("conflict", problem);
+      }
+      if (talking && input.kind === "clip") {
+        const problem = clipReadProblem(store, content, beat!, asset);
+        if (problem) fail("conflict", problem);
+      }
+      // An off-screen beat's clip is never driven by audio (A59).
+      if (beat && !talking && input.kind === "clip") {
+        const problem = offScreenClipProblem(store, content, beat, asset);
+        if (problem) fail("invalid", problem);
+      }
+      // An episode's slot takes only what the app's tools make for it, judged from the job record (A60).
+      if (beat) {
+        const problem = episodeCandidateProblem(store, content, beat, input.kind, asset);
+        if (problem) fail("invalid", problem);
+      }
+      // Another read approved: a clip made from the old one keeps its approval and is flagged (its
+      // view's `problem`, and the export refuses it) until it is made again from this read (A53).
       const result = approveCandidate(content, input.beatIndex!, input.kind, asset.id, time, short);
       const saved = result.content === content ? content : store.content.update(result.content);
       const archivedAssetIds = input.archiveSiblings ? archiveUnselected(store, result.siblingIds, time) : [];
@@ -181,3 +229,24 @@ export const listAssets = defineTool({
   output: z.object({ assets: z.array(AssetSchema) }),
   run: ({ store }, input) => ({ assets: store.assets.list(input) }),
 });
+
+/**
+ * Refuses an archived read of an episode's talking beat in its own words (A53): when it no longer
+ * matches the beat, why (restoring it would not help); else that it is archived and how to restore it.
+ */
+function refuseArchivedRead(store: Store, content: ContentPiece, beat: Beat, assetId: string): void {
+  const asset = store.assets.get(assetId);
+  if (!asset || asset.state.state === "active" || asset.kind !== "audio") return;
+  const n = beat.index;
+  const read = beatReadOf(store, asset);
+  let problem: string | null = null;
+  try {
+    problem = read ? beatReadProblem(read, beatNow(store, content.projectId, beat), characterName(store)) : null;
+  } catch {
+    problem = null;
+  }
+  if (beat.type !== "talking") {
+    fail("conflict", problem ? `This voice-over is archived and no longer matches beat ${n}. ${problem}` : `This voice-over of beat ${n} is archived. Restore it first (archive_asset with restore true, or on the Archive page), then approve it, or make a new one (generate_voice_over with beatIndex ${n}).`);
+  }
+  fail("conflict", problem ? `This read is archived and no longer matches beat ${n}. ${problem}` : `This read of beat ${n} is archived. Restore it first (archive_asset with restore true, or on the Archive page), then approve it, or make a new read (generate_voice_over with beatIndex ${n}).`);
+}

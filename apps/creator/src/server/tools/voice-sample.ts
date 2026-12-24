@@ -5,7 +5,7 @@
  * job happened to keep.
  * @packageDocumentation
  */
-import { type Recipe, type VoiceSample, type VoiceSampleGap, sampleLength, voiceSampleGap } from "@creator-lab/core/catalog";
+import { type Recipe, VOICE_ID_SLOT, type VoiceSample, type VoiceSampleGap, inputVoiceId, recipeVoiceInput, sampleLength, voiceSampleGap } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import type { Capability } from "@creator-lab/core/domain/capability";
 import { fail } from "@creator-lab/core/domain/failure";
@@ -38,9 +38,17 @@ export async function voiceSampleOf(context: ToolContext, assets: Asset[], capab
   return { seconds, ...(transcript ? { transcript } : {}) };
 }
 
-/** The slots this recipe has, of those given, with refText filled from the sample. */
+/**
+ * The slots this recipe has, of those given, with refText filled from the sample. A recipe that
+ * reads in a hosted voice (`recipeVoiceInput` "id"), and the mock text to speech standing in for
+ * one, keep the voice id (`slots.voiceId`); every other Router or mock recipe takes no slots.
+ */
 export function slotsFor(recipe: Recipe, given: Slots, sample: VoiceSample | undefined): NonNullable<Slots> {
-  if (recipe.kind !== "workflow") return {};
+  if (recipe.kind !== "workflow") {
+    const voiceId = inputVoiceId(given);
+    const readsId = recipeVoiceInput(recipe) === "id" || (recipe.kind === "mock" && recipe.capability === "text_to_speech");
+    return readsId && voiceId ? { [VOICE_ID_SLOT]: voiceId } : {};
+  }
   const slots = { ...given, ...(sample?.transcript ? { refText: sample.transcript } : {}) };
   return Object.fromEntries(Object.entries(slots).filter(([name]) => name in recipe.sidecar.slots));
 }

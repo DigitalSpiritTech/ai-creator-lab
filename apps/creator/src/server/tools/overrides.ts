@@ -11,7 +11,7 @@
  * @packageDocumentation
  */
 import { z } from "zod";
-import { AspectRatioSchema, CapabilitySchema, PromptStyleSchema, type Recipe, inferPromptStyle, isAspectRatioVerified, placeRecipe, supportsAspectRatio } from "@creator-lab/core/catalog";
+import { AspectRatioSchema, CapabilitySchema, PromptStyleSchema, type Recipe, inferPromptStyle, inputVoiceId, isAspectRatioVerified, placeRecipe, supportsAspectRatio, VoiceIdSchema } from "@creator-lab/core/catalog";
 import { IdSchema, RecipeIdSchema } from "@creator-lab/core/domain/common";
 import { fail } from "@creator-lab/core/domain/failure";
 import { GenerationProposalSchema } from "@creator-lab/core/domain/job";
@@ -19,7 +19,7 @@ import { ProjectPreferencesSchema, setRecipePreference } from "@creator-lab/core
 import type { ShotSpec } from "@creator-lab/core/domain/shot-spec";
 import { availableRecipes, recipeRunnable } from "@creator-lab/executors/availability";
 import { defaultRecipes } from "@creator-lab/recipes/defaults";
-import { buildProposal, ratioMatters, referenceAssets, referenceRange, shotOf } from "@/server/tools/proposals";
+import { buildProposal, ratioMatters, referenceAssets, referenceRange, shotOf, voiceKindProblem } from "@/server/tools/proposals";
 import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/registry";
 import { sampleOptionReason, voiceSampleOf } from "@/server/tools/voice-sample";
 
@@ -188,6 +188,7 @@ export const recipeOptions = defineTool({
       assetId: IdSchema.optional(),
       voiceAssetId: IdSchema.optional().describe("A voice-over's sample, to check each recipe against; taken from the job when assetId is given."),
       refTextGiven: z.boolean().optional().describe("The proposal carries its own refText, so a sample without a transcript still has one."),
+      voiceId: VoiceIdSchema.optional().describe("A voice-over read in a hosted voice: the proposal's slots.voiceId (A40); taken from the job when assetId is given."),
     })
     .strict()
     .refine((value) => value.assetId || value.capability, "Pass a capability or an assetId."),
@@ -209,6 +210,7 @@ export const recipeOptions = defineTool({
     let ratio = input.aspectRatio;
     let voiceAssetId = input.voiceAssetId;
     let refTextGiven = input.refTextGiven;
+    let voiceId = input.voiceId?.trim() || undefined;
     if (input.assetId) {
       const asset = store.assets.getRequired(input.assetId);
       if (asset.provenance.source !== "generated") fail("invalid", "Only generated candidates can be regenerated.");
@@ -225,6 +227,7 @@ export const recipeOptions = defineTool({
         // An archived or deleted sample cannot be checked here; regenerating from it is refused anyway.
         voiceAssetId = job.request.inputs.map((pin) => store.assets.get(pin.assetId)).find((pinned) => pinned?.kind === "audio" && pinned.state.state === "active")?.id;
         refTextGiven = !!String(job.request.input.slots?.refText ?? "").trim();
+        voiceId = inputVoiceId(job.request.input.slots);
       }
     }
     const wanted = capability ?? fail("invalid", "Pass a capability or an assetId.");
@@ -244,7 +247,9 @@ export const recipeOptions = defineTool({
       const [min, max] = referenceRange(recipe);
       const takesReferences = references >= min && references <= max;
       const supportsRatio = shape ? supportsAspectRatio(recipe, shape) : null;
-      const sampleReason = sampleOptionReason(recipe, voice);
+      // With the step's voice known (a hosted voice id, or a sample), a recipe for the other kind does not fit (A40).
+      const voiceKnown = wanted === "text_to_speech" && (voiceId !== undefined || voiceAssetId !== undefined);
+      const sampleReason = sampleOptionReason(recipe, voice) ?? (voiceKnown ? (voiceKindProblem(recipe, voiceId) ?? null) : null);
       const fits = takesReferences && supportsRatio !== false && !sampleReason;
       const reason = !takesReferences
         ? `Takes ${min === max ? min : `${min} to ${max}`} reference image${max === 1 ? "" : "s"}; this step has ${references}.`

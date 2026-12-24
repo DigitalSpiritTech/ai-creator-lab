@@ -112,6 +112,7 @@ export const VideoFieldSchema = z
   .strict();
 export type VideoField = z.infer<typeof VideoFieldSchema>;
 
+/** `binary`: the response body is the output itself (audio bytes from ElevenLabs or Fish Audio), not a document. */
 export const RouterOutputFamilySchema = z.enum(["gemini", "flux", "minimax", "wan", "kling", "seedance", "ltx", "openai", "pruna", "binary"]);
 export type RouterOutputFamily = z.infer<typeof RouterOutputFamilySchema>;
 
@@ -126,6 +127,12 @@ export const RouterFieldMapSchema = z
     sizeTier: FieldTargetsSchema.optional(),
     duration: FieldTargetsSchema.optional(),
     seed: FieldTargetsSchema.optional(),
+    /**
+     * Where a hosted voice's id goes (Fish Audio's `reference_id`), from the generation input's
+     * `slots.voiceId` (`VOICE_ID_SLOT`). A recipe with this target reads in that voice, takes no
+     * voice sample, and refuses a run without an id before any request (see `recipeVoiceInput`).
+     */
+    voiceId: FieldTargetsSchema.optional(),
     output: RouterOutputFamilySchema.optional(),
   })
   .strict();

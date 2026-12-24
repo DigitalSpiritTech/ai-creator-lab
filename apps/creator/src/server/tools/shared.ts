@@ -53,8 +53,10 @@ export function archiveUnselected(store: Store, assetIds: string[], now: number)
   return archived;
 }
 
-export function requireActiveAsset(store: Store, assetId: string, kinds: Asset["kind"][]): Asset {
+export function requireActiveAsset(store: Store, assetId: string, kinds: Asset["kind"][], ownerId?: string): Asset {
   const asset = store.assets.getRequired(assetId);
+  // Another owner's asset is not found, as if it did not exist (A36).
+  if (ownerId !== undefined && asset.ownerId !== ownerId) fail("not_found", "This asset could not be found.");
   if (asset.state.state !== "active") fail("invalid", "Restore this asset before using it.");
   if (!kinds.includes(asset.kind)) fail("invalid", `Choose a ${kinds.join(" or ")} asset.`);
   return asset;
@@ -81,6 +83,16 @@ export function linkedReferenceIds(store: Store, projectId: string): Set<string>
     if (link.kind === "character" && link.sheetAssetId) ids.add(link.sheetAssetId);
   }
   return ids;
+}
+
+/**
+ * A Library item of `ownerId`, by id: another owner's item is not found, as if it did not exist
+ * (A36), in the words the store uses for a missing one.
+ */
+export function ownedLibraryItem(store: Store, ownerId: string, id: string): LibraryItem {
+  const item = store.library.get(id);
+  if (!item || item.ownerId !== ownerId) fail("not_found", "This Library item could not be found.");
+  return item;
 }
 
 /**

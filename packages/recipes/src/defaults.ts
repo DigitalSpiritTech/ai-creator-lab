@@ -21,13 +21,15 @@ import {
 import { loadWorkflowRecipes, type WorkflowMeta } from "./workflows";
 import { GEMINI_RATIOS, OPENAI_CUSTOM_SIZES, OPENAI_MAX_IMAGES, geminiImageFieldMap, openaiImageFieldMap } from "./router-fieldmaps";
 import { FISH_TRANSCRIBE_ID } from "./transcription";
+import { HOSTED_VOICE_RECIPES } from "./voices";
 
 export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "z-image-turbo-t2i": {
     title: "Z-Image Turbo on Comfy Cloud",
     verified: "2026-10-26",
-    // VERIFICATION: 1:1 from the October 26 spike face and product (1024x1024); 4:5 from the 16:35 live-check face lock (896x1120).
-    verifiedAspectRatios: ["1:1", "4:5"],
+    // VERIFICATION: 1:1 from the October 26 spike face and product (1024x1024); 4:5 from the 16:35 live-check face lock (896x1120);
+    // 9:16 from the December 23 13:01 Microdrama run through the app (TASKS B42), an episode's b-roll still at 576x1024.
+    verifiedAspectRatios: ["1:1", "4:5", "9:16"],
     costHint: "About 2 to 3 credits per 1024x1024 still.",
     ceilingUsd: 0.03,
     defaults: { width: 1024, height: 1024 },
@@ -35,9 +37,11 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
   "qwen-image-edit-2511-1ref": {
     title: "Qwen Image Edit 2511, one reference, on Comfy Cloud",
     verified: "2026-10-27",
-    // VERIFICATION: the October 27 11:30 spike body, 768x1344.
+    // VERIFICATION: the October 27 11:30 spike body, 768x1344. The December 23 13:01 Microdrama run
+    // (TASKS B42) measured 4 to 5 credits for a single still from a reference sheet, and the same for
+    // one text-guided edit (refine_still), by whole-credit balance readings.
     verifiedAspectRatios: ["9:16"],
-    costHint: "About 6 credits at 768x1344.",
+    costHint: "About 4 to 5 credits a still or one text-guided edit (December 23, 2026); about 6 at 768x1344 on October 27.",
     ceilingUsd: 0.05,
     defaults: { width: 768, height: 1344 },
   },
@@ -45,9 +49,11 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     title: "Qwen Image Edit 2511, two references, on Comfy Cloud",
     verified: "2026-10-26",
     // VERIFICATION: 9:16 from the October 26 spike composite (768x1344); 16:9 from the December 10
-    // F14 still (1344x768, the sheet and the product).
+    // F14 still (1344x768, the sheet and the product). The December 23 13:01 Microdrama run (TASKS
+    // B42) made two people in one still from their two reference sheets, about 5.5 credits a
+    // candidate at 768x1344, and two reference sheets at about 6 each.
     verifiedAspectRatios: ["9:16", "16:9"],
-    costHint: "About 7 credits at 768x1344.",
+    costHint: "About 5.5 credits a still at 768x1344 and about 6 a reference sheet (December 23, 2026).",
     ceilingUsd: 0.05,
     defaults: { width: 768, height: 1344 },
   },
@@ -213,6 +219,49 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     defaults: { width: 480, height: 832, length: 77 },
     notes: "The still is the reference frame and the approved voice recording drives the mouth; the length follows the recording, 4.8 s per run (longer ones are chained).",
   },
+  // B41: the B40 spike graph as a recipe. VERIFICATION: the December 22 13:01 run through the app
+  // (TASKS B41), a recording from a read in three chained segments at 576x1024 (9:16), 24 fps, of 121,
+  // 73, and 81 frames (121, 68, and 75 kept), each job passing on its first try in 67, 35, and 26 s.
+  //
+  // One run makes at most 121 frames, the length ltx-2.5-i2v is verified at on the same model, canvas,
+  // and sampler; the December 22 run made one of 121. The frames cover the recording (8n+1, rounded up;
+  // the sidecar's `cover`), so the speech never runs past the last frame: one run takes at most 5.04 s
+  // (120.96 frames, so 121; 121 / 24 = 5.042 would round up to 129), with no half-second slack, and
+  // anything longer is chained, driven by the audio.
+  //
+  // Ceiling: set before the run from the dearest spike run per frame, 7.49 credits for 73 frames (0.103
+  // a frame; the others 4.64 for 65, and 1.89 to 4.62 for 65-frame chain segments). Scaled to 121
+  // frames that is 12.4 credits (ltx-2.5-i2v measured about 10 at 121); 1.5 times is 18.6 credits,
+  // 0.089 USD at 210 credits per USD, rounded up to 0.09 USD (18.9 credits) per run. The December 22
+  // run cost about 13 credits by the balance (whole credits) for its 275 frames, about 0.047 a frame,
+  // so about 5.7 for 121: under half the spike's dearest rate, from one recording whose per-job cost
+  // was not read. Cloud bills GPU time and the first segment took twice as long as the others, so the
+  // ceiling stays at 0.09 USD until more runs show the spike's rate was the outlier.
+  //
+  // The December 23 13:01 Microdrama run through the app (TASKS B42) made a beat's clip from its
+  // read four times at 576x1024: clips of 71, 76, and 61 frames in one run each, and one 7.55 s read
+  // in two runs (61 and 121 frames) cut in its pause. By whole-credit balance readings: 8 credits for
+  // the 71-frame clip (about 0.11 a frame, so about 13.6 for 121 frames, still under the 18.9-credit
+  // ceiling) and 10 for episode 2's three runs of 61, 61, and 121 frames. The 76-frame clip was read
+  // together with a b-roll clip by ltx-2.5-i2v (14 for the two), so it has no figure of its own. The
+  // ceiling stays.
+  "ltx-2.5-a2v": {
+    title: "LTX 2.5 audio to video on Comfy Cloud",
+    // The first logged run's date, as every recipe here keeps; later runs are noted above.
+    verified: "2026-12-22",
+    // VERIFICATION: the December 22 13:01 recording from a read and the December 23 13:01 beat clips
+    // from their reads (one run, and two), 576x1024.
+    verifiedAspectRatios: ["9:16"],
+    costHint: "About 8 credits for a 71-frame clip and 10 for three runs of 61, 61, and 121 frames at 576x1024 (December 23, 2026); 13 for three on December 22. Reserves up to 0.09 USD (18.9 credits) a run.",
+    ceilingUsd: 0.09,
+    fitImages: true,
+    defaults: { width: 576, height: 1024, length: 121 },
+    // Tagged `offered` so the selector listed it before its logged run; the default for a recording made from a read (A41).
+    tags: ["offered", "read_recording"],
+    length: { nativeMaxSeconds: 5.04 },
+    notes:
+      "The still is the first frame and the supplied speech drives the mouth: the recording is frozen into the generation and its own waveform is the clip's sound. 9:16 at 576x1024 only. The length covers the recording (8n+1 at 24 fps), at most 5.04 s (121 frames) per run; longer recordings are chained, each segment following its slice of the recording.",
+  },
   "chatterbox-turbo-tts": {
     title: "Chatterbox Turbo voice clone on Comfy Cloud",
     verified: "2026-10-28",
@@ -253,7 +302,8 @@ export const WORKFLOW_META: Record<string, WorkflowMeta> = {
     title: "LTX 2.5 image to video on Comfy Cloud",
     verified: "2026-10-26",
     // VERIFICATION: 9:16 from the October 26 spike and every later LTX row (576x1024); 16:9 from the
-    // December 10 F14 clip (1024x576).
+    // December 10 F14 clip (1024x576). The December 23 B42 b-roll clip (73 frames at 576x1024) was
+    // read together with a 76-frame ltx-2.5-a2v clip, 14 credits for the two, so its hint is unchanged.
     verifiedAspectRatios: ["9:16", "16:9"],
     costHint: "About 10 credits for 121 frames at 576x1024 with audio.",
     ceilingUsd: 0.08,
@@ -592,6 +642,10 @@ export const ROUTER_RECIPES: RouterRecipe[] = [
       output: "pruna",
     },
   }),
+  // Hosted voices (B35, listed by A40): a voice-over or a read in a character's hosted voice. The
+  // tools layer passes over them for a run without a voice id, so a character with none is read by
+  // the cloning recipes as before.
+  ...HOSTED_VOICE_RECIPES,
   ...PREMIUM_IMAGE_RECIPES,
 ];
 
@@ -639,8 +693,13 @@ export const DEFAULT_RECIPE_IDS: Partial<Record<Capability, { primary: string; s
  * spike (TASKS B24) passes its three measured runs. The flip is two edits in this file: add
  * `character_start: "krea-2-turbo-t2i",` here and `tags: ["character_start"],` to Krea's
  * WORKFLOW_META entry, with its ceilingUsd set to about 1.5 times the measured cost.
+ *
+ * `read_recording` is the talking recording made from an approved read (A41): LTX 2.5 audio to video,
+ * chosen by the B40 spike for following a long read in segments, verified through the app on
+ * December 22, 2026 (B41). The same recipe made a Microdrama beat's clip from its read on December
+ * 23, 2026 (B42), in one run and in two.
  */
-export const DEFAULT_PURPOSE_RECIPE_IDS: Partial<Record<RecipeTag, string>> = {};
+export const DEFAULT_PURPOSE_RECIPE_IDS: Partial<Record<RecipeTag, string>> = { read_recording: "ltx-2.5-a2v" };
 
 /** The purpose default among loaded recipes, when it is configured, verified, and tagged. */
 export function purposeRecipe(recipes: readonly Recipe[], purpose: RecipeTag, ids: Partial<Record<RecipeTag, string>> = DEFAULT_PURPOSE_RECIPE_IDS): Recipe | undefined {

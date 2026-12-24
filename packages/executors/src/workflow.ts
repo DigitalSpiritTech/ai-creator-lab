@@ -30,6 +30,7 @@ import {
   applySlots,
   audioSlotNames,
   capabilityMedia,
+  coveringLength,
   imageSlotNames,
   ratioValue,
   recipePartnerNodes,
@@ -274,6 +275,12 @@ export function planWorkflow(recipe: WorkflowRecipe, input: GenerationInput, gra
     if (input.length !== undefined) {
       if (snapLength(input.length, rule, max) !== input.length) throw invalid(`A length of ${input.length} frames breaks the ${rule} rule${max ? ` or the ${max}-frame limit` : ""}.`);
       length = input.length;
+    } else if (input.durationSeconds !== undefined && fps && sidecar.limits.length?.cover) {
+      // The supplied recording sets the length: cover it, and refuse rather than cut it.
+      length = coveringLength(input.durationSeconds, fps, rule);
+      if (max !== undefined && length > max) {
+        throw invalid(`${input.durationSeconds} s needs ${length} frames; ${recipe.title} makes at most ${max} (${(max / fps).toFixed(2)} s) in one run, so a longer recording is made as a chained recording.`);
+      }
     } else if (input.durationSeconds !== undefined && fps) {
       length = snapLength(input.durationSeconds * fps, rule, max);
     } else {

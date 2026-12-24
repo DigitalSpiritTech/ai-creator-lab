@@ -124,7 +124,7 @@ export function estimateText(proposal: GenerationProposal): string {
 }
 
 /** What the model reads back from a successful tool call. */
-function resultText(context: ToolContext, projectId: string, name: string, output: unknown): string {
+async function resultText(context: ToolContext, projectId: string, name: string, output: unknown): Promise<string> {
   const proposal = GenerationProposalSchema.safeParse(output);
   if (proposal.success) {
     const p = proposal.data;
@@ -143,7 +143,7 @@ function resultText(context: ToolContext, projectId: string, name: string, outpu
   }
   if (name === "get_project_state") {
     const plugin = projectAssistant(context.store, projectId);
-    if (plugin) return pluginState(context.store, projectId, plugin).lines.join("\n");
+    if (plugin) return (await pluginState(context, projectId, plugin)).lines.join("\n");
     const snapshot = loadSnapshot(context.store, projectId);
     if (snapshot) return renderSnapshot(snapshot);
   }
@@ -197,7 +197,7 @@ async function runTool(context: ToolContext, projectId: string, use: ToolUseBloc
   return {
     ok: true,
     output: result.output,
-    block: { type: "tool_result", tool_use_id: use.id, content: resultText(context, projectId, use.name, result.output) },
+    block: { type: "tool_result", tool_use_id: use.id, content: await resultText(context, projectId, use.name, result.output) },
     proposal: proposal.success ? proposal.data : undefined,
   };
 }
@@ -211,9 +211,9 @@ function cleanContent(content: ContentBlock[], keepToolUse: boolean): ContentBlo
  * The project state block for the conversation side. Within a turn the earlier blocks stay as they
  * were sent, so every round's request extends the previous one and reads it from the prompt cache.
  */
-function stateBlock(context: ToolContext, projectId: string, omittedTurns: number, plugin?: ProjectAssistant, view: TurnView = {}): ContentBlock {
+async function stateBlock(context: ToolContext, projectId: string, omittedTurns: number, plugin?: ProjectAssistant, view: TurnView = {}): Promise<ContentBlock> {
   if (plugin) {
-    const state = pluginState(context.store, projectId, plugin);
+    const state = await pluginState(context, projectId, plugin);
     const lines = [STATE_OPEN, "# Project state now", ...state.lines, "", `# Next step: ${state.heading}`, state.guidance];
     if (omittedTurns) lines.push("", `Earlier conversation: ${omittedTurns} older turn(s) are not shown. Rely on the project state above for what was decided.`);
     lines.push(STATE_CLOSE);
@@ -300,7 +300,7 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
   const contentTypeId = serverPlugins.contentTypeForApp(project.appId)?.id;
   // The state is sent, not stored: it goes ahead of the user's words in the last message.
   const view = plugin ? {} : await turnView(context, projectId);
-  let lastState = stateBlock(context, projectId, window.omittedTurns, plugin, view);
+  let lastState = await stateBlock(context, projectId, window.omittedTurns, plugin, view);
   let messages: ApiMessage[] = toApiMessages(window.messages);
   const last = messages.at(-1)!;
   messages = [...messages.slice(0, -1), { role: last.role, content: [...last.content.slice(0, -1), lastState, last.content.at(-1)!] }];
@@ -427,7 +427,7 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
     conversations.append(assistant, message("user", results));
     lastMessageId = assistant.id;
     // Tool results first, then the refreshed state when the tools changed it.
-    const state = stateBlock(context, projectId, window.omittedTurns, plugin, view);
+    const state = await stateBlock(context, projectId, window.omittedTurns, plugin, view);
     const changed = state.type === "text" && lastState.type === "text" && state.text !== lastState.text;
     if (changed) lastState = state;
     messages = [...messages, { role: "assistant", content: assistant.content }, { role: "user", content: changed ? [...results, state] : results }];

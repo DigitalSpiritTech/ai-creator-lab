@@ -8,7 +8,7 @@
  */
 import { open, readFile, stat } from "node:fs/promises";
 import { extname } from "node:path";
-import type { FieldTargets, ImageField, RouterRecipe, VideoField } from "@creator-lab/core/catalog";
+import { type FieldTargets, type ImageField, type RouterRecipe, type VideoField, VoiceIdSchema, inputVoiceId } from "@creator-lab/core/catalog";
 import { ExecutorFailure, jobError } from "./jobs";
 import type { UploadFile } from "./router-upload";
 import type { GenerationInput } from "./types";
@@ -146,6 +146,7 @@ function encodeVideo(video: PreparedVideo, field: VideoField): string {
  */
 export function buildRouterBody(recipe: RouterRecipe, input: GenerationInput, images: PreparedImage[], subject = "this beat", video?: PreparedVideo): Record<string, unknown> {
   const map = recipe.fieldMap;
+  const voiceId = map.voiceId ? routerVoiceId(recipe, input) : undefined;
   const body = structuredClone(map.template) as Record<string, unknown>;
   const aspectRatio = input.aspectRatio ?? recipe.defaults.aspectRatio;
   if (aspectRatio && recipe.limits.aspectRatios && !recipe.limits.aspectRatios.includes(aspectRatio)) {
@@ -165,7 +166,21 @@ export function buildRouterBody(recipe: RouterRecipe, input: GenerationInput, im
   assign(body, map.sizeTier, input.sizeTier ?? recipe.defaults.sizeTier, "size");
   assign(body, map.duration, duration, "duration");
   assign(body, map.seed, input.seed, "seed");
+  assign(body, map.voiceId, voiceId, "voice");
   return body;
+}
+
+/**
+ * The voice id for a recipe that reads in a hosted voice (`fieldMap.voiceId`), from `slots.voiceId`.
+ * Refused, before anything is read or sent, when there is none, when it is not an id, or when a voice
+ * sample came instead: such a recipe never clones.
+ */
+export function routerVoiceId(recipe: RouterRecipe, input: Pick<GenerationInput, "slots" | "audio">): string {
+  if (input.audio) throw invalid(`${recipe.title} reads in a voice chosen by its id and does not take a voice sample. Send the voice id without the sample, or pick a recipe that clones the sample.`);
+  const id = inputVoiceId(input.slots);
+  if (!id) throw invalid(`${recipe.title} needs a voice to read in, and none was chosen. Choose a voice for the character, or pick a recipe that clones the character's voice sample.`);
+  if (!VoiceIdSchema.safeParse(id).success) throw invalid(`${recipe.title} needs a voice id of letters, digits, dashes, and underscores; the one given is not.`);
+  return id;
 }
 
 function sniffMime(bytes: Uint8Array, path: string): string {

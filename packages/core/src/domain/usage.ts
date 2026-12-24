@@ -22,6 +22,9 @@ export const AssetUsageSchema = z.discriminatedUnion("kind", [
   /** A candidate or the approved take of an Ad (take-then-cutaways). */
   z.object({ kind: z.literal("take_candidate"), contentId: IdSchema }),
   z.object({ kind: z.literal("take_approval"), contentId: IdSchema }),
+  /** A candidate or the approved read of a content piece (every line in one voice, A40). */
+  z.object({ kind: z.literal("read_candidate"), contentId: IdSchema }),
+  z.object({ kind: z.literal("read_approval"), contentId: IdSchema }),
   /** The Ad's edit decision list names it: its take, or the transcript it was drafted from. */
   z.object({ kind: z.literal("edl_source"), contentId: IdSchema }),
   z.object({ kind: z.literal("export_source"), exportId: IdSchema }),
@@ -74,6 +77,8 @@ export function findAssetUsage(graph: AssetGraph, assetId: string): AssetUsage[]
     }
     if (content.take.state === "approved" && content.take.assetId === assetId) usage.push({ kind: "take_approval", contentId: content.id });
     else if (content.take.state !== "empty" && content.take.candidateIds.includes(assetId)) usage.push({ kind: "take_candidate", contentId: content.id });
+    if (content.read.state === "approved" && content.read.assetId === assetId) usage.push({ kind: "read_approval", contentId: content.id });
+    else if (content.read.state !== "empty" && content.read.candidateIds.includes(assetId)) usage.push({ kind: "read_candidate", contentId: content.id });
     if (content.edl && (content.edl.take.assetId === assetId || content.edl.transcriptAssetId === assetId)) usage.push({ kind: "edl_source", contentId: content.id });
   }
   for (const piece of graph.pieces ?? []) {
@@ -109,7 +114,8 @@ export function blockingArchiveUsage(usage: AssetUsage[]): AssetUsage[] {
       entry.kind === "reference_sheet" ||
       entry.kind === "shot_approval" ||
       entry.kind === "piece_approval" ||
-      entry.kind === "take_approval",
+      entry.kind === "take_approval" ||
+      entry.kind === "read_approval",
   );
 }
 
@@ -123,8 +129,20 @@ function addBroken(list: string[], assetId: string): string[] {
   return list.includes(assetId) ? list : [...list, assetId];
 }
 
+/** A shot's slots: its still, its clip, and its voice. */
+function shotSlots(shot: ContentPiece["shots"][number]): Slot[] {
+  return [shot.still, shot.clip, shot.voice];
+}
+
+/** Whether a slot holds an asset, as a candidate or as its approved choice. */
+function holds(slot: Slot, assetId: string): boolean {
+  return slot.state !== "empty" && (slot.candidateIds.includes(assetId) || (slot.state === "approved" && slot.assetId === assetId));
+}
+
 function dropFromSlot(slot: Slot, assetId: string): Slot {
-  if (slot.state === "empty" || !slot.candidateIds.includes(assetId)) return slot;
+  if (slot.state === "empty") return slot;
+  const approved = slot.state === "approved" && slot.assetId === assetId;
+  if (!approved && !slot.candidateIds.includes(assetId)) return slot;
   const candidateIds = slot.candidateIds.filter((id) => id !== assetId);
   if (candidateIds.length === 0) return { state: "empty" };
   if (slot.state === "approved" && slot.assetId === assetId) return { state: "open", candidateIds, selectedId: null };
@@ -175,6 +193,8 @@ export function planDeleteEverywhere(
           ...item.bible,
           version: item.bible.version + 1,
           references: {
+            // The provider voice is not an asset, so deleting a file never clears it.
+            ...references,
             faceAssetId: references.faceAssetId === id ? null : references.faceAssetId,
             bodyAssetId: references.bodyAssetId === id ? null : references.bodyAssetId,
             wardrobeAssetIds: references.wardrobeAssetIds.filter((entry) => entry !== id),
@@ -203,8 +223,9 @@ export function planDeleteEverywhere(
   const contents: ContentPiece[] = [];
   for (const content of graph.contents) {
     const touched =
-      content.shots.some((shot) => [shot.still, shot.clip].some((slot) => slot.state !== "empty" && slot.candidateIds.includes(id))) ||
-      (content.take.state !== "empty" && content.take.candidateIds.includes(id)) ||
+      content.shots.some((shot) => shotSlots(shot).some((slot) => holds(slot, id))) ||
+      holds(content.take, id) ||
+      holds(content.read, id) ||
       (content.edl !== null && (content.edl.take.assetId === id || content.edl.transcriptAssetId === id));
     if (!touched) continue;
     // An EDL without its take means nothing (its versions stay in the history); one without its transcript still cuts.
@@ -212,14 +233,17 @@ export function planDeleteEverywhere(
     contents.push({
       ...nextRevision(content, now),
       take: dropFromSlot(content.take, id),
+      read: dropFromSlot(content.read, id),
       edl,
       shots: content.shots.map((shot) => {
-        const wasApproved = [shot.still, shot.clip].some((slot) => slot.state === "approved" && slot.assetId === id);
+        // Every slot a shot has (A58: its voice too, an episode's read or a voice-over).
+        const wasApproved = shotSlots(shot).some((slot) => slot.state === "approved" && slot.assetId === id);
         // A Short's reframed beat without its source still or clip has nothing left to crop.
         return settleReframe({
           ...shot,
           still: dropFromSlot(shot.still, id),
           clip: dropFromSlot(shot.clip, id),
+          voice: dropFromSlot(shot.voice, id),
           brokenAssetIds: wasApproved ? addBroken(shot.brokenAssetIds, id) : shot.brokenAssetIds,
         });
       }),
@@ -227,7 +251,7 @@ export function planDeleteEverywhere(
   }
   const pieces: PluginPiece[] = [];
   for (const piece of graph.pieces ?? []) {
-    const touched = Object.values(piece.slots).some((slot) => slot.state !== "empty" && slot.candidateIds.includes(id));
+    const touched = Object.values(piece.slots).some((slot) => holds(slot, id));
     if (!touched) continue;
     const wasApproved = Object.values(piece.slots).some((slot) => slot.state === "approved" && slot.assetId === id);
     pieces.push({

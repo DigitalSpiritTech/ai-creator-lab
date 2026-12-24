@@ -101,7 +101,7 @@ export async function prepareSegment(store: Store, record: ExportRecord, index: 
     const path = join(work, `${index}.mp4`);
     await writeFile(path, bytes, { flag: "wx" });
     const info = await probeVideo(path).catch(() => fail("invalid", `The clip for ${beat} could not be decoded.`));
-    return { source: "video", path, hasAudio: info.hasAudio, frames, caption, width: info.width, height: info.height, speech: source.speech, voice, ...reframe };
+    return { source: "video", path, hasAudio: info.hasAudio, frames, caption, width: info.width, height: info.height, speech: source.speech, voice, ...reframe, ...(source.leveled ? { leveled: true } : {}) };
   }
   const frame = exportSize(record.format);
   const scale = Math.min(frame.width / asset.width, frame.height / asset.height);

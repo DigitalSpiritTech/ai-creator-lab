@@ -9,7 +9,9 @@
  * with its YouTube chapters, and a Short from it with a reframe, an upscale through the mock
  * upscaler, and a regenerate pick, exported at 1080 x 1920, both checked with ffprobe),
  * then a 10 s talking clip made as a chained recording of two segments on a 5 s mock model
- * (stitched, approved, and exported), then a restart and a relocated restore. No provider is called: every proposal names a
+ * (stitched, approved, and exported), then one voice (A41: a hosted voice on the character, the
+ * read of every line, its approval, the recording made from it, cut at its pauses with the read as
+ * its AAC sound, then its transcript, EDL, and recording-with-cutaways export), then a restart and a relocated restore. No provider is called: every proposal names a
  * mock recipe, the operator ceiling (GENERATION_ALLOWANCE_USD) is zero, and the Comfy and Anthropic
  * keys are placeholders. A monthly budget is saved and an extension is refused at the zero ceiling.
  *
@@ -37,12 +39,14 @@ import type { GenerationProposal, Job } from "@creator-lab/core/domain/job";
 import type { BeatInput } from "@creator-lab/core/domain/script";
 import type { SpendPolicy } from "@creator-lab/core/domain/spend";
 import type { Edl } from "@creator-lab/core/domain/edl";
-import { ffmpegPath, probeVideo } from "@creator-lab/executors/media";
+import { ffmpegPath, ffprobePath, probeVideo } from "@creator-lab/executors/media";
 import { renderMockWav } from "@creator-lab/executors/mock";
 import { childEnv } from "@creator-lab/executors/process";
 import { addBudgetExtension, currentSpendPolicy } from "@creator-lab/executors/spend";
 import { defaultWorkflowsDir } from "@creator-lab/recipes/workflows-dir";
+import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
 import { importAudio } from "@/server/media/audio";
+import { audioCodecOf } from "@/server/media/read";
 import { readAssetBytes } from "@/server/media/files";
 import { importImage } from "@/server/media/images";
 import { type Store, openStore } from "@/server/store";
@@ -67,8 +71,8 @@ interface Client {
   /** Submits an approved proposal and waits for every candidate; returns the new asset ids. */
   submit(projectId: string, proposal: GenerationProposal): Promise<string[]>;
   /** Submits a chained clip proposal and waits for the stitched clip to land on its beat; returns its asset id. */
-  /** Submits a chained recording and waits for the stitched clip on beat 1, or (`into: "take"`) on the Ad's talking recording slot. */
-  submitTake(projectId: string, contentId: string, proposal: GenerationProposal, into?: "beat" | "take"): Promise<string>;
+  /** Submits a chained recording and waits for the stitched clip on a beat (beat 1 unless named), or (`into: "take"`) on the Ad's talking recording slot. */
+  submitTake(projectId: string, contentId: string, proposal: GenerationProposal, into?: "beat" | "take", beatIndex?: number): Promise<string>;
   upload(name: string, bytes: Uint8Array): Promise<Asset>;
   /** Uploads a voice recording (WAV bytes) as an audio asset in a project. */
   uploadVoice(projectId: string, name: string, bytes: Uint8Array): Promise<Asset>;
@@ -280,6 +284,16 @@ async function runFlow(client: Client) {
     projectId,
   );
   check(voiced.character.bible.references.voiceAssetId === recording.id, "the recording is the character's voice sample");
+  // A hosted voice on the character (A39): set and cleared, nothing spent; the sample stays the voice-overs' source here.
+  type VoiceView = { characters: { item: { id: string; bible: { references: { voiceAssetId: string | null; providerVoice: { id: string; label: string } | null } } } }[] };
+  const fishVoice = { provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" };
+  await client.tool("set_character_voice", { characterId, voice: fishVoice }, projectId);
+  const withVoice = (await client.tool<VoiceView>("get_project_state", { projectId }, projectId)).characters.find((entry) => entry.item.id === characterId)!;
+  check(withVoice.item.bible.references.providerVoice?.label === "Sarah", "the project view carries the character's hosted voice");
+  check(withVoice.item.bible.references.voiceAssetId === recording.id, "the voice sample stays beside the hosted voice");
+  await client.tool("set_character_voice", { characterId, voice: null }, projectId);
+  const cleared = (await client.tool<VoiceView>("get_project_state", { projectId }, projectId)).characters.find((entry) => entry.item.id === characterId)!;
+  check(cleared.item.bible.references.providerVoice === null, "the hosted voice clears");
   for (const beatIndex of VOICE_BEATS) {
     const voiceProposal = await client.tool<GenerationProposal>("generate_voice_over", { projectId, contentId: content.id, beatIndex, recipeId: "mock-text-to-speech" }, projectId);
     check(voiceProposal.prompt === BEATS[beatIndex - 1].spokenLine, `the voice-over reads beat ${beatIndex}'s line`);
@@ -525,6 +539,98 @@ async function draftOnChainedRecording(client: Client, projectId: string, conten
   step(client, `recording with cutaways on a ${length} s chained recording: the list drafted, its caption ending at ${last?.end} s`);
 }
 
+const READ_BEATS: BeatInput[] = [
+  { type: "talking", purpose: "hook", spokenLine: "It was still cold at five in the morning.", visual: "Avery at the counter, bottle in hand.", setting: "a bright kitchen counter by a window", durationSeconds: 4 },
+  { type: "broll", purpose: "proof", spokenLine: "And it fits the cup holder in my car.", visual: "The bottle in a car's cup holder.", setting: "a car interior", durationSeconds: 4 },
+  { type: "talking", purpose: "cta", spokenLine: "Grab one before the weekend sale ends tonight.", visual: "Avery smiles at the camera.", setting: "a bright kitchen counter by a window", durationSeconds: 4 },
+];
+
+/** The sound codec of a downloaded file, read with the app's ffprobe. */
+/** One of the two Fish Audio stock voices this repository has run, by its label. */
+function stockVoice(label: "Sarah" | "Adrian") {
+  const voice = FISH_STOCK_VOICES.find((entry) => entry.label === label)!;
+  return { provider: voice.provider, id: voice.id, label: voice.label };
+}
+
+/** The codec of every sound stream in an MP4, in order (ffprobe). */
+async function soundStreams(bytes: Buffer): Promise<string[]> {
+  const dir = await mkdtemp(join(tmpdir(), "creator-lab-acceptance-streams-"));
+  try {
+    const path = join(dir, "file.mp4");
+    await writeFile(path, bytes);
+    const { stdout } = await new Promise<{ stdout: string }>((done, failed) =>
+      execFile(ffprobePath(), ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path], { env: childEnv(), timeout: 60_000 }, (error, out) => (error ? failed(error) : done({ stdout: out }))),
+    );
+    return stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function soundCodec(bytes: Buffer): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "creator-lab-acceptance-read-"));
+  try {
+    const path = join(dir, "file.mp4");
+    await writeFile(path, bytes);
+    return await audioCodecOf(path);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * One voice (A40, A41) on mock recipes: the Library character gets a hosted voice, the read of every
+ * line is proposed in it (the voice id sent, no sample), approved, and a recording is made from it on
+ * a 5 s mock speech to video model: cut at the read's pauses into three segments, the read as its
+ * AAC sound. Then the recording-with-cutaways path takes it unchanged: transcript, EDL, export.
+ */
+async function runReadRecording(client: Client, flow: Awaited<ReturnType<typeof runFlow>>) {
+  const project = await client.createProject("One voice");
+  const projectId = project.id;
+  await client.tool("link_library_item", { projectId, itemId: flow.characterId }, projectId);
+  const sarah = { provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" };
+  await client.tool("set_character_voice", { characterId: flow.characterId, voice: sarah }, projectId);
+  const script = await client.tool<{ script: { id: string } }>("save_script", { projectId, title: "Cold at five", beats: READ_BEATS }, projectId);
+  const content = await client.tool<{ id: string }>("plan_shots", { projectId, scriptId: script.script.id }, projectId);
+  const contentId = content.id;
+  // The linked character's face is a reference, so the still is an edit.
+  const stillProposal = await client.tool<GenerationProposal>("compose_still", { contentId, beatIndex: 1, recipeId: "mock-image-edit", count: 1 }, projectId);
+  const [still] = await client.submit(projectId, stillProposal);
+  await client.tool("approve", { kind: "still", contentId, beatIndex: 1, assetId: still }, projectId);
+
+  const readProposal = await client.tool<GenerationProposal>("generate_voice_over", { projectId, contentId, read: true, recipeId: "mock-text-to-speech" }, projectId);
+  check(readProposal.spec?.kind === "read" && readProposal.spec.lines.length === 3, "the read is every line of the Ad");
+  check(readProposal.target.kind === "take" && readProposal.target.slot === "read", "the read lands in the Ad's read slot");
+  check(readProposal.references.length === 0 && readProposal.slots?.voiceId === sarah.id, "the read is in the hosted voice by its id, with no voice sample");
+  check(readProposal.prompt.split("\n\n").length === 3, "each line is its own paragraph, so the voice pauses between them");
+  const [readId] = await client.submit(projectId, readProposal);
+  await client.tool("approve", { kind: "read", contentId, assetId: readId }, projectId);
+  // The b-roll cut over the recording later.
+  await approveBeat(client, projectId, contentId, 2, "mock-text-to-image");
+
+  const takeProposal = await client.tool<GenerationProposal>("generate_take", { contentId, recipeId: "mock-speech-to-video" }, projectId);
+  check(takeProposal.capability === "speech_to_video" && takeProposal.references.some((reference) => reference.assetId === readId), "the recording follows the approved read");
+  check(/^Recording from the approved read: 3 segments, cut in the read's pauses at /.test(takeProposal.estimate.note), `the read is cut at its pauses (${takeProposal.estimate.note})`);
+  const takeId = await client.submitTake(projectId, contentId, takeProposal, "take");
+  const takeBytes = await client.download(takeId);
+  check((await soundCodec(takeBytes)) === "aac", "the recording's sound is AAC");
+  await client.tool("approve", { kind: "take", contentId, assetId: takeId }, projectId);
+  type RecordingView = { summaries: { contentId: string; recording: { read: { state: string; voice: { label: string } | null }; take: { fromRead: boolean; readAssetId: string | null }; voice: { label: string } | null } | null }[] };
+  const view = (await client.tool<RecordingView>("get_project_state", { projectId }, projectId)).summaries.find((entry) => entry.contentId === contentId)?.recording;
+  check(view?.read.state === "approved" && view.read.voice?.label === "Sarah", "the project view shows the approved read and its voice");
+  check(view?.take.fromRead === true && view.take.readAssetId === readId && view.voice?.label === "Sarah", "the project view says the recording was made from the read");
+
+  const transcribe = await client.tool<GenerationProposal>("transcribe_take", { contentId, recipeId: "mock-speech-to-text" }, projectId);
+  await client.submit(projectId, transcribe);
+  const drafted = await client.tool<{ edl: Edl; version: number }>("save_edl", { contentId }, projectId);
+  check(drafted.version === 1 && drafted.edl.windows.map((window) => window.beatIndex).join() === "2", "the EDL drafts a window for the b-roll line");
+  const exported = await client.tool<Assembled>("assemble_ad", { contentId, exportId: randomUUID(), strategy: "take_cutaways" }, projectId);
+  check(exported.export.status === "completed" && exported.asset, `the recording made from the read exported with cutaways (${exported.export.status === "failed" ? exported.export.error : exported.export.status})`);
+  check((await soundCodec(await client.download(exported.asset.id))) === "aac", "the export's sound is AAC");
+  await client.tool("set_character_voice", { characterId: flow.characterId, voice: null }, projectId);
+  step(client, "one voice: the read in Sarah's voice approved, the recording made from it in 3 segments cut at its pauses with the read as its AAC sound, then transcribed, listed, and exported with cutaways");
+}
+
 async function confirmTakeAfterRestart(client: Client, take: Awaited<ReturnType<typeof runChainedTake>>, how: string): Promise<void> {
   const bytes = await client.download(take.takeId);
   check(hash(bytes) === take.sha256, `${how}: the chained recording still downloads intact`);
@@ -650,6 +756,158 @@ async function runSocialPost(client: Client, flow: Awaited<ReturnType<typeof run
   return { projectId, contentId, exported };
 }
 
+/** Jonah Pike, the invented second character (docs/PRODUCT.md), Avery's neighbor across the hall. */
+const JONAH_BIBLE = {
+  name: "Jonah Pike",
+  ageRange: "late 30s",
+  look: {
+    face: "Long face with a trimmed brown beard",
+    hair: "Short brown hair",
+    skin: "Fair with a light tan",
+    eyes: "Gray",
+    distinguishingDetails: "A faded green field jacket",
+  },
+  build: "Tall and lanky, leans on door frames",
+  wardrobeDefaults: ["Faded green field jacket over a gray henley"],
+  voice: { style: "Dry and unhurried, says less than he knows", pace: "Slow, with long pauses", phrasesUsed: ["Not mine"], phrasesAvoided: [] },
+  vibe: ["dry", "unhurried", "watchful"],
+  backstory: "Lives across the hall from Avery. Keeps to himself and notices everything.",
+  boundaries: [],
+  visualCore: "Jonah Pike, a man in his late 30s with a long face, a trimmed brown beard, short brown hair, gray eyes, and a faded green field jacket.",
+};
+
+/** Episode 1 of "The Spare Key": speakers alternate, beat 3 has both in frame, a b-roll cliffhanger. */
+function spareKeyEpisode(avery: string, jonah: string): BeatInput[] {
+  return [
+    { type: "talking", purpose: "hook", spokenLine: "This key is not mine.", onScreenText: "", visual: "Avery holds up a brass key by her mailbox.", setting: "apartment hallway", durationSeconds: 2, inFrame: [avery], speakerId: avery },
+    { type: "talking", purpose: "setup", spokenLine: "Not mine either.", onScreenText: "", visual: "Jonah leans in his doorway across the hall.", setting: "apartment hallway", durationSeconds: 2, inFrame: [jonah], speakerId: jonah },
+    { type: "talking", purpose: "conflict", spokenLine: "Then whose door is it?", onScreenText: "", visual: "Both in the hallway, the key between them.", setting: "apartment hallway", durationSeconds: 2, inFrame: [avery, jonah], speakerId: avery },
+    { type: "broll", purpose: "cliffhanger", spokenLine: "", onScreenText: "Whose door?", visual: "The key turning slowly in an unmarked lock.", setting: "apartment hallway", durationSeconds: 2 },
+  ];
+}
+
+/**
+ * Microdrama (A47): "The Spare Key" as a series with Avery Lane (linked from the Library, made in the
+ * UGC Creator project) and Jonah Pike (made here), a reference sheet for each, the series document,
+ * one episode added to its outline, its script with alternating speakers and one two-shot, shots
+ * planned as episode 1, every still and clip approved through the mock, and the episode exported.
+ */
+async function runMicrodrama(client: Client, flow: Awaited<ReturnType<typeof runFlow>>) {
+  const project = await client.createProject("The Spare Key", "microdrama");
+  const projectId = project.id;
+  const avery = flow.characterId;
+  await client.tool("link_library_item", { projectId, itemId: avery }, projectId);
+  const { character } = await client.tool<{ character: { id: string } }>("save_character_bible", { projectId, wardrobe: JONAH_BIBLE.wardrobeDefaults[0], bible: JONAH_BIBLE }, projectId);
+  const jonah = character.id;
+  const faceCard = await client.tool<GenerationProposal>("propose_candidates", {
+    projectId,
+    capability: "text_to_image",
+    recipeId: "mock-text-to-image",
+    prompt: "Jonah Pike, 3/4 view headshot, soft hallway light, plain grey background.",
+    count: 1,
+    target: { kind: "character_reference", characterId: jonah, slot: "face" },
+  }, projectId);
+  const [face] = await client.submit(projectId, faceCard);
+  await client.tool("select_reference", { characterId: jonah, slot: "face", assetId: face }, projectId);
+  const [body] = await client.submit(projectId, await client.tool<GenerationProposal>("generate_body_reference", { projectId, characterId: jonah, recipeId: "mock-image-edit", count: 1 }, projectId));
+  await client.tool("select_reference", { characterId: jonah, slot: "body", assetId: body }, projectId);
+  const sheets: Record<string, string> = {};
+  for (const [characterId, wardrobe] of [[avery, "Oatmeal knit sweater and jeans"], [jonah, undefined]] as const) {
+    const card = await client.tool<GenerationProposal>("generate_reference_sheet", { projectId, characterId, ...(wardrobe ? { wardrobe } : {}), recipeId: "mock-image-edit", count: 1 }, projectId);
+    const [sheet] = await client.submit(projectId, card);
+    await client.tool("approve", { kind: "sheet", assetId: sheet, projectId, characterId }, projectId);
+    sheets[characterId] = sheet;
+  }
+
+  const roles = [
+    { characterId: avery, role: "Finds a key that is not hers in her mailbox" },
+    { characterId: jonah, role: "Her neighbor across the hall, who says it is not his either" },
+  ];
+  const series = { logline: "A key that belongs to no one opens a door neither neighbor knew about.", premise: "Avery finds a key that is not hers in her mailbox, and Jonah says it is not his either.", cast: roles };
+  const saved = await client.tool<{ series: { id: string }; created: boolean }>("microdrama_save_series", { projectId, series }, projectId);
+  check(saved.created, "the series document is created");
+  const added = await client.tool<{ episode: { number: number; title: string } }>("microdrama_add_episode", { projectId, title: "The key", hook: "A key in the mailbox that fits no lock she owns.", cliffhanger: "It turns in a door with no number." }, projectId);
+  check(added.episode.number === 1, "the first episode in the outline is number 1");
+  const versions = await client.tool<{ current: number }>("list_document_versions", { kind: "piece", subjectId: saved.series.id }, projectId);
+  check(versions.current === 2, "the series document has two versions (saved, then an episode added)");
+
+  const beats = spareKeyEpisode(avery, jonah);
+  const { script } = await client.tool<{ script: { id: string } }>("save_script", { projectId, title: added.episode.title, beats }, projectId);
+  // A49: the script is tied to its outlined episode before its shots are planned, and plan_shots reads the link.
+  await client.tool("microdrama_link_script", { projectId, episodeNumber: 1, scriptId: script.id }, projectId);
+  type Outline = { outline: { number: number; scriptId: string | null; contentId: string | null }[]; scriptEpisodes: { scriptId: string; episodeNumber: number | null }[] };
+  const linked = await client.tool<Outline>("get_project_state", { projectId }, projectId);
+  check(linked.outline[0]?.scriptId === script.id && linked.outline[0].contentId === null && linked.scriptEpisodes[0]?.episodeNumber === 1, "the script is tied to outlined episode 1 before its shots are planned");
+  const episode = await client.tool<{ id: string; type: string; format: string; episode?: { number: number }; shots: unknown[] }>("plan_shots", { projectId, scriptId: script.id }, projectId);
+  check(episode.type === "episode" && episode.format === "9:16" && episode.episode?.number === 1 && episode.shots.length === 4, `episode 1 planned at 9:16 with 4 shots (${episode.type}, ${episode.format})`);
+
+  const twoShot = await client.tool<GenerationProposal>("compose_still", { contentId: episode.id, beatIndex: 3, recipeId: "mock-image-edit", count: 1 }, projectId);
+  check(twoShot.references.map((reference) => reference.assetId).join() === [sheets[avery], sheets[jonah]].join(), "the two-shot's still takes both reference sheets, in frame order");
+  const jonahStill = await client.tool<GenerationProposal>("compose_still", { contentId: episode.id, beatIndex: 2, recipeId: "mock-image-edit", count: 1 }, projectId);
+  check(jonahStill.references.map((reference) => reference.assetId).join() === sheets[jonah], "beat 2's still takes Jonah's sheet only");
+  // A48: each speaker reads in a stock voice, Avery in Sarah and Jonah in Adrian.
+  const voices = { [avery]: stockVoice("Sarah"), [jonah]: stockVoice("Adrian") };
+  for (const [characterId, voice] of Object.entries(voices)) await client.tool("set_character_voice", { characterId, voice }, projectId);
+  type ClipSpec = { kind: string; mode?: string; character?: { name: string } };
+  const reads: string[] = [];
+  for (const [index, beat] of beats.entries()) {
+    const beatIndex = index + 1;
+    const still = await client.tool<GenerationProposal>("compose_still", { contentId: episode.id, beatIndex, recipeId: beat.type === "talking" ? "mock-image-edit" : "mock-text-to-image", count: 1 }, projectId);
+    const [stillId] = await client.submit(projectId, still);
+    await client.tool("approve", { kind: "still", contentId: episode.id, beatIndex, assetId: stillId }, projectId);
+    if (beat.type !== "talking") {
+      // The b-roll cliffhanger has no speaker: its clip is made as before.
+      const [clipId] = await client.submit(projectId, await client.tool<GenerationProposal>("generate_clip", { contentId: episode.id, beatIndex, recipeId: "mock-image-to-video" }, projectId));
+      await client.tool("approve", { kind: "clip", contentId: episode.id, beatIndex, assetId: clipId }, projectId);
+      continue;
+    }
+    // The line read as written in the speaker's voice (the mock voice; the stock voice's id is sent), approved on its own.
+    const readCard = await client.tool<GenerationProposal>("generate_voice_over", { projectId, contentId: episode.id, beatIndex, recipeId: "mock-text-to-speech" }, projectId);
+    const voice = voices[beat.speakerId!];
+    check(readCard.prompt === beat.spokenLine && readCard.slots?.voiceId === voice.id, `beat ${beatIndex}'s line is read as written in ${voice.label}`);
+    const [readId] = await client.submit(projectId, readCard);
+    await client.tool("approve", { kind: "voice", contentId: episode.id, beatIndex, assetId: readId }, projectId);
+    reads.push(readId);
+    // The clip is made from the read: speech to video from the still and the read, the read as its sound.
+    const clipCard = await client.tool<GenerationProposal>("generate_clip", { contentId: episode.id, beatIndex, recipeId: "mock-speech-to-video" }, projectId);
+    check(clipCard.capability === "speech_to_video" && clipCard.references.map((reference) => reference.role).join() === "image1,voice" && clipCard.references[1].assetId === readId, `beat ${beatIndex}'s clip follows its read`);
+    check((clipCard.spec as { episode?: boolean } | undefined)?.episode === true && (still.spec as { episode?: boolean } | undefined)?.episode === true, `beat ${beatIndex}'s still and clip specs say they are an episode's (A51)`);
+    if (beatIndex === 2) check((clipCard.spec as ClipSpec | undefined)?.character?.name === "Jonah Pike", "beat 2's clip speaks as Jonah Pike");
+    const clipId = await client.submitTake(projectId, episode.id, clipCard, "beat", beatIndex);
+    await client.tool("approve", { kind: "clip", contentId: episode.id, beatIndex, assetId: clipId }, projectId);
+  }
+
+  const exportId = randomUUID();
+  const assembled = await client.tool<Assembled>("assemble_ad", { contentId: episode.id, exportId, captions: true }, projectId);
+  check(assembled.export.status === "completed", `the episode exported (${assembled.export.status === "failed" ? assembled.export.error : assembled.export.status})`);
+  const asset = assembled.asset;
+  // Each talking beat runs as long as its read (2.0, 1.2, and 2.0 s at the mock's pace), then the 2 s cliffhanger.
+  check(asset && asset.width === 1080 && asset.height === 1920 && Math.abs(asset.video!.durationSeconds - 7.2) < 0.15, `a 1080 x 1920 episode of about 7.2 s (${asset?.video?.durationSeconds} s)`);
+  check(assembled.export.sources.map((source) => (source as { leveled?: boolean }).leveled === true).join() === "true,true,true,false", "the export keeps each read-made clip's sound as it is");
+  const bytes = await client.download(asset.id);
+  check(hash(bytes) === asset.sha256, "the episode MP4 downloads intact");
+  const sound = await soundStreams(bytes);
+  check(sound.join() === "aac", `the episode has one AAC sound stream (${sound.join() || "none"})`);
+  type SeriesState = { cast: { name: string; sheet: { state: string } }[]; episodes: { number: number; exportAssetId: string | null; plannedSeconds: number; madeSeconds: number; madeFrom: { clip: number } }[]; beatCasts: { beats: { speaker: { name: string } | null; inFrame: unknown[] }[] }[] };
+  const state = await client.tool<SeriesState>("get_project_state", { projectId }, projectId);
+  check(state.cast.map((member) => `${member.name}:${member.sheet.state}`).join() === "Avery Lane:approved,Jonah Pike:approved", "the cast shows both characters with approved sheets");
+  check(state.beatCasts[0].beats.map((beat) => beat.speaker?.name).join() === "Avery Lane,Jonah Pike,Avery Lane,Avery Lane", "each beat's speaker is shown by name");
+  check(state.episodes.length === 1 && state.episodes[0].exportAssetId === asset.id, "the episode list shows episode 1 with its export");
+  const [made] = state.episodes;
+  check(made.madeFrom.clip === 4 && Math.abs(made.madeSeconds - asset.video!.durationSeconds) < 0.15, `the episode's made length follows its clips: ${made.madeSeconds} s made, ${made.plannedSeconds} s planned (A51)`);
+  type BeatVoices = { summaries: { contentId: string; beatVoices?: { beatIndex: number; read: { state: string }; clip: { fromRead: boolean; readAssetId: string | null; readVoice: { label: string } | null; candidates: { readAssetId: string | null; readMatches: boolean | null }[] } }[] }[] };
+  const views = (await client.tool<BeatVoices>("get_project_state", { projectId }, projectId)).summaries.find((summary) => summary.contentId === episode.id)?.beatVoices ?? [];
+  check(
+    views.map((view) => `${view.beatIndex}:${view.read.state}:${view.clip.fromRead}:${view.clip.readVoice?.label}`).join() === "1:approved:true:Sarah,2:approved:true:Adrian,3:approved:true:Sarah" && views.every((view, index) => view.clip.readAssetId === reads[index]),
+    "the project view shows every talking beat's clip made from its read, in its speaker's voice",
+  );
+  check(views.every((view, index) => view.clip.candidates.some((candidate) => candidate.readAssetId === reads[index] && candidate.readMatches === true)), "each clip candidate names the read it was made from, still matching (A51)");
+  // The Library's Avery goes back to no voice for the steps after this one; Jonah keeps Adrian.
+  await client.tool("set_character_voice", { characterId: avery, voice: null }, projectId);
+  step(client, `microdrama: "The Spare Key" with Avery Lane (Sarah) and Jonah Pike (Adrian), series saved, episode 1 (alternating speakers, a two-shot) planned, every talking beat read in its speaker's voice and its clip made from the read, exported at 1080 x 1920 with one AAC sound stream (${bytes.length} bytes)`);
+  return { projectId, contentId: episode.id, exportId, assembled };
+}
+
 async function confirmPostAfterRestart(client: Client, post: Awaited<ReturnType<typeof runSocialPost>>, how: string): Promise<void> {
   const again = await client.tool<PostExport>(SOCIAL_POST_TOOLS.export, { contentId: post.contentId }, post.projectId);
   check(JSON.stringify(again) === JSON.stringify(post.exported), `${how}: the social post exports the same still and copy`);
@@ -697,7 +955,9 @@ async function runLayer(client: Client): Promise<void> {
     const cutaways = await runCutaways(client, flow);
     const post = await runSocialPost(client, flow);
     const studio = await runVideoStudio(client);
+    await runMicrodrama(client, flow);
     const take = await runChainedTake(client);
+    await runReadRecording(client, flow);
     await checkBudget(client);
     await client.restart(false);
     await confirmAfterRestart(client, flow, "after restart");
@@ -891,7 +1151,7 @@ async function httpClient(): Promise<Client> {
       }
       throw new Error("Mock jobs did not finish in time.");
     },
-    submitTake: async (projectId, contentId, proposal, into = "beat") => {
+    submitTake: async (projectId, contentId, proposal, into = "beat", beatIndex = 1) => {
       const { results } = await post<{ results: { outcome: string; message: string | null }[] }>(`/api/projects/${projectId}/proposals/submit`, { proposal });
       check(results.length === 1 && (results[0].outcome === "started" || results[0].outcome === "existing"), `the chained recording started (${results[0]?.outcome}: ${results[0]?.message})`);
       // Segments run one after another; the recording is done when the stitched clip lands on the beat.
@@ -900,7 +1160,7 @@ async function httpClient(): Promise<Client> {
         type Slot = { state: string; candidateIds?: string[] };
         const state = await post<{ contents: { id: string; take?: Slot; shots: { clip: Slot }[] }[] }>(`/api/projects/${projectId}/tools/get_project_state`, { projectId });
         const content = state.contents.find((entry) => entry.id === contentId);
-        const clip = into === "take" ? content?.take : content?.shots[0]?.clip;
+        const clip = into === "take" ? content?.take : content?.shots[beatIndex - 1]?.clip;
         if (clip?.candidateIds?.length) return clip.candidateIds[0];
         await new Promise((wait) => setTimeout(wait, 250));
       }
