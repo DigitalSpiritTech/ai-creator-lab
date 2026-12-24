@@ -16,7 +16,7 @@ import { z } from "zod";
 import type { Recipe } from "../catalog/recipes";
 import type { PromptStyle } from "../catalog/prompt-style";
 import type { ShotSpec, ShotSpecKind } from "../domain/shot-spec";
-import type { ContentAssistantDefinition, PieceTypeDefinition, PluginToolDefinition } from "./contributions";
+import type { ContentAssistantDefinition, PieceTypeDefinition, PluginToolDefinition, ToolGuidanceContribution } from "./contributions";
 import {
   type ContentType,
   type Panel,
@@ -53,6 +53,8 @@ export interface PluginDefinition extends PluginManifestInput {
   tools?: PluginToolDefinition[];
   pieces?: PieceTypeDefinition[];
   assistants?: ContentAssistantDefinition[];
+  /** Guidance for core tools in a content type's terms, appended by the MCP server (A51). */
+  toolGuidance?: ToolGuidanceContribution[];
 }
 
 /** A registered plugin tool and the plugin that added it. */
@@ -104,6 +106,8 @@ export interface PluginRegistry<C = unknown> {
   pieceType(pieceType: string): (PieceTypeDefinition & { plugin: string }) | undefined;
   /** The assistant registered for a content type, if any. */
   assistant(contentTypeId: string): ContentAssistantDefinition | undefined;
+  /** Every plugin's tool guidance in registration order, each with the plugin that added it. */
+  toolGuidance(): (ToolGuidanceContribution & { plugin: string })[];
 }
 
 function duplicates(values: readonly string[]): string[] {
@@ -134,6 +138,7 @@ export function createPluginRegistry<C = unknown>(): PluginRegistry<C> {
   const tools: RegisteredTool[] = [];
   const pieceTypes = new Map<string, PieceTypeDefinition & { plugin: string }>();
   const assistants = new Map<string, ContentAssistantDefinition>();
+  const guidance: (ToolGuidanceContribution & { plugin: string })[] = [];
 
   function fail(plugin: string, message: string): never {
     throw new Error(`Plugin ${plugin}: ${message}`);
@@ -152,7 +157,7 @@ export function createPluginRegistry<C = unknown>(): PluginRegistry<C> {
 
   return {
     registerPlugin(definition) {
-      const { renderers: contributions = [], tools: toolDefinitions = [], pieces = [], assistants: assistantDefinitions = [], ...data } = definition;
+      const { renderers: contributions = [], tools: toolDefinitions = [], pieces = [], assistants: assistantDefinitions = [], toolGuidance: guidanceDefinitions = [], ...data } = definition;
       const parsed = PluginManifestSchema.safeParse(data);
       if (!parsed.success) fail(String(definition.id), z.prettifyError(parsed.error));
       const manifest = parsed.data;
@@ -217,9 +222,12 @@ export function createPluginRegistry<C = unknown>(): PluginRegistry<C> {
         if (tool.input.def.type !== "object") fail(id, `tool ${tool.name} must take an object input.`);
       }
       for (const repeated of duplicates([...tools.map((tool) => tool.name), ...toolDefinitions.map((tool) => tool.name)])) fail(id, `tool ${repeated} is registered twice.`);
-      const ownPieceTypes = new Set(manifest.contentTypes.map((type) => type.pieceType));
+      for (const type of manifest.contentTypes) {
+        for (const repeated of duplicates([type.pieceType, ...(type.documentPieceTypes ?? [])])) fail(id, `content type ${type.id} names piece type ${repeated} twice.`);
+      }
+      const ownPieceTypes = new Set(manifest.contentTypes.flatMap((type) => [type.pieceType, ...(type.documentPieceTypes ?? [])]));
       for (const piece of pieces) {
-        if (!ownPieceTypes.has(piece.pieceType)) fail(id, `piece type ${piece.pieceType} is not the piece type of one of this plugin's content types.`);
+        if (!ownPieceTypes.has(piece.pieceType)) fail(id, `piece type ${piece.pieceType} is not the piece type or a document piece type of one of this plugin's content types.`);
       }
       for (const repeated of duplicates([...pieceTypes.keys(), ...pieces.map((piece) => piece.pieceType)])) fail(id, `piece type ${repeated} is registered twice.`);
       for (const assistant of assistantDefinitions) {
@@ -227,6 +235,11 @@ export function createPluginRegistry<C = unknown>(): PluginRegistry<C> {
         if (!assistant.systemPrompt.trim()) fail(id, `the assistant for ${assistant.contentType} needs a system prompt.`);
       }
       for (const repeated of duplicates(assistantDefinitions.map((assistant) => assistant.contentType))) fail(id, `content type ${repeated} has two assistants.`);
+      for (const entry of guidanceDefinitions) {
+        if (!ownTypes.has(entry.contentType)) fail(id, `tool guidance for ${entry.contentType} must be for one of this plugin's content types.`);
+        if (!entry.lead.trim()) fail(id, `tool guidance for ${entry.contentType} needs a lead.`);
+        for (const [tool, text] of Object.entries(entry.tools)) if (!text.trim()) fail(id, `tool guidance for ${entry.contentType} has no text for ${tool}.`);
+      }
 
       // Everything checked: commit.
       manifests.push(manifest);
@@ -240,6 +253,7 @@ export function createPluginRegistry<C = unknown>(): PluginRegistry<C> {
       tools.push(...toolDefinitions.map((tool) => ({ ...tool, plugin: id })));
       for (const piece of pieces) pieceTypes.set(piece.pieceType, { ...piece, plugin: id });
       for (const assistant of assistantDefinitions) assistants.set(assistant.contentType, assistant);
+      guidance.push(...guidanceDefinitions.map((entry) => ({ ...entry, tools: { ...entry.tools }, plugin: id })));
       for (const contribution of contributions) {
         const existing = renderers[contribution.promptStyle];
         renderers[contribution.promptStyle] = {
@@ -272,5 +286,6 @@ export function createPluginRegistry<C = unknown>(): PluginRegistry<C> {
     tools: (contentTypeId) => tools.filter((tool) => contentTypeId === undefined || tool.contentType === contentTypeId),
     pieceType: (pieceType) => pieceTypes.get(pieceType),
     assistant: (contentTypeId) => assistants.get(contentTypeId),
+    toolGuidance: () => guidance.map((entry) => ({ ...entry, tools: { ...entry.tools } })),
   };
 }

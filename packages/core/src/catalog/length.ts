@@ -11,7 +11,8 @@
  * | `chained` | the recipe animates a first frame (or follows a voice recording) | one durable job per segment, then a local stitch |
  *
  * One run's length is the recipe's known-good length (the workflow's default frame count, the
- * Router durations), with half a second of slack for workflows, which snap to their own length.
+ * Router durations), with half a second of slack for workflows, which snap to their own length
+ * (none for a workflow whose frames must cover a supplied recording, {@link coversRecording}).
  * Recipes that cannot chain (an ending frame pins the run) keep making a longer beat in one run up
  * to {@link hardMaxSeconds}, as before chaining existed.
  *
@@ -94,6 +95,15 @@ export function nativeMaxSeconds(recipe: Recipe): number | undefined {
 }
 
 /**
+ * The most frames one run makes, when the recipe declares a frame limit (a workflow's
+ * `limits.length.max`: LTX 2.5 audio to video makes 121 frames, a little over its 5.04 s); undefined
+ * otherwise. A read within it is one run (A44).
+ */
+export function recipeMaxFrames(recipe: Recipe): number | undefined {
+  return recipe.kind === "workflow" ? recipe.sidecar.limits.length?.max : undefined;
+}
+
+/**
  * The most one run accepts at all, past the known-good length: a declared frame limit, the Router
  * durations, else the 15 s a beat can last. Used only for recipes that cannot chain (an ending
  * frame pins one run), which keep making a longer beat in one run as before.
@@ -108,6 +118,15 @@ export function hardMaxSeconds(recipe: Recipe): number | undefined {
 
 function isVideoCapability(capability: Recipe["capability"]): boolean {
   return capability.endsWith("_to_video");
+}
+
+/**
+ * Whether a recipe's frames must cover the recording it is given (the sidecar's
+ * `limits.length.cover`: LTX 2.5 audio to video and Wan 2.2 S2V): one run is then never longer than
+ * its stated length, since running past it would leave speech beyond the last frame.
+ */
+export function coversRecording(recipe: Recipe): boolean {
+  return recipe.kind === "workflow" && recipe.sidecar.limits.length?.cover === true;
 }
 
 /** What drives a chain for this recipe, or undefined when it cannot be chained. */
@@ -216,8 +235,9 @@ export function resolveLengthStrategy(recipe: Recipe, seconds: number, options: 
   const max = nativeMaxSeconds(recipe);
   if (max === undefined) return { kind: "unsupported", reason: `${recipe.title} does not make video of a set length.` };
   // A workflow (or the mock) snaps a slightly longer request to its own length, so half a second
-  // over is still one run rather than a second paid segment; Router durations are exact.
-  const slack = recipe.kind === "router" ? 0.01 : LENGTH_TOLERANCE_SECONDS;
+  // over is still one run rather than a second paid segment; Router durations are exact, and so is a
+  // workflow whose frames must cover a supplied recording (it would cut the speech, not snap).
+  const slack = recipe.kind === "router" ? 0.01 : coversRecording(recipe) ? 1e-9 : LENGTH_TOLERANCE_SECONDS;
   if (seconds <= max + slack) return { kind: "native", mechanism: recipe.length?.native ?? "single_run", maxSeconds: max };
   if (seconds > MAX_TAKE_SECONDS) return { kind: "unsupported", reason: `A recording is at most ${MAX_TAKE_SECONDS} s.` };
   if (recipe.length?.longer === "workflow" && recipe.kind === "workflow") {

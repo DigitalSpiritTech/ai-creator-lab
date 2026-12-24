@@ -37,6 +37,7 @@ const graphOf = (recipe: WorkflowRecipe) => WorkflowGraphSchema.parse(JSON.parse
 const ALL = AspectRatioSchema.options;
 const FOUR = ["9:16", "16:9", "1:1", "4:5"];
 const GEMINI = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "9:16", "16:9", "21:9"];
+const OPENAI_CUSTOM = ["1:1", "2:3", "3:2", "9:16", "16:9", "4:5", "3:4", "4:3"];
 
 /** What each starter recipe offers, from its sidecar sizes (2 percent) or its Router limits. */
 const EXPECTED: Record<string, string[]> = {
@@ -61,10 +62,13 @@ const EXPECTED: Record<string, string[]> = {
   "wan-2.2-i2v": ["9:16", "16:9"],
   "wan-2.2-flf2v": ["9:16", "16:9"],
   "wan-2.2-s2v": ["9:16", "16:9"],
+  // B41: 576x1024 only.
+  "ltx-2.5-a2v": ["9:16"],
   "ltx-2.5-i2v": ["9:16", "16:9", "1:1"],
   "ltx-2.5-flf2v": ["9:16", "16:9", "1:1"],
   "chatterbox-turbo-tts": [],
   "qwen3-tts-voice-clone": [],
+  "fish-audio-transcribe-2-pro": [],
   "router-nano-banana-2.1-edit": GEMINI,
   "router-nano-banana-pro-edit": GEMINI,
   "router-nano-banana-pro-t2i": GEMINI,
@@ -75,11 +79,21 @@ const EXPECTED: Record<string, string[]> = {
   "router-wan-3-flf2v": ["9:16", "16:9", "1:1"],
   // An upscaler keeps its clip's shape; this one takes the Short's 9:16 crop only.
   "router-pruna-p-video-upscale": ["9:16"],
+  // A40: a hosted voice by its id; no picture.
+  "router-fish-s3-pro": [],
+  "router-nano-banana-pro-3-t2i": GEMINI,
+  "router-nano-banana-pro-3-edit": GEMINI,
+  "router-gpt-image-2.6-flare-t2i": OPENAI_CUSTOM,
+  "router-gpt-image-2.6-flare-edit": OPENAI_CUSTOM,
+  "router-gpt-image-2.6-sunburst-t2i": OPENAI_CUSTOM,
+  "router-gpt-image-2.6-sunburst-edit": OPENAI_CUSTOM,
+  "router-gpt-image-2-edit": OPENAI_CUSTOM,
 };
 
 /** The ratios docs/VERIFICATION.md records a passing run at, per verified starter recipe. */
 const VERIFIED: Record<string, string[]> = {
-  "z-image-turbo-t2i": ["1:1", "4:5"],
+  // 9:16 from December 23, 2026 (TASKS B42): an episode's b-roll still through the app, 576x1024.
+  "z-image-turbo-t2i": ["1:1", "4:5", "9:16"],
   "qwen-image-edit-2511-1ref": ["9:16"],
   "qwen-image-edit-2511-2ref": ["9:16", "16:9"],
   "qwen-image-edit-2511-3ref": ["9:16"],
@@ -97,13 +111,26 @@ const VERIFIED: Record<string, string[]> = {
   "wan-2.2-i2v": ["9:16"],
   "wan-2.2-flf2v": ["9:16"],
   "wan-2.2-s2v": ["9:16"],
+  // December 22, 2026, the first run through the app (TASKS B41): a recording from a read at 576x1024.
+  "ltx-2.5-a2v": ["9:16"],
   "ltx-2.5-i2v": ["9:16", "16:9"],
   "ltx-2.5-flf2v": ["9:16"],
   "router-nano-banana-2.1-edit": ["9:16"],
   "router-nano-banana-pro-edit": ["9:16"],
   "router-kling-3-omni-i2v": ["9:16"],
   "router-pruna-p-video-upscale": ["9:16"],
+  // spike compare, December 17, 2026: 864x1536.
+  "router-gpt-image-2.6-flare-t2i": ["9:16"],
+  "router-gpt-image-2.6-flare-edit": ["9:16"],
+  "router-gpt-image-2.6-sunburst-t2i": ["9:16"],
+  "router-gpt-image-2.6-sunburst-edit": ["9:16"],
+  "router-gpt-image-2-edit": ["9:16"],
+  "router-nano-banana-pro-3-t2i": ["9:16"],
+  "router-nano-banana-pro-3-edit": ["9:16"],
 };
+
+const STARTERS_BY_MODEL = new Map<string, RouterRecipe[]>();
+for (const recipe of ROUTER_RECIPES) STARTERS_BY_MODEL.set(recipe.model, [...(STARTERS_BY_MODEL.get(recipe.model) ?? []), recipe]);
 
 async function starterCatalog(): Promise<Recipe[]> {
   return defaultRecipes(workflowsDir, { mocks: true });
@@ -185,6 +212,11 @@ test("every ratio a Router recipe offers builds a body, and every other ratio is
   assert.ok(models.length > 20, "the recorded catalog has adapted models");
   for (const recipe of [...starters, ...adapterRecipes(models)]) {
     const offered = recipeAspectRatios(recipe);
+    // A recipe without a picture (the hosted voice, A40) declares no ratio; the test below covers it.
+    if (capabilityMedia(recipe.capability) === "audio") {
+      assert.deepEqual(offered, [], recipe.id);
+      continue;
+    }
     assert.ok(offered.length > 0, `${recipe.id} offers a ratio`);
     if (recipe.defaults.aspectRatio) assert.ok(offered.includes(recipe.defaults.aspectRatio), `${recipe.id}'s default ratio is one it offers`);
     for (const ratio of ALL) {
@@ -198,25 +230,48 @@ test("every ratio a Router recipe offers builds a body, and every other ratio is
   }
 });
 
-test("the OpenAI image adapter offers only the ratios its three sizes are, so no 16:9 or 9:16", () => {
-  const [gpt] = adapterRecipes(["openai/gpt-image-2"]);
-  assert.deepEqual(recipeAspectRatios(gpt), ["1:1", "2:3", "3:2"]);
-  assert.equal(supportsAspectRatio(gpt, "16:9"), false);
-  assert.equal(supportsAspectRatio(gpt, "9:16"), false);
-  assert.deepEqual(routerBody(gpt, "2:3"), { n: 1, quality: "medium", output_format: "png", prompt: "p", size: "1024x1536" });
+test("GPT Image 1.5 offers only the ratios its three standard sizes are, so no 16:9 or 9:16", () => {
+  for (const gpt of adapterRecipes(["openai/gpt-image-1.5"])) {
+    assert.deepEqual(recipeAspectRatios(gpt), ["1:1", "2:3", "3:2"], gpt.id);
+    assert.equal(supportsAspectRatio(gpt, "16:9"), false);
+    assert.equal(supportsAspectRatio(gpt, "9:16"), false);
+  }
+  const [t2i] = adapterRecipes(["openai/gpt-image-1.5"]);
+  assert.deepEqual(routerBody(t2i, "2:3"), { n: 1, quality: "medium", output_format: "png", prompt: "p", size: "1024x1536" });
   for (const [ratio, size] of Object.entries({ "1:1": "1024x1024", "2:3": "1024x1536", "3:2": "1536x1024" })) {
     const [width, height] = size.split("x").map(Number);
     assert.equal(namedAspectRatio(width, height), ratio, "each size is the ratio it is offered as");
   }
 });
 
-test("a recipe without 16:9 is identified, and every starter picture recipe but the 9:16 upscaler makes 16:9", async () => {
+test("GPT Image 2, 2.5 and 2.6 take custom sizes: each offered size is a legal custom size and exactly its ratio", () => {
+  for (const model of ["openai/gpt-image-2", "openai/gpt-image-2.5-flare", "openai/gpt-image-2.6-flare", "openai/gpt-image-2.6-sunburst"]) {
+    const recipes = [...adapterRecipes([model]), ...(STARTERS_BY_MODEL.get(model) ?? [])];
+    assert.ok(recipes.length >= 2, model);
+    for (const recipe of recipes) {
+      assert.deepEqual(recipeAspectRatios(recipe), OPENAI_CUSTOM, recipe.id);
+      for (const ratio of ["9:16", "16:9", "4:5"] as const) assert.equal(supportsAspectRatio(recipe, ratio), true, `${recipe.id} ${ratio}`);
+      const target = [recipe.fieldMap.aspectRatio ?? []].flat()[0];
+      for (const [ratio, size] of Object.entries(target.values ?? {})) {
+        const [width, height] = String(size).split("x").map(Number);
+        assert.ok(width % 16 === 0 && height % 16 === 0, `${recipe.id} ${size} sides are multiples of 16`);
+        assert.ok(Math.max(width, height) / Math.min(width, height) <= 3, `${recipe.id} ${size} is at most 3:1`);
+        assert.ok(width * height >= 655_360 && width * height <= 8_294_400, `${recipe.id} ${size} pixel count`);
+        const [w, h] = ratio.split(":").map(Number);
+        assert.ok(Math.abs(width / height - w / h) / (w / h) < 1e-9, `${recipe.id} ${size} is exactly ${ratio}`);
+        assert.equal(namedAspectRatio(width, height), ratio);
+      }
+    }
+  }
+});
+
+test("a recipe without 16:9 is identified, and every starter picture recipe but LTX audio to video and the 9:16 upscaler makes 16:9", async () => {
   const recipes = await starterCatalog();
   const pictures = recipes.filter((recipe) => ["image", "video"].includes(capabilityMedia(recipe.capability)));
   // An upscaler is never chosen by ratio (it keeps the shape of the clip it enlarges); the Shorts one takes 9:16 crops.
   assert.deepEqual(
     pictures.filter((recipe) => !supportsAspectRatio(recipe, "16:9")).map((recipe) => recipe.id),
-    ["router-pruna-p-video-upscale"],
+    ["ltx-2.5-a2v", "router-pruna-p-video-upscale"],
   );
   const portraitOnly = workflowRecipe({ sizes: [[576, 1024], [720, 1280]] });
   assert.equal(supportsAspectRatio(portraitOnly, "16:9"), false);
@@ -228,11 +283,12 @@ test("a recipe without 16:9 is identified, and every starter picture recipe but 
 
 test("a recipe without a picture declares no ratio and is never limited by one", async () => {
   const recipes = await starterCatalog();
-  for (const id of ["chatterbox-turbo-tts", "qwen3-tts-voice-clone", "mock-text-to-speech", "mock-speech-to-text"]) {
+  for (const id of ["chatterbox-turbo-tts", "qwen3-tts-voice-clone", "router-fish-s3-pro", "mock-text-to-speech", "mock-speech-to-text"]) {
     const recipe = recipes.find((entry) => entry.id === id)!;
     assert.deepEqual(recipeAspectRatios(recipe), [], id);
     assert.equal(supportsAspectRatio(recipe, "16:9"), true, id);
-    assert.equal(isAspectRatioVerified(recipe, "16:9"), recipe.kind !== "mock", id);
+    // A verified recipe without a picture counts as verified at every ratio: Fish Audio S3 Pro since December 22, 2026.
+    assert.equal(isAspectRatioVerified(recipe, "16:9"), recipe.kind !== "mock" && recipe.verified !== null, id);
   }
 });
 
@@ -299,7 +355,11 @@ test("verified ratios are the ones docs/VERIFICATION.md records, and only on ver
   assert.equal(isAspectRatioVerified(byId("qwen-image-edit-2511-3ref"), "16:9"), false, "supported, not verified yet");
   assert.equal(supportsAspectRatio(byId("qwen-image-edit-2511-3ref"), "16:9"), true);
   assert.equal(isAspectRatioVerified(byId("z-image-turbo-t2i"), "1:1"), true, "the face lock");
+  assert.equal(isAspectRatioVerified(byId("z-image-turbo-t2i"), "9:16"), true, "the December 23 b-roll still, through the app");
+  assert.equal(isAspectRatioVerified(byId("z-image-turbo-t2i"), "16:9"), false, "offered, not verified yet");
   assert.equal(isAspectRatioVerified(byId("flux-2-dev-edit-2ref"), "9:16"), false, "never run");
+  assert.equal(isAspectRatioVerified(byId("ltx-2.5-a2v"), "9:16"), true, "the December 22 recording from a read, through the app");
+  assert.equal(isAspectRatioVerified(byId("ltx-2.5-a2v"), "16:9"), false, "not a ratio it makes");
   assert.ok(Object.keys(VERIFIED).every((id) => id in WORKFLOW_META || ROUTER_RECIPES.some((recipe) => recipe.id === id)));
 });
 

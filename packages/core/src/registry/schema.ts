@@ -7,6 +7,8 @@
  */
 import { z } from "zod";
 import { RecipeSchema } from "../catalog/recipes";
+import { CapabilitySchema } from "../domain/capability";
+import { RecipeIdSchema } from "../domain/common";
 
 /** A plugin or content type id: lowercase, starts with a letter, hyphens allowed. */
 export const PluginIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/, "Use lowercase letters, digits, and hyphens, starting with a letter.");
@@ -33,7 +35,8 @@ export type AppRef = z.infer<typeof AppRefSchema>;
  * A mode of a content type: another way through the same content type, with its own steps (a
  * subset of the content type's, in order) and the panel it opens on. The Ad's Quick Ad is one: a
  * two-line brief, one frame, one clip, the export. The Projects page offers each mode as its own
- * start button; the content type itself is the full flow.
+ * start button; the content type itself is the full flow. A mode may name its own default recipes,
+ * which the server reads for a piece saved in that mode.
  */
 export const ContentModeSchema = z
   .object({
@@ -45,6 +48,12 @@ export const ContentModeSchema = z
     panel: PanelIdSchema,
     /** The step ids this mode moves through, in order; each is a step of the content type. */
     steps: z.array(PluginIdSchema).min(1).max(24),
+    /**
+     * The recipe per capability for a piece in this mode, used after a per-run choice, the project's
+     * preference, and the Settings default. With a Comfy key set it runs or the step is refused;
+     * without a key it is skipped when it cannot run, so the starter chain still applies.
+     */
+    defaultRecipes: z.partialRecord(CapabilitySchema, RecipeIdSchema).default({}),
   })
   .strict();
 export type ContentMode = z.infer<typeof ContentModeSchema>;
@@ -63,6 +72,14 @@ export const ContentTypeSchema = z
     description: label(400),
     /** The content piece `type` stored for this content type (`ad`). */
     pieceType: PluginIdSchema,
+    /**
+     * Plugin pieces of other types this content type keeps beside its own: one versioned document per
+     * project that is not a piece being made, such as the Microdrama series (logline, cast, outline)
+     * beside its episodes. Each is a plugin piece whose body the same plugin registers; it has no
+     * slots, is saved and restored like any piece body (document kind `piece`), and is in the
+     * plugin's tool scope. Absent on content types that keep none.
+     */
+    documentPieceTypes: z.array(PluginIdSchema).min(1).max(4).optional(),
     /** The panel the project workspace shows first. */
     defaultPanel: PanelIdSchema,
     /** Other ways through this content type (the Quick Ad), besides the full flow. */

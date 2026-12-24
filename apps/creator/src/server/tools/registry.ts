@@ -8,7 +8,7 @@ import type { Tool as AnthropicTool } from "@anthropic-ai/sdk/resources/messages
 import { z } from "zod";
 import type { BackendRouting, Recipe } from "@creator-lab/core/catalog";
 import type { DocumentAuthor } from "@creator-lab/core/domain/document";
-import { fail } from "@creator-lab/core/domain/failure";
+import { type FieldProblem, fail } from "@creator-lab/core/domain/failure";
 import { DEFAULT_OWNER_ID } from "@creator-lab/core/domain/owner";
 import type { ExecutorSet } from "@creator-lab/executors";
 import type { Store } from "@/server/store";
@@ -69,6 +69,11 @@ export interface Tool {
   output: z.ZodType;
   /** Receives input already parsed by `input`; returns a value `output` accepts. */
   run(context: ToolContext, input: unknown): Promise<unknown>;
+  /**
+   * Plain sentences with field paths for an input `input` refuses; the schema's text when it is
+   * absent or returns none (it may answer only the refusals it knows, A53).
+   */
+  explainInvalid?: (issues: readonly z.core.$ZodIssue[], input: unknown, context?: ToolContext) => FieldProblem[] | Promise<FieldProblem[]>;
 }
 
 export function defineTool<I extends z.ZodType, O extends z.ZodType>(definition: {
@@ -77,6 +82,7 @@ export function defineTool<I extends z.ZodType, O extends z.ZodType>(definition:
   input: I;
   output: O;
   run: (context: ToolContext, input: z.output<I>) => z.input<O> | Promise<z.input<O>>;
+  explainInvalid?: Tool["explainInvalid"];
 }): Tool {
   return {
     name: definition.name,
@@ -84,6 +90,7 @@ export function defineTool<I extends z.ZodType, O extends z.ZodType>(definition:
     input: definition.input,
     output: definition.output,
     run: async (context, input) => definition.run(context, input as z.output<I>),
+    ...(definition.explainInvalid ? { explainInvalid: definition.explainInvalid } : {}),
   };
 }
 

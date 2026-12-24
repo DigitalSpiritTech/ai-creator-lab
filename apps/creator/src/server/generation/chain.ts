@@ -16,6 +16,12 @@
  * again re-checks the rest as a whole and resumes it. A chain never holds money it cannot use: an
  * input deleted under it, five local failures in a row, an uncertain segment past the collection
  * window, or a person's cancel ends it and releases the hold.
+ *
+ * A recording made from an approved read (A41, `join: "cut"`) is the same machinery with three
+ * differences: segments are cut in the read's pauses rather than in equal slices (one segment when
+ * the read fits one run), each starts from the last frame the previous one keeps (no overlap), and
+ * the stitch trims each segment to its slice and joins them with hard cuts, with the read, leveled
+ * once and encoded once to AAC, as the sound (`@/server/media/read`).
  * @packageDocumentation
  */
 import { createHash, randomUUID } from "node:crypto";
@@ -32,10 +38,12 @@ import { type Chain, type ChainSegment, type ChainView, chainReserveUsd, isChain
 import { jobError, toJobError } from "@creator-lab/executors/jobs";
 import { currentSpendPolicy } from "@creator-lab/executors/spend";
 import { SEAM_ISSUE_TEXT, type SeamReport, checkSeams, extractHandoverFrame, sliceAudio, stitchTake } from "@creator-lab/executors/stitch";
+import type { VideoInfo } from "@creator-lab/executors/media";
 import { attachToTarget } from "@/server/media/commit";
 import { removeMedia } from "@/server/media/files";
 import { resolveMediaPath, sha256 } from "@/server/media/paths";
 import { extractPoster } from "@/server/media/video";
+import { type LeveledRead, READ_LOUDNESS, joinCuts, levelRead } from "@/server/media/read";
 import { type RunDeps, UNCERTAIN_EXPIRED_NOTICE, advanceGeneration, retryRequestId, startGeneration } from "@/server/generation/run";
 
 /** What a proposal candidate turns into when its recording is chained. */
@@ -55,6 +63,8 @@ export interface NewChain {
   images: string[];
   /** The continuous voice recording: the clip's audio, and for speech to video what each segment follows. */
   spine: Asset | null;
+  /** `cut`: a recording made from an approved read, joined with hard cuts (A41). */
+  join?: "cut";
   target: GenerationTarget;
   aspectRatio?: GenerationInput["aspectRatio"];
   seed?: number;
@@ -154,14 +164,23 @@ function liveAsset(deps: RunDeps, assetId: string | null, what: string): Asset {
   return asset;
 }
 
-/** What every segment of a candidate would reserve, from the executor's own estimate. */
+/**
+ * What every segment of a candidate would reserve, from the executor's own estimate, each at its own
+ * length. A segment's slice of the sound is cut only when the segment is admitted, so an audio-driven
+ * segment is priced with the whole recording it will be cut from (the read, or the voice take) as its
+ * sound (A50): an estimate only checks that the recipe's audio slot is filled and prices by the
+ * length asked for. It never uploads the sound, and reads it only for a transcription, which is never
+ * chained. Without it a workflow with an audio slot (LTX 2.5 audio to video, Wan S2V) refused every
+ * segment before the chain could start.
+ */
 async function estimateSegments(deps: RunDeps, request: NewChain, segments: ChainSegment[]): Promise<{ reserves: number[]; unquoted: string | null } | { error: JobError }> {
   const executor = deps.executors.forRecipe(request.recipe);
   if (!executor) return { error: jobError("invalid", `${request.recipe.title} needs a Comfy API key in .env.local before it can run.`) };
   const reserves: number[] = [];
   let unquoted: string | null = null;
+  const sound = request.drive === "audio" && request.spine ? { relativePath: request.spine.relativePath, sha256: request.spine.sha256 } : null;
   for (const segment of segments) {
-    const input = segmentInput({ images: request.images, aspectRatio: request.aspectRatio, seed: request.seed, slots: request.slots }, segment);
+    const input = segmentInput({ images: request.images, aspectRatio: request.aspectRatio, seed: request.seed, slots: request.slots }, sound && !segment.audio ? { ...segment, audio: sound } : segment);
     const estimate = await executor.estimate({ requestId: segment.requestId, projectId: request.projectId, recipe: request.recipe, input });
     if (estimate.kind === "rejected") return { error: estimate.error };
     const reserve = reservationUsd(estimate, request.recipe);
@@ -227,6 +246,7 @@ export async function startChain(deps: RunDeps, request: NewChain, options: { co
     ownerId: deps.store.projects.get(request.projectId)?.ownerId ?? "local",
     recipe: request.recipe,
     drive: request.drive,
+    ...(request.join ? { join: request.join } : {}),
     totalSeconds: request.plan.totalSeconds,
     overlapSeconds: request.plan.overlapSeconds,
     ...(request.aspectRatio ? { aspectRatio: request.aspectRatio } : {}),
@@ -296,6 +316,24 @@ async function writtenRef(deps: RunDeps, relativePath: string): Promise<{ relati
   return { relativePath, sha256: sha256(await readFile(resolveMediaPath(deps.store.dataDir, relativePath))) };
 }
 
+/**
+ * The frames a segment keeps when it follows a slice of a recording: its slice at the clip's frame
+ * rate. A hard-cut join (a read) and an audio-driven crossfade chain (A52) both keep exactly this
+ * many; a recipe that covers its slice makes a few more, and those are never shown.
+ */
+function keptFrames(segment: Pick<ChainSegment, "durationSeconds">, fps: number): number {
+  return Math.max(1, Math.round(segment.durationSeconds * fps));
+}
+
+/**
+ * Whether a chain's segments are trimmed to their planned length: a recording made from a read (hard
+ * cuts) and any chain driven by a voice recording (A52), since each segment's picture must stay on
+ * its slice of the voice. A chain driven by the previous frame keeps every frame the model made.
+ */
+function trimsToSlice(chain: Pick<Chain, "join" | "drive">): boolean {
+  return chain.join === "cut" || chain.drive === "audio";
+}
+
 /** Writes what a segment starts from: the previous segment's handover frame, and its slice of the voice recording. */
 async function prepareSegment(deps: RunDeps, chain: Chain, segment: ChainSegment): Promise<Chain> {
   let current = chain;
@@ -303,7 +341,10 @@ async function prepareSegment(deps: RunDeps, chain: Chain, segment: ChainSegment
     const previous = current.segments[segment.index - 2];
     const asset = liveAsset(deps, previous.assetId, `Segment ${previous.index}`);
     const relativePath = `media/${chain.id}-segment-${segment.index}-start.png`;
-    await extractHandoverFrame(resolveMediaPath(deps.store.dataDir, asset.relativePath), { frames: asset.video!.frameCount, fps: asset.video!.frameRate }, chain.overlapSeconds, resolveMediaPath(deps.store.dataDir, relativePath));
+    // A segment that follows a slice starts from the previous segment's kept frames (its slice), not
+    // its last frame: the frame before the crossfade begins, or the last kept frame at a hard cut.
+    const frames = trimsToSlice(chain) ? Math.min(asset.video!.frameCount, keptFrames(previous, asset.video!.frameRate)) : asset.video!.frameCount;
+    await extractHandoverFrame(resolveMediaPath(deps.store.dataDir, asset.relativePath), { frames, fps: asset.video!.frameRate }, chain.overlapSeconds, resolveMediaPath(deps.store.dataDir, relativePath));
     current = saveSegment(deps, current, segment.index, { startFrame: await writtenRef(deps, relativePath) });
   }
   const fresh = current.segments[segment.index - 1];
@@ -428,8 +469,39 @@ export function seamNotice(seams: SeamReport[]): string | null {
   return `Seam check: ${parts.join("; ")}. Look at those moments before approving; generating again makes every segment anew.`.slice(0, 600);
 }
 
+/**
+ * The lengths a chain driven by the voice is stitched at (A52), so that each segment's picture starts
+ * on its slice of the voice: by its slice, never by what the model made. A recipe that covers its
+ * slice (LTX 2.5 audio to video, Wan 2.2 S2V) returns up to a few frames more, and placing segments
+ * by that length pushed every later segment after its sound, more with each seam.
+ *
+ * The crossfade is already in the slices: the plan starts slice k+1 at slice k's start plus its
+ * length less the crossfade, so the two segments share that stretch of voice and both follow it
+ * while one fades into the other. Each crossfade therefore begins where the next slice does, and
+ * the stitch ends at the plan's total, the end of the last slice, so the voice is never cut; the
+ * frames a segment has past its slice are dropped by the crossfade (and the last one's by the
+ * stitch's length).
+ *
+ * The stitch takes lengths, and the crossfade offsets are their running sums less the crossfades, so
+ * the lengths are chosen to put each offset on the frame nearest its slice's start: an offset between
+ * two frames is resampled onto the frame grid, and the bundled FFmpeg's xfade then showed the
+ * incoming segment up to a frame and a half late. On a whole frame it starts there, within half a
+ * frame of its slice.
+ */
+function sliceLengths(chain: Pick<Chain, "segments" | "overlapSeconds">, fps: number): number[] {
+  const { segments, overlapSeconds: overlap } = chain;
+  const last = segments[segments.length - 1];
+  const total = last.startSeconds + last.durationSeconds;
+  const offsets = segments.slice(1).map((segment) => Math.round(segment.startSeconds * fps) / fps);
+  return segments.map((_, position) => {
+    if (position === segments.length - 1) return total - offsets[position - 1];
+    return offsets[position] - (position === 0 ? 0 : offsets[position - 1]) + overlap;
+  });
+}
+
 /** Stitches every segment, checks the seams, and commits the recording as one candidate where the proposal aimed it. */
 async function stitchChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
+  if (chain.join === "cut") return joinChain(deps, chain);
   let segments: Asset[];
   try {
     segments = chain.segments.map((segment) => liveAsset(deps, segment.assetId, `Segment ${segment.index}`));
@@ -442,16 +514,18 @@ async function stitchChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
   const relativePath = `media/${assetId}.mp4`;
   const posterPath = `media/${assetId}-poster.png`;
   const absolute = resolveMediaPath(deps.store.dataDir, relativePath);
+  const fps = Math.round(first.video!.frameRate);
+  const lengths = chain.drive === "audio" ? sliceLengths(chain, fps) : segments.map((asset) => asset.video!.durationSeconds);
   let stitched;
   let seams: SeamReport[];
   try {
     stitched = await stitchTake({
-      segments: segments.map((asset) => ({ path: resolveMediaPath(deps.store.dataDir, asset.relativePath), durationSeconds: asset.video!.durationSeconds, hasAudio: asset.video!.hasAudio })),
+      segments: segments.map((asset, position) => ({ path: resolveMediaPath(deps.store.dataDir, asset.relativePath), durationSeconds: lengths[position], hasAudio: asset.video!.hasAudio })),
       overlapSeconds: chain.overlapSeconds,
       ...(chain.spine ? { spine: { path: resolveMediaPath(deps.store.dataDir, chain.spine.relativePath) } } : {}),
       width: first.width,
       height: first.height,
-      fps: Math.round(first.video!.frameRate),
+      fps,
       out: absolute,
     });
     seams = await checkSeams(absolute, stitched.seams, stitched.info.durationSeconds);
@@ -460,6 +534,22 @@ async function stitchChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
     // The stitch is local and free; it is tried again a few times before the chain gives up.
     return localFailure(deps, chain.id, cause, "Stitching the segments");
   }
+  const notice = seamNotice(seams);
+  return commitRecording(deps, chain, segments, { assetId, relativePath, posterPath, absolute, info: stitched.info, seams, notice, record: `Chained recording: ${chain.segments.length} segments, ${chain.overlapSeconds.toFixed(2)} s crossfades.`, sound: chain.spine ? [{ assetId: chain.spine.assetId, sha256: chain.spine.sha256 }] : [] });
+}
+
+/**
+ * Commits a finished recording: its poster, the asset with its provenance (the seam finding first,
+ * then how it was made and every segment's prompt), attached where the proposal aimed it, the
+ * segments archived, and the chain completed, in one transaction.
+ */
+async function commitRecording(
+  deps: RunDeps,
+  chain: Chain,
+  segments: Asset[],
+  made: { assetId: string; relativePath: string; posterPath: string; absolute: string; info: VideoInfo; seams: SeamReport[]; notice: string | null; record: string; sound: { assetId: string; sha256: string }[] },
+): Promise<ChainStep> {
+  const { assetId, relativePath, posterPath, absolute, seams, notice } = made;
   let poster: string | undefined = posterPath;
   try {
     await (deps.poster ?? extractPoster)(absolute, resolveMediaPath(deps.store.dataDir, posterPath));
@@ -467,7 +557,6 @@ async function stitchChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
     poster = undefined;
   }
   const now = clock(deps);
-  const notice = seamNotice(seams);
   const asset = AssetSchema.parse({
     id: assetId,
     projectId: chain.projectId,
@@ -475,8 +564,8 @@ async function stitchChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
     kind: "video",
     mime: "video/mp4",
     relativePath,
-    width: stitched.info.width,
-    height: stitched.info.height,
+    width: made.info.width,
+    height: made.info.height,
     sha256: sha256(await readFile(absolute)),
     provenance: {
       source: "generated",
@@ -484,22 +573,16 @@ async function stitchChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
       // Segment 1's job carries the shot spec and destination, so "Regenerate with..." finds them.
       jobId: chain.segments[0].jobId!,
       // The seam check's finding leads the record, so wherever the prompt is shown, it is too.
-      prompt: [
-        ...(notice ? [notice] : []),
-        `Chained recording: ${chain.segments.length} segments, ${chain.overlapSeconds.toFixed(2)} s crossfades.`,
-        ...chain.segments.map((segment) => `[Segment ${segment.index}] ${segment.prompt}`),
-      ]
-        .join("\n\n")
-        .slice(0, 8000),
+      prompt: [...(notice ? [notice] : []), made.record, ...chain.segments.map((segment) => `[Segment ${segment.index}] ${segment.prompt}`)].join("\n\n").slice(0, 8000),
       inputs: [
         ...chain.inputs.map(({ assetId: id, sha256: hash }) => ({ assetId: id, sha256: hash })),
-        ...(chain.spine ? [{ assetId: chain.spine.assetId, sha256: chain.spine.sha256 }] : []),
+        ...made.sound,
         ...segments.map((segment) => ({ assetId: segment.id, sha256: segment.sha256 })),
       ].slice(0, 16),
       mock: chain.recipe.kind === "mock",
     },
     state: { state: "active" },
-    video: { durationSeconds: stitched.info.durationSeconds, frameRate: stitched.info.fps, frameCount: stitched.info.frames, hasAudio: stitched.info.hasAudio, ...(poster ? { posterPath: poster } : {}) },
+    video: { durationSeconds: made.info.durationSeconds, frameRate: made.info.fps, frameCount: made.info.frames, hasAudio: made.info.hasAudio, ...(poster ? { posterPath: poster } : {}) },
     revision: 0,
     createdAt: now,
   });
@@ -520,6 +603,60 @@ async function stitchChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
     return advanceChain(deps, chain.id);
   }
   return { kind: "completed", chain: deps.store.chains.getRequired(chain.id), asset };
+}
+
+/** How a read was leveled, in words for the record. */
+function levelWords(level: LeveledRead): string {
+  const gain = `${level.gainDb >= 0 ? "+" : ""}${level.gainDb.toFixed(1)} dB`;
+  return `one gain of ${gain} for the whole read${level.limited ? " with a limiter on its peaks" : ""}, to ${level.after.integrated.toFixed(1)} LUFS (the export's ${READ_LOUDNESS}), true peak ${level.after.truePeak.toFixed(1)} dBTP`;
+}
+
+/**
+ * A recording made from a read (A41): the read leveled and encoded once to AAC, every segment
+ * trimmed to its slice, joined with hard cuts under it, the cuts checked (a pause at a cut is the
+ * point, so no gap is reported there), and committed as one candidate.
+ */
+async function joinChain(deps: RunDeps, chain: Chain): Promise<ChainStep> {
+  let segments: Asset[];
+  let spine: NonNullable<Chain["spine"]>;
+  try {
+    segments = chain.segments.map((segment) => liveAsset(deps, segment.assetId, `Segment ${segment.index}`));
+    spine = chain.spine ?? fail("not_found", "The read is missing from this recording.");
+    liveAsset(deps, spine.assetId, "The read");
+  } catch (cause) {
+    return localFailure(deps, chain.id, cause, "Joining the segments");
+  }
+  const first = segments[0];
+  const fps = Math.round(first.video!.frameRate);
+  const assetId = (deps.newId ?? randomUUID)();
+  const relativePath = `media/${assetId}.mp4`;
+  const posterPath = `media/${assetId}-poster.png`;
+  const absolute = resolveMediaPath(deps.store.dataDir, relativePath);
+  const sound = resolveMediaPath(deps.store.dataDir, `media/${chain.id}-read.m4a`);
+  let joined;
+  let level: LeveledRead;
+  let seams: SeamReport[];
+  try {
+    level = await levelRead(resolveMediaPath(deps.store.dataDir, spine.relativePath), sound);
+    joined = await joinCuts({
+      segments: chain.segments.map((segment, position) => ({ path: resolveMediaPath(deps.store.dataDir, segments[position].relativePath), frames: keptFrames(segment, fps) })),
+      sound,
+      width: first.width,
+      height: first.height,
+      fps,
+      out: absolute,
+    });
+    // The read pauses at every cut, so a gap there is expected; the picture checks still count.
+    seams = (await checkSeams(absolute, joined.cuts, joined.info.durationSeconds)).map((seam) => ({ ...seam, issues: seam.issues.filter((issue) => issue !== "audio_gap") }));
+  } catch (cause) {
+    await rm(absolute, { force: true });
+    return localFailure(deps, chain.id, cause, "Joining the segments");
+  } finally {
+    await rm(sound, { force: true });
+  }
+  const cuts = joined.cuts.length ? `, cut at ${joined.cuts.map((seconds) => `${seconds.toFixed(2)} s`).join(", ")} and joined with hard cuts` : ", one run";
+  const record = `${readHeading(chain, "approved read")}: ${chain.segments.length} segment${chain.segments.length === 1 ? "" : "s"}${cuts}. Its sound is the read, encoded once to AAC: ${levelWords(level)}.`;
+  return commitRecording(deps, chain, segments, { assetId, relativePath, posterPath, absolute, info: joined.info, seams, notice: seamNotice(seams), record, sound: [{ assetId: spine.assetId, sha256: spine.sha256 }] });
 }
 
 /** Advances a chain until it completes, fails, pauses, or the deadline passes (it stays resumable). */
@@ -571,11 +708,24 @@ export async function recoverChains(deps: RunDeps, log: (line: string) => void =
   return steps;
 }
 
+/** What a chain made from a read is called: an Ad's recording, or an episode beat's clip (A48). */
+function readHeading(chain: Pick<Chain, "target">, read: string): string {
+  return chain.target.kind === "shot" ? `Clip from beat ${chain.target.beatIndex}'s ${read}` : `Recording from the ${read}`;
+}
+
 /** The whole recording's reservation and where it stands, in one line for the proposal card and results. */
 export function chainSummary(chain: Chain): string {
   const made = chain.segments.filter((segment) => segment.assetId).length;
   const reserved = chainReserveUsd(chain);
   const money = reserved > 0 ? `, $${reserved.toFixed(2)} reserved for the whole recording` : "";
+  if (chain.join === "cut") {
+    const count = `${chain.segments.length} segment${chain.segments.length === 1 ? "" : "s"}`;
+    const heading = readHeading(chain, "read");
+    if (chain.status === "completed") return `${heading}: ${count} joined into ${chain.totalSeconds.toFixed(1)} s${money}.${chain.notice ? ` ${chain.notice}` : ""}`;
+    if (isChainFinal(chain) || chain.status === "paused") return chain.notice ?? `${heading} ${chain.status}.`;
+    if (chain.status === "stitching") return `${heading}: joining ${count}${money}.`;
+    return `${heading}: segment ${Math.min(made + 1, chain.segments.length)} of ${chain.segments.length} in progress${money}.`;
+  }
   if (chain.status === "completed") return `Chained recording: ${chain.segments.length} segments stitched into ${chain.totalSeconds.toFixed(1)} s${money}.${chain.notice ? ` ${chain.notice}` : ""}`;
   if (isChainFinal(chain) || chain.status === "paused") return chain.notice ?? `Chained recording ${chain.status}.`;
   if (chain.status === "stitching") return `Chained recording: stitching ${chain.segments.length} segments${money}.`;

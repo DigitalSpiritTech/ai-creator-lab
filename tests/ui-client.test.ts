@@ -175,7 +175,7 @@ describe("format", () => {
   test("a budget block counts the candidates that already ran, so the card never says nothing ran when some did", () => {
     const now = Date.UTC(2026, 10, 20);
     const totals = { spentUsd: 4.8, reservedUsd: 0 };
-    const spend = composeSpendPolicy({ period: budgetPeriod(now, 1), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 10, extensionUsd: 0, totals, ceilingTotals: totals });
+    const spend = composeSpendPolicy({ period: budgetPeriod(now, 1), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 10, extensionUsd: 0, totals, ceilingTotals: totals, periodWorstTotals: totals });
     const crossing = budgetCrossing(spend, 0.5)!;
     const job = { id: randomUUID() } as unknown as SubmitResult["job"];
     const base = { requestId: randomUUID(), assetIds: [], message: null, reserveUsd: null, budget: null };
@@ -217,6 +217,21 @@ describe("cards", () => {
     assert.deepEqual(summarizeTool("set_recipe_preference", { capability: "image_edit" }, { recipeTitle: "Nano Banana Pro on Comfy Router" }, "ok").title, "Set Nano Banana Pro on Comfy Router for image edit in this project");
     assert.equal(summarizeTool("set_recipe_preference", { capability: "image_edit" }, { recipeTitle: null }, "ok").title, "Cleared this project's image edit preference");
     assert.equal(summarizeTool("regenerate_with", {}, { recipeTitle: "GPT Image 2", count: 1, estimate: { kind: "free", usd: 0, credits: 0, note: "" } }, "ok").title, "Proposed the same shot with another model");
+  });
+
+  test("a prompt sent unchanged is not labeled as written for a model", () => {
+    const prompt = "3/4 view headshot of Avery Lane";
+    const html = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal({ recipeTitle: "Nano Banana Pro", spec: { kind: "free", prompt }, promptStyle: "standard" }) }));
+    assert.doesNotMatch(html, /Written for/);
+    assert.match(html, /Prompt · Sent as written/);
+  });
+
+  test("a voice-over line and a transcript vocabulary are not labeled as written for a model", () => {
+    for (const spec of [{ kind: "speech" as const, line: "Still cold at four." }, { kind: "transcript" as const, vocabulary: "Ridgeline", language: "en" }]) {
+      const html = renderToStaticMarkup(createElement(ProposalCard, { proposal: proposal({ spec, promptStyle: "standard" }) }));
+      assert.doesNotMatch(html, /Written for/, spec.kind);
+      assert.match(html, /Prompt · Sent as written/, spec.kind);
+    }
   });
 
   test("auto-approve shows the submission instead of the buttons; a rejected estimate cannot run", () => {
@@ -320,7 +335,7 @@ describe("product appearance and assistant provider", () => {
   test("the monthly budget section shows the period, credits, the 80 percent notice, and the ceiling read-only", () => {
     const now = Date.UTC(2026, 10, 20);
     const totals = { spentUsd: 4, reservedUsd: 0.2 };
-    const spend = composeSpendPolicy({ period: budgetPeriod(now, 15), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 6, extensionUsd: 0, totals, ceilingTotals: totals });
+    const spend = composeSpendPolicy({ period: budgetPeriod(now, 15), ceilingPeriod: budgetPeriod(now, 1), limitUsd: 5, ceilingUsd: 6, extensionUsd: 0, totals, ceilingTotals: totals, periodWorstTotals: totals });
     const workspace = { ...DEFAULT_WORKSPACE_SETTINGS, monthlyBudgetUsd: 5, budgetResetDay: 15 };
     const view = { workspace, keys: {} as SettingsView["keys"], spend, creditsPerUsd: 210, dataDirectory: "/data" };
     const html = renderToStaticMarkup(createElement(MonthlyBudget, { view, busy: false, onSave: () => undefined, onExtended: () => undefined, onError: () => undefined }));
@@ -556,6 +571,9 @@ describe("Video and Shorts in the client", () => {
       "Cut the Short Ridgeline in 30 s from the Video, 3 beats, 1 upscale to approve",
     );
     assert.equal(summarizeTool("set_reframe", { beatIndex: 2, focusX: 0.4 }, {}, "ok").title, "Moved the vertical crop for beat 2");
+    const avery = { character: { bible: { name: "Avery Lane" } } };
+    assert.equal(summarizeTool("set_character_voice", { voice: { provider: "fishaudio", id: "abc", label: "Sarah" } }, avery, "ok").title, "Set Avery Lane's voice to Sarah");
+    assert.equal(summarizeTool("set_character_voice", { voice: null }, avery, "ok").title, "Cleared Avery Lane's voice");
   });
 
   test("a 64-beat Video's Shots tab groups by chapter, opens the first group, and uses 16:9 tiles", () => {

@@ -11,7 +11,7 @@
  * @packageDocumentation
  */
 import { z } from "zod";
-import { AspectRatioSchema, CapabilitySchema, PromptStyleSchema, type Recipe, inferPromptStyle, isAspectRatioVerified, placeRecipe, supportsAspectRatio } from "@creator-lab/core/catalog";
+import { AspectRatioSchema, CapabilitySchema, PromptStyleSchema, type Recipe, inferPromptStyle, inputVoiceId, isAspectRatioVerified, placeRecipe, supportsAspectRatio, VoiceIdSchema } from "@creator-lab/core/catalog";
 import { IdSchema, RecipeIdSchema } from "@creator-lab/core/domain/common";
 import { fail } from "@creator-lab/core/domain/failure";
 import { GenerationProposalSchema } from "@creator-lab/core/domain/job";
@@ -19,8 +19,9 @@ import { ProjectPreferencesSchema, setRecipePreference } from "@creator-lab/core
 import type { ShotSpec } from "@creator-lab/core/domain/shot-spec";
 import { availableRecipes, recipeRunnable } from "@creator-lab/executors/availability";
 import { defaultRecipes } from "@creator-lab/recipes/defaults";
-import { buildProposal, ratioMatters, referenceRange, shotOf } from "@/server/tools/proposals";
+import { buildProposal, ratioMatters, referenceAssets, referenceRange, shotOf, voiceKindProblem } from "@/server/tools/proposals";
 import { type ToolContext, defineTool, requireGeneration } from "@/server/tools/registry";
+import { sampleOptionReason, voiceSampleOf } from "@/server/tools/voice-sample";
 
 async function catalog(context: ToolContext): Promise<Recipe[]> {
   return context.generation ? context.generation.recipes() : defaultRecipes();
@@ -177,7 +178,7 @@ export type RecipeOption = z.infer<typeof RecipeOptionSchema>;
 export const recipeOptions = defineTool({
   name: "recipe_options",
   description:
-    "Internal: what the proposal card's selector lists for a capability, reference count, and aspect ratio (or for the job behind assetId): recipes available on the configured backends, with whether each takes this many references and makes that ratio (and whether a real run verified it), plus this project's preference and the Settings default.",
+    "Internal: what the proposal card's selector lists for a capability, reference count, and aspect ratio (or for the job behind assetId): recipes available on the configured backends, with whether each takes this many references, makes that ratio (and whether a real run verified it), and for a voice-over can use this sample, plus this project's preference and the Settings default.",
   input: z
     .object({
       projectId: IdSchema,
@@ -185,6 +186,9 @@ export const recipeOptions = defineTool({
       references: z.number().int().min(0).max(16).optional(),
       aspectRatio: AspectRatioSchema.optional().describe("The proposal's aspect ratio; taken from the job when assetId is given."),
       assetId: IdSchema.optional(),
+      voiceAssetId: IdSchema.optional().describe("A voice-over's sample, to check each recipe against; taken from the job when assetId is given."),
+      refTextGiven: z.boolean().optional().describe("The proposal carries its own refText, so a sample without a transcript still has one."),
+      voiceId: VoiceIdSchema.optional().describe("A voice-over read in a hosted voice: the proposal's slots.voiceId (A40); taken from the job when assetId is given."),
     })
     .strict()
     .refine((value) => value.assetId || value.capability, "Pass a capability or an assetId."),
@@ -204,6 +208,9 @@ export const recipeOptions = defineTool({
     let capability = input.capability;
     let references = input.references ?? 0;
     let ratio = input.aspectRatio;
+    let voiceAssetId = input.voiceAssetId;
+    let refTextGiven = input.refTextGiven;
+    let voiceId = input.voiceId?.trim() || undefined;
     if (input.assetId) {
       const asset = store.assets.getRequired(input.assetId);
       if (asset.provenance.source !== "generated") fail("invalid", "Only generated candidates can be regenerated.");
@@ -216,9 +223,21 @@ export const recipeOptions = defineTool({
           ? 0
           : job.request.inputs.filter((pin) => pin.role !== "voice" && pin.role !== "identity" && pin.role !== "video").length;
       ratio = job.request.input.aspectRatio;
+      if (capability === "text_to_speech") {
+        // An archived or deleted sample cannot be checked here; regenerating from it is refused anyway.
+        voiceAssetId = job.request.inputs.map((pin) => store.assets.get(pin.assetId)).find((pinned) => pinned?.kind === "audio" && pinned.state.state === "active")?.id;
+        refTextGiven = !!String(job.request.input.slots?.refText ?? "").trim();
+        voiceId = inputVoiceId(job.request.input.slots);
+      }
     }
     const wanted = capability ?? fail("invalid", "Pass a capability or an assetId.");
     const shape = ratio && ratioMatters(wanted) ? ratio : null;
+    const voice =
+      wanted === "text_to_speech" && voiceAssetId
+        ? await voiceSampleOf(context, referenceAssets(context, input.projectId, [{ role: "voice", assetId: voiceAssetId }], wanted), wanted, refTextGiven ? { refText: "given" } : undefined)
+        : undefined;
+    // The sample is never an image reference, whichever role it was pinned with.
+    if (voice) references = 0;
     const available = availableRecipes(await generation.recipes(), wanted, {
       executors: generation.executors,
       routerModels: store.workspace.get().routerModels,
@@ -228,12 +247,15 @@ export const recipeOptions = defineTool({
       const [min, max] = referenceRange(recipe);
       const takesReferences = references >= min && references <= max;
       const supportsRatio = shape ? supportsAspectRatio(recipe, shape) : null;
-      const fits = takesReferences && supportsRatio !== false;
+      // With the step's voice known (a hosted voice id, or a sample), a recipe for the other kind does not fit (A40).
+      const voiceKnown = wanted === "text_to_speech" && (voiceId !== undefined || voiceAssetId !== undefined);
+      const sampleReason = sampleOptionReason(recipe, voice) ?? (voiceKnown ? (voiceKindProblem(recipe, voiceId) ?? null) : null);
+      const fits = takesReferences && supportsRatio !== false && !sampleReason;
       const reason = !takesReferences
         ? `Takes ${min === max ? min : `${min} to ${max}`} reference image${max === 1 ? "" : "s"}; this step has ${references}.`
         : supportsRatio === false
           ? `Does not make ${shape} output.`
-          : null;
+          : sampleReason;
       return {
         id: recipe.id,
         title: recipe.title,

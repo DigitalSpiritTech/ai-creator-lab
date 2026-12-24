@@ -79,6 +79,25 @@ export function chargedUsd(job: Job, now: number): { spentUsd: number; reservedU
   return { spentUsd: 0, reservedUsd: reserved };
 }
 
+/** B34: the expected reservation the gate recorded on a job's recipe snapshot at admission, if any. */
+export function admittedBudgetReserveUsd(job: Pick<Job, "request">): number | undefined {
+  const recipe = job.request.recipe;
+  return recipe.kind === "router" ? recipe.admission?.budgetReservedUsd : undefined;
+}
+
+/**
+ * B34: what a job counts against the monthly budget. The same rules as `chargedUsd`, with the
+ * expected reservation the gate recorded at admission (never above the job's own reservation) in
+ * place of `reservedUsd`: held while it is unfinished, and charged when it ends without reported
+ * credits. Reported credits settle both sides the same, above or below it. `chargedUsd` itself is
+ * unchanged and is what the operator ceiling counts: `reservedUsd` is still the most a run can cost.
+ */
+export function budgetChargedUsd(job: Job, now: number): { spentUsd: number; reservedUsd: number } {
+  const expected = admittedBudgetReserveUsd(job);
+  if (expected === undefined || job.reservedUsd === null) return chargedUsd(job, now);
+  return chargedUsd({ ...job, reservedUsd: Math.min(job.reservedUsd, expected) }, now);
+}
+
 /** When a settled job's cost was captured: completion or failure. Null while it is unfinished. */
 export function settledAt(job: Job): number | null {
   if (job.status === "completed") return job.completedAt;
@@ -90,11 +109,17 @@ export function settledAt(job: Job): number | null {
  * Spend in a window that contains `now`: settled costs captured inside it, plus every outstanding
  * reservation (an unfinished job will settle now or later, never in a past period).
  */
-export function windowTotals(jobs: readonly Job[], window: Pick<BudgetPeriod, "startsAt" | "endsAt">, now: number): SpendTotals {
+export function windowTotals(
+  jobs: readonly Job[],
+  window: Pick<BudgetPeriod, "startsAt" | "endsAt">,
+  now: number,
+  /** `chargedUsd` (the most each run can cost) for the operator ceiling, `budgetChargedUsd` for the monthly budget (B34). */
+  charged: (job: Job, now: number) => { spentUsd: number; reservedUsd: number } = chargedUsd,
+): SpendTotals {
   let spentUsd = 0;
   let reservedUsd = 0;
   for (const job of jobs) {
-    const charge = chargedUsd(job, now);
+    const charge = charged(job, now);
     reservedUsd += charge.reservedUsd;
     const at = settledAt(job);
     if (charge.spentUsd > 0 && at !== null && inPeriod(window, at)) spentUsd += charge.spentUsd;
@@ -119,13 +144,16 @@ export function currentSpendPolicy(deps: SpendDeps, options: { heldFor?: string 
   const period = budgetPeriod(now, settings.budgetResetDay);
   const jobs = deps.store.jobs.listAll();
   const holds = Math.max(0, deps.store.holds?.outstandingUsd(options.heldFor) ?? 0);
-  const totals = withHolds(windowTotals(jobs, period, now), holds);
+  const totals = withHolds(windowTotals(jobs, period, now, budgetChargedUsd), holds);
+  // The operator ceiling counts every job at its worst case until its credits are reported (B34), over
+  // the calendar month and, for its amount, over this budget period too (B36).
+  const periodWorstTotals = withHolds(windowTotals(jobs, period, now), holds);
   if (deps.allowanceUsd) {
     const cap = deps.allowanceUsd();
-    return composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: cap, ceilingUsd: cap, extensionUsd: 0, totals, ceilingTotals: totals });
+    return composeSpendPolicy({ period, ceilingPeriod: period, limitUsd: cap, ceilingUsd: cap, extensionUsd: 0, totals, ceilingTotals: periodWorstTotals, periodWorstTotals });
   }
   const ceiling = ceilingPeriod(now);
-  const ceilingTotals = ceiling.key === period.key ? totals : withHolds(windowTotals(jobs, ceiling, now), holds);
+  const ceilingTotals = withHolds(windowTotals(jobs, ceiling, now), holds);
   return composeSpendPolicy({
     period,
     ceilingPeriod: ceiling,
@@ -134,6 +162,7 @@ export function currentSpendPolicy(deps: SpendDeps, options: { heldFor?: string 
     extensionUsd: periodExtensionUsd(deps.store.budget.listForPeriod(period.key), period.key),
     totals,
     ceilingTotals,
+    periodWorstTotals,
   });
 }
 

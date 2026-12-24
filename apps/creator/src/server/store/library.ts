@@ -11,8 +11,15 @@ import {
   type LibraryKind,
   type ProjectLink,
   ProjectLinkSchema,
+  libraryItemForStorage,
 } from "@creator-lab/core/domain/library";
 import { decode, decodeAll, encode, transaction, writeRevision } from "@/server/store/connection";
+
+/** Validates an item and serializes it without a null provider voice (`libraryItemForStorage`). */
+function encodeItem(item: z.input<typeof LibraryItemSchema>): { record: LibraryItem; json: string } {
+  const { record } = encode(LibraryItemSchema, item);
+  return { record, json: JSON.stringify(libraryItemForStorage(record)) };
+}
 
 export function libraryRepository(database: DatabaseSync) {
   function get(id: string): LibraryItem | undefined {
@@ -36,13 +43,13 @@ export function libraryRepository(database: DatabaseSync) {
   }
 
   function create(item: z.input<typeof LibraryItemSchema>): LibraryItem {
-    const { record, json } = encode(LibraryItemSchema, item);
+    const { record, json } = encodeItem(item);
     database.prepare("INSERT INTO library_items(id, kind, data) VALUES (?, ?, ?)").run(record.id, record.kind, json);
     return record;
   }
 
   function update(next: LibraryItem): LibraryItem {
-    const { record, json } = encode(LibraryItemSchema, next);
+    const { record, json } = encodeItem(next);
     if (get(record.id)?.kind !== record.kind) fail("invalid", "A Library item cannot change kind.");
     writeRevision(database, "library_items", "id = ?", [record.id], json, record.revision);
     return record;

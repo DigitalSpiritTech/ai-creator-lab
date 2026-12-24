@@ -5,7 +5,7 @@
 import type { AssetKind } from "@creator-lab/core/domain/asset";
 import type { Capability } from "@creator-lab/core/domain/capability";
 import type { EstimateSummary, GenerationTarget, JobStatus } from "@creator-lab/core/domain/job";
-import { type BudgetCrossing, CREDITS_PER_USD, type SpendWarning } from "@creator-lab/core/domain/spend";
+import { type BudgetCrossing, CREDITS_PER_USD, type SpendWarning, readEstimateNote } from "@creator-lab/core/domain/spend";
 import type { SubmitResult } from "@/lib/client/types";
 
 export const CAPABILITY_LABELS: Record<Capability, string> = {
@@ -68,13 +68,31 @@ export function describeEstimate(estimate: EstimateSummary, count: number): stri
       const usd = (estimate.usd ?? 0) * count;
       const credits = estimate.credits === null ? "" : ` (${Math.round(estimate.credits * count)} credits)`;
       // A hint is the recipe's ceiling: reserved against the allowance and settled when the run reports its cost.
-      return estimate.source === "hint" ? `Up to ${formatUsd(usd)}${credits} reserved` : `About ${formatUsd(usd)}${credits}`;
+      if (estimate.source === "hint") return `Up to ${formatUsd(usd)}${credits} reserved`;
+      // B34: usd is the most the run can cost; a measured recipe's expected reservation and what it
+      // usually costs are in the note. A range's top is never labeled "About".
+      const reading = readEstimateNote(estimate.note);
+      if (reading?.kind === "expected") {
+        return `Up to ${formatUsd(reading.expectedUsd * count)} reserved · usually about ${formatUsd(reading.typicalUsd * count)} · Router's worst case ${formatUsd(usd)}`;
+      }
+      if (reading?.kind === "range") return `Up to ${formatUsd(usd)}${credits} reserved (Router's range top)`;
+      return `About ${formatUsd(usd)}${credits}`;
     }
     case "unquoted":
       return estimate.usd === null ? "No live price" : `Up to ${formatUsd(estimate.usd * count)} reserved (no live price)`;
     case "rejected":
       return "Cannot run";
   }
+}
+
+/**
+ * The card's heading: the target, except an episode beat's read (a speech spec that names its
+ * speaker, A48), which is "Beat 2 read" rather than a voice-over. An Ad's voice-over names no speaker.
+ */
+export function describeProposalTarget(proposal: { target: GenerationTarget; spec?: { kind: string; speakerId?: string } | null }): string {
+  const { target, spec } = proposal;
+  if (target.kind === "shot" && target.slot === "voice" && spec?.kind === "speech" && spec.speakerId) return `Beat ${target.beatIndex} read`;
+  return describeTarget(target);
 }
 
 export function describeTarget(target: GenerationTarget): string {
@@ -90,7 +108,7 @@ export function describeTarget(target: GenerationTarget): string {
     case "piece":
       return `${target.slot} still`;
     case "take":
-      return target.slot === "clip" ? "Talking recording" : "Recording transcript";
+      return target.slot === "clip" ? "Talking recording" : target.slot === "read" ? "The read: every line in one voice" : "Recording transcript";
     case "loose":
       return "Loose generation";
   }

@@ -75,6 +75,33 @@ export function averyBible(): CharacterBibleFields {
   };
 }
 
+/** The invented second character (docs/PRODUCT.md): Avery's neighbor across the hall in "The Spare Key". */
+export function jonahBible(): CharacterBibleFields {
+  return {
+    name: "Jonah Pike",
+    ageRange: "late 30s",
+    look: {
+      face: "Long face with a trimmed brown beard",
+      hair: "Short brown hair",
+      skin: "Fair with a light tan",
+      eyes: "Gray",
+      distinguishingDetails: "A faded green field jacket",
+    },
+    build: "Tall and lanky, leans on door frames",
+    wardrobeDefaults: ["Faded green field jacket over a gray henley"],
+    voice: {
+      style: "Dry and unhurried, says less than he knows",
+      pace: "Slow, with long pauses",
+      phrasesUsed: ["Not mine"],
+      phrasesAvoided: [],
+    },
+    vibe: ["dry", "unhurried", "watchful"],
+    backstory: "Lives across the hall from Avery. Keeps to himself and notices everything.",
+    boundaries: [],
+    visualCore: "Jonah Pike, a man in his late 30s with a long face, a trimmed brown beard, short brown hair, gray eyes, and a faded green field jacket.",
+  };
+}
+
 /** How the invented Ridgeline bottle looks; image prompts use this, never the name. */
 export const RIDGELINE_APPEARANCE = "a matte dark green 32 oz insulated steel bottle with a black screw cap";
 
@@ -154,6 +181,8 @@ export async function generateAssets(
     kind?: AssetKind;
     count?: number;
     inputs?: JobInput[];
+    /** For a video: whether it has a sound track (default true; false is a silent clip). */
+    hasAudio?: boolean;
   },
 ): Promise<{ job: Job; assetIds: string[] }> {
   const kind = options.kind ?? "image";
@@ -164,6 +193,8 @@ export async function generateAssets(
       id: randomUUID(),
       requestId: randomUUID(),
       projectId: options.projectId,
+      // The project's owner, as a real run's job is (A36: a reference is checked against its owner).
+      ownerId: store.projects.get(options.projectId)?.ownerId,
       request: {
         recipe: MOCK_RECIPES.find((recipe) => recipe.capability === capability)!,
         input: { prompt: "Avery Lane portrait", images: [] },
@@ -192,7 +223,7 @@ export async function generateAssets(
             durationSeconds: 5,
             frameRate: 24,
             frameCount: 121,
-            hasAudio: true,
+            hasAudio: options.hasAudio ?? true,
             posterPng: new TextEncoder().encode(`poster-${index}`),
           }
         : undefined,

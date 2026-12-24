@@ -20,6 +20,8 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { IdSchema } from "@creator-lab/core/domain/common";
 import { fail, toFailure } from "@creator-lab/core/domain/failure";
+import type { PluginRegistry, ToolGuidanceContribution } from "@creator-lab/core/registry";
+import { serverPlugins } from "@/plugins/server";
 import { AGENT_TOOL_DESCRIPTIONS } from "@/server/agent/tools";
 import { readAssetBytes } from "@/server/media/files";
 import { INTERNAL_TOOLS, ROSTER_TOOLS, type ToolContext, callTool, toolsToJsonSchema } from "@/server/tools";
@@ -50,13 +52,24 @@ export function mcpPermissions(env: Record<string, string | undefined> = process
 }
 
 /**
+ * A tool's description with each installed plugin's guidance for it (A51), in registration order,
+ * each as a paragraph under its lead ("In a Microdrama series: ..."). A tool no plugin guides keeps
+ * its description as it is.
+ */
+export function withGuidance(description: string, toolName: string, guidance: readonly Pick<ToolGuidanceContribution, "lead" | "tools">[]): string {
+  const added = guidance.flatMap((entry) => (entry.tools[toolName] ? [`${entry.lead} ${entry.tools[toolName]}`] : []));
+  return added.length ? [description, ...added].join("\n\n") : description;
+}
+
+/**
  * The tools offered over MCP: the roster (the core tools, then the installed plugins' tools), plus
  * `approve_and_generate` and deletion when allowed.
  */
-export function mcpTools(permissions: McpPermissions = mcpPermissions()): McpTool[] {
+export function mcpTools(permissions: McpPermissions = mcpPermissions(), registry: Pick<PluginRegistry, "toolGuidance"> = serverPlugins): McpTool[] {
+  const guidance = registry.toolGuidance();
   const roster = toolsToJsonSchema(ROSTER_TOOLS.filter((tool) => permissions.delete || tool.name !== "delete_asset_everywhere")).map((tool) => ({
     name: tool.name,
-    description: AGENT_TOOL_DESCRIPTIONS[tool.name] ?? tool.description,
+    description: withGuidance(AGENT_TOOL_DESCRIPTIONS[tool.name] ?? tool.description, tool.name, guidance),
     inputSchema: tool.input_schema as McpTool["inputSchema"],
   }));
   if (!permissions.spend) return roster;

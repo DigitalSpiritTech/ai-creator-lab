@@ -37,6 +37,12 @@ export const CHECKLISTS = {
     "Face and clothing stay the same as the still",
     "B-roll has ambient sound only, no stray speech",
   ],
+  recording: [
+    "Every line of the script is said, in order, with no extra words or repeats",
+    "The same person, outfit, and place as the start frame from start to end; no jump or flicker where segments join",
+    "Lips follow the words; the delivery sounds like one person talking, not a reading",
+    "Clean sound in one voice: no music, echo, or a second speaker",
+  ],
   voice: [
     "Sounds like the same person as the talking clips (or the uploaded recording)",
     "Every word of the line is there, in order, with no extra words or repeats",

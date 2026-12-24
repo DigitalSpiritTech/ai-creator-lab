@@ -14,10 +14,12 @@ import { promisify } from "node:util";
 import { afterEach, describe, test } from "node:test";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import { type ContentPiece, type ExportRecord, addCandidates } from "@creator-lab/core/domain/content";
-import { type Edl, shiftWindow } from "@creator-lab/core/domain/edl";
+import { type Edl, draftEdl, shiftWindow } from "@creator-lab/core/domain/edl";
+import { createScript } from "@creator-lab/core/domain/script";
+import { parseTranscript } from "@creator-lab/core/domain/transcript";
 import type { GenerationProposal } from "@creator-lab/core/domain/job";
 import { MOCK_TAKE_COLOR, MockExecutor } from "@creator-lab/executors/mock";
-import { planCutaways } from "@/server/assembly/cutaway";
+import { frameAt as cutawayFrameAt, planCutaways } from "@/server/assembly/cutaway";
 import { resolveMediaPath } from "@/server/media/paths";
 import { type ToolContext, callTool, createGenerationContext } from "@/server/tools";
 import { ffmpeg, frameAt, importClip, meanColor } from "./support/assembly-fixtures";
@@ -242,6 +244,29 @@ describe("take-then-cutaways export", () => {
     const muted = planCutaways({ path: "take.mp4", frames: 48, audio: "none" }, [], [], { output: "out.mp4" });
     assert.ok(muted.args.includes("-an"));
     assert.ok(muted.filterGraph.includes("[p0]null[joined]"));
+  });
+
+  test("A35: a list drafted on a 370-frame recording cuts to its last frame and no further, and its last caption ends inside the file", () => {
+    const length = 370 / 24;
+    const beats = createScript(randomUUID(), randomUUID(), "Cup holder", CUTAWAY_BEATS.map((beat) => ({ ...beat, durationSeconds: 4 })), Date.now());
+    const lines = [0.3, 4.2, 8.3, 12.4];
+    const words = CUTAWAY_BEATS.flatMap((beat, index) => (beat.spokenLine ?? "").split(" ").map((text, position) => ({ text, start: lines[index] + position * 0.4, end: lines[index] + position * 0.4 + 0.3 })));
+    const transcript = parseTranscript({ language: "en", durationSeconds: length, text: CUTAWAY_BEATS.map((beat) => beat.spokenLine ?? "").join(" "), words });
+    const captioned = { ...beats, beats: beats.beats.map((beat) => (beat.index === 4 ? { ...beat, onScreenText: "Link below." } : beat)) };
+    const { edl } = draftEdl({ script: captioned, take: { assetId: randomUUID(), sha256: "e".repeat(64), durationSeconds: length }, transcript, transcriptAssetId: randomUUID() });
+    assert.deepEqual(edl.windows.at(-1), { beatIndex: 4, start: 12.4, end: 15.416 });
+    const frames = cutawayFrameAt(length);
+    assert.equal(frames, 370);
+    const plan = planCutaways(
+      { path: "take.mp4", frames, width: 720, height: 1280, audio: "copy" },
+      edl.windows.map((window) => ({ beatIndex: window.beatIndex, source: "video" as const, path: `${window.beatIndex}.mp4`, width: 720, height: 1280, startFrame: cutawayFrameAt(window.start), endFrame: cutawayFrameAt(window.end) })),
+      edl.captions,
+      { fontPath: "/fonts/caption.ttf", output: "out.mp4" },
+    );
+    assert.deepEqual(plan.parts.at(-1), { kind: "window", beatIndex: 4, startFrame: 298, endFrame: 370 }, "the last window holds the recording's last frame; no one-frame flash of the face after it");
+    assert.equal(plan.totalFrames, 370);
+    assert.ok(plan.filterGraph.includes("enable='between(t,12.400,15.416)'"), "the last caption ends at the recording's last millisecond");
+    assert.ok(edl.captions.every((cue) => cue.end <= length));
   });
 
   test("the mock take colour is the one the frame checks compare against", () => {

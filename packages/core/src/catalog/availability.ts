@@ -19,6 +19,7 @@ import {
   isWorkflowBackend,
 } from "./backends";
 import type { Recipe } from "./recipes";
+import { recipePartnerNodes } from "./slots";
 
 export type RecipeBackendStatus =
   /** A real run succeeded here (for Cloud, also the catalog's verified date). */
@@ -32,7 +33,8 @@ export type RecipeBackendStatus =
   /** This kind of recipe does not run on this kind of backend (a workflow on Router, say). */
   | { status: "not_applicable" };
 
-type RecipeFacts = Pick<Recipe, "id" | "kind" | "verified">;
+/** What availability reads from a recipe; a workflow's sidecar may declare its partner nodes. */
+type RecipeFacts = Pick<Recipe, "id" | "kind" | "verified"> & { sidecar?: { partnerNodes?: readonly string[] } };
 
 function runsOn(recipe: Pick<Recipe, "kind">, backend: Pick<Backend, "kind">): boolean {
   if (recipe.kind === "router") return backend.kind === "router";
@@ -40,14 +42,19 @@ function runsOn(recipe: Pick<Recipe, "kind">, backend: Pick<Backend, "kind">): b
   return false;
 }
 
-/** What the backend's last probe and run history say about one recipe. */
+/**
+ * What the backend's last probe and run history say about one recipe. A workflow whose sidecar
+ * declares partner nodes is unavailable on every backend but Comfy Cloud, probed or not: on a
+ * self-hosted ComfyUI or a deployment it would bill the Comfy account signed in there.
+ */
 export function recipeStatusOn(recipe: RecipeFacts, backend: Backend): RecipeBackendStatus {
   if (!runsOn(recipe, backend)) return { status: "not_applicable" };
   const probe = backend.lastProbe;
   const missing = probe?.ok ? probe.missing[recipe.id] : undefined;
-  const partnerNodes = missing?.partnerNodes ?? [];
-  if (missing && (missing.nodes.length || missing.models.length || partnerNodes.length)) {
-    return { status: "unavailable", nodes: missing.nodes, models: missing.models, partnerNodes };
+  const declared = backend.kind === "cloud" ? [] : recipePartnerNodes(recipe);
+  const partnerNodes = [...new Set([...(missing?.partnerNodes ?? []), ...declared])].sort();
+  if (partnerNodes.length || (missing && (missing.nodes.length || missing.models.length))) {
+    return { status: "unavailable", nodes: missing?.nodes ?? [], models: missing?.models ?? [], partnerNodes };
   }
   // The catalog's verified date is a run on Comfy Cloud (workflows) or on Router (hosted models).
   const catalogVerified = backend.kind === "cloud" || backend.kind === "router" ? recipe.verified : null;
@@ -115,7 +122,7 @@ function whyNot(recipe: RecipeFacts, backend: Backend, hasComfyKey: boolean): st
  * no fallback, and a backend that can no longer run the recipe is a refusal. Without it the default
  * workflow backend is tried, then Comfy Cloud.
  */
-export function placeRecipe(recipe: Pick<Recipe, "id" | "kind" | "verified" | "title">, routing: BackendRouting, backendId?: string): Placement {
+export function placeRecipe(recipe: RecipeFacts & Pick<Recipe, "title">, routing: BackendRouting, backendId?: string): Placement {
   if (recipe.kind === "mock") return { ok: true, backend: null };
   const { backends, hasComfyKey } = routing;
   if (recipe.kind === "router") {
@@ -141,7 +148,7 @@ export function placeRecipe(recipe: Pick<Recipe, "id" | "kind" | "verified" | "t
 }
 
 /** Every recipe of the list with where it would run, in the list's order. */
-export function placeRecipes<T extends Pick<Recipe, "id" | "kind" | "verified" | "title">>(recipes: readonly T[], routing: BackendRouting): { recipe: T; placement: Placement }[] {
+export function placeRecipes<T extends RecipeFacts & Pick<Recipe, "title">>(recipes: readonly T[], routing: BackendRouting): { recipe: T; placement: Placement }[] {
   return recipes.map((recipe) => ({ recipe, placement: placeRecipe(recipe, routing) }));
 }
 

@@ -19,7 +19,7 @@ import { deriveShort } from "@creator-lab/core/domain/short";
 import type { SpendPolicy } from "@creator-lab/core/domain/spend";
 import { MOCK_RECIPES } from "@creator-lab/recipes/defaults";
 import { candidateRequestId } from "@/server/tools/proposals";
-import { ridgelineBeats } from "./support/domain-fixtures";
+import { averyBible, ridgelineBeats } from "./support/domain-fixtures";
 
 // Route modules import `server-only`; outside the React server build it would throw on import.
 const empty = pathToFileURL(resolve("node_modules/server-only/empty.js")).href;
@@ -275,6 +275,32 @@ describe("projects and tools", () => {
     assert.ok(recipes.recipes.some((recipe) => recipe.id === "mock-text-to-image" && recipe.available));
     const library = (await (await routes.library.GET(new Request(url("/api/library")))).json()) as { items: unknown[] };
     assert.deepEqual(library.items, []);
+  });
+
+  test("a character's provider voice is set and cleared through the tool routes, and the project view carries it", async () => {
+    const id = await createProject("Avery's voice");
+    const call = async (name: string, input: unknown, projectId?: string) =>
+      projectId
+        ? routes.tools.POST(json(`/api/projects/${projectId}/tools/${name}`, input), params({ id: projectId, name }))
+        : routes.workspaceTools.POST(json(`/api/tools/${name}`, input), params({ name }));
+    const saved = await call("save_character_bible", { projectId: id, bible: averyBible() }, id);
+    assert.equal(saved.status, 200);
+    const characterId = ((await saved.json()) as { character: { id: string } }).character.id;
+    const voice = { provider: "fishaudio", id: "933563129e564b19a115bedd57b7406a", label: "Sarah" };
+    const view = async () =>
+      ((await (await routes.project.GET(new Request(url(`/api/projects/${id}`)), params({ id }))).json()) as {
+        characters: { item: { bible: { references: { providerVoice: unknown } } } }[];
+      }).characters[0].item.bible.references.providerVoice;
+
+    assert.equal(await view(), null);
+    assert.equal((await call("set_character_voice", { characterId, voice }, id)).status, 200);
+    assert.deepEqual(await view(), voice);
+    const bad = await call("set_character_voice", { characterId, voice: { ...voice, id: "not an id" } });
+    assert.equal(bad.status, 400);
+    assert.match(JSON.stringify(await bad.json()), /A voice id is 1 to 64 letters, digits, underscores, or hyphens/);
+    assert.deepEqual(await view(), voice);
+    assert.equal((await call("set_character_voice", { characterId, voice: null })).status, 200);
+    assert.equal(await view(), null);
   });
 });
 

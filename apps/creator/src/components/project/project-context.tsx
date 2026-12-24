@@ -42,6 +42,8 @@ export interface ProjectContextValue {
   focusedBeat?: FocusedBeat | null;
   /** The document or script a toast's link asked to show; the Documents and Script tabs select it. */
   focusedDocument?: FocusedDocument | null;
+  /** Asks the Documents or Script tab to show a document, a script, or a new episode's script (the Series tab's links). */
+  focusDocument?(focus: FocusedDocument): void;
   /** An assistant tool call in the chat finished and saved something: the shell may toast it. */
   toolFinished?(turn: string, call: { id: string; name: string; input: unknown; output: unknown }): void;
   /** A proposal card in the chat was approved or cancelled: its waiting toast goes away. */

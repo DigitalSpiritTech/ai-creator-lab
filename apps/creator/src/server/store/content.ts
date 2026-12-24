@@ -4,9 +4,15 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import type { z } from "zod";
-import { type ContentPiece, ContentPieceSchema, type ExportRecord, ExportRecordSchema } from "@creator-lab/core/domain/content";
+import { type ContentPiece, ContentPieceSchema, type ExportRecord, ExportRecordSchema, contentForStorage } from "@creator-lab/core/domain/content";
 import { fail } from "@creator-lab/core/domain/failure";
 import { decode, decodeAll, encode, writeRevision } from "@/server/store/connection";
+
+/** Validates a piece and serializes it without an empty read (`contentForStorage`), so a piece with no read is written as before. */
+function encodePiece(content: ContentPiece): { record: ContentPiece; json: string } {
+  const { record } = encode(ContentPieceSchema, content);
+  return { record, json: JSON.stringify(contentForStorage(record)) };
+}
 
 export function contentRepository(database: DatabaseSync) {
   function get(id: string): ContentPiece | undefined {
@@ -37,7 +43,7 @@ export function contentRepository(database: DatabaseSync) {
   }
 
   function create(content: ContentPiece): ContentPiece {
-    const { record, json } = encode(ContentPieceSchema, content);
+    const { record, json } = encodePiece(content);
     database
       .prepare("INSERT INTO content_pieces(id, project_id, script_id, data) VALUES (?, ?, ?, ?)")
       .run(record.id, record.projectId, record.scriptId, json);
@@ -45,7 +51,7 @@ export function contentRepository(database: DatabaseSync) {
   }
 
   function update(next: ContentPiece): ContentPiece {
-    const { record, json } = encode(ContentPieceSchema, next);
+    const { record, json } = encodePiece(next);
     writeRevision(database, "content_pieces", "id = ?", [record.id], json, record.revision);
     return record;
   }

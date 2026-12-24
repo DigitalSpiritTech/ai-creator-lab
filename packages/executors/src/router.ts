@@ -3,6 +3,9 @@
  * key. The body is built from the recipe's semantic field map and checked against the model's published
  * schema; results are parsed per model family and downloaded immediately (Router keeps outputs for 24
  * hours). A lost response is collected again under the same key, which Router replays without charging twice.
+ * Images, video, and speech are retrieved; a speech model's answer is the audio's bytes (Fish Audio,
+ * B35), committed as an audio output the way the workflow executor commits one. Text and
+ * transcription models are not run here.
  *
  * Queued-only models (`delivery: "queued"`, see `./router-queue`) are submitted with
  * `comfy.models.submit` under the same key, their request id saved as the job's `providerRef` at once,
@@ -57,6 +60,8 @@ import type {
   SubmitOutcome,
 } from "./types";
 import { isTerminal, type JobUpdate } from "@creator-lab/core/domain/job";
+import { expectedReservationNote } from "@creator-lab/core/domain/spend";
+import { expectedCostFor } from "@creator-lab/recipes/router-fieldmaps";
 
 /** The slice of `comfy.models` this executor uses; tests substitute a fake with recorded responses. */
 export interface RouterModelsPort {
@@ -123,6 +128,23 @@ export function parseCredits(value: string | null | undefined): number | null {
   if (value === null || value === undefined || !/^\d+(\.\d+)?$/.test(value.trim())) return null;
   const credits = Number(value);
   return Number.isFinite(credits) && credits >= 0 ? credits : null;
+}
+
+/**
+ * The file type of a speech model's bytes, by their signature, else by the media type Router sent:
+ * MP3, WAV, or FLAC, the containers an audio asset may be. Anything else (Opus, raw PCM) is refused
+ * as the provider's failure, not saved under a wrong name.
+ */
+export function routerAudioExtension(bytes: Uint8Array, mime: string): "mp3" | "wav" | "flac" {
+  const head = Buffer.from(bytes.subarray(0, 12));
+  if (head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WAVE") return "wav";
+  if (head.toString("latin1", 0, 4) === "fLaC") return "flac";
+  if (head.toString("latin1", 0, 3) === "ID3" || (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0)) return "mp3";
+  const type = mime.split(";")[0].trim().toLowerCase();
+  if (type === "audio/mpeg" || type === "audio/mp3") return "mp3";
+  if (type === "audio/wav" || type === "audio/x-wav" || type === "audio/wave") return "wav";
+  if (type === "audio/flac" || type === "audio/x-flac") return "flac";
+  throw new ExecutorFailure(jobError("provider", "The provider's audio is not MP3, WAV, or FLAC, so it cannot be saved as a voice recording.", false, "unexpected_response"));
 }
 
 function extensionFor(bytes: Uint8Array, media: "image" | "video"): string {
@@ -209,6 +231,29 @@ export function ceilingFor(recipe: RouterRecipe, input: GenerationInput): number
   return Math.round(recipe.ceilingUsd * (asked / base) * 100) / 100;
 }
 
+/**
+ * B34: the expected reservation for a measured recipe. When Router answers an estimated range at the
+ * size tier measured for the recipe's model and capability (`expectedCostFor`, looked up here so the
+ * recipe snapshot does not change), the monthly budget counts min(range top, the measured `maxUsd`)
+ * (`expectedUsd`), while `usd` stays the range top: the worst case the job reserves and the operator
+ * ceiling holds.
+ * Exact quotes, other size tiers, and unmeasured models are returned unchanged. The numbers come from
+ * the server's table and Router's answer, never from a client.
+ */
+export function expectedReservation(recipe: RouterRecipe, input: Pick<GenerationInput, "sizeTier">, quote: EstimateOutcome): EstimateOutcome {
+  const expected = expectedCostFor(recipe.model, recipe.capability);
+  if (!expected || quote.kind !== "quoted" || !quote.range) return quote;
+  const tier = input.sizeTier ?? recipe.defaults.sizeTier;
+  if (tier !== expected.sizeTier) return quote;
+  const top = quote.range.maxUsd;
+  const expectedUsd = Math.min(top, expected.maxUsd);
+  if (expectedUsd >= top) return quote;
+  const typicalUsd = Math.min(expected.typicalUsd, expectedUsd);
+  // `usd` stays the worst case: the job reserves it, the operator ceiling counts it, and so does every
+  // script cap that reads `estimate.usd` as the most a run can cost.
+  return { ...quote, expectedUsd, typicalUsd, note: expectedReservationNote({ minUsd: quote.range.minUsd, worstUsd: top, expectedUsd, typicalUsd }) };
+}
+
 /** The named ratio of a clip's frame, for the input check of a recipe that takes a clip. */
 function clipRatio(info: Pick<VideoInfo, "width" | "height">): AspectRatio | undefined {
   return namedAspectRatio(info.width, info.height);
@@ -289,7 +334,8 @@ export class RouterExecutor implements Executor {
       const body = await this.body(recipe, request.input, request.spec?.kind);
       if (!this.options.quote) return { kind: "unquoted", ceilingUsd: ceiling, note: recipe.costHint };
       const quote = await this.options.quote(recipe.model, body);
-      return quote.kind === "unquoted" ? { ...quote, ceilingUsd: quote.ceilingUsd ?? ceiling } : quote;
+      if (quote.kind === "unquoted") return { ...quote, ceilingUsd: quote.ceilingUsd ?? ceiling };
+      return expectedReservation(recipe, request.input, quote);
     } catch (cause) {
       return { kind: "rejected", error: toJobError(cause) };
     }
@@ -354,17 +400,20 @@ export class RouterExecutor implements Executor {
     if (job.status !== "retrieving") return { kind: "not_ready", job };
     const recipe = this.recipeOf(job.request);
     const media = capabilityMedia(recipe.capability);
-    if (media === "text" || media === "audio" || media === "transcript") {
-      const what = media === "text" ? "Text" : media === "audio" ? "Speech" : "Transcription";
-      return this.retrieveFailed(job, jobError("invalid", `${what} models are not retrieved from Router.`));
+    if (media === "text" || media === "transcript") {
+      return this.retrieveFailed(job, jobError("invalid", `${media === "text" ? "Text" : "Transcription"} models are not retrieved from Router.`));
     }
     try {
       const found = this.pending.get(job.id) ?? (recipe.delivery === "queued" ? await this.replayQueued(job, recipe) : await this.replay(job));
       const bytes = found.kind === "inline" ? found.bytes : await downloadMedia(found.url, this.mediaPorts);
-      const { absolute, relative } = outputLocation(destination, `${job.id}-0.${extensionFor(bytes, media)}`);
+      // Speech is committed as the workflow executor commits it: decoded, long enough to be a word,
+      // and not silent (`commitOutput`); it has no shape to check.
+      const extension = media === "audio" ? routerAudioExtension(bytes, found.kind === "inline" ? found.mime : "") : extensionFor(bytes, media);
+      const { absolute, relative } = outputLocation(destination, `${job.id}-0.${extension}`);
       const temporary = await tempBeside(absolute);
       const aspect = job.request.input.aspectRatio ?? recipe.defaults.aspectRatio;
-      const expectation: OutputExpectation = { media, ratio: aspect ? ratioValue(aspect) : undefined, ...(await this.clipExpectation(job)) };
+      const expectation: OutputExpectation =
+        media === "audio" ? { media } : { media, ratio: aspect ? ratioValue(aspect) : undefined, ...(await this.clipExpectation(job)) };
       try {
         await writeFile(temporary, bytes);
       } catch (cause) {

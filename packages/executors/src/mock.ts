@@ -141,21 +141,35 @@ export function renderMockSvg(job: Pick<Job, "id" | "capability" | "request">): 
 
 const MOCK_SAMPLE_RATE = 16_000;
 
+/** Seconds of silence the mock voice leaves between a read's paragraphs. */
+export const MOCK_READ_PAUSE = 0.5;
+
 /**
  * A labeled placeholder for speech: a soft two-tone hum as long as the text would take to say
  * (2.5 words per second, at least one second), as 16-bit mono WAV. Audible, so the silence check
- * passes, and obviously not a voice.
+ * passes, and obviously not a voice. Text in paragraphs (a read) gets a burst per paragraph with
+ * `MOCK_READ_PAUSE` of silence between them, so a recording can be cut in its pauses.
  */
 export function renderMockWav(text: string): { bytes: Buffer; durationSeconds: number } {
+  // A read (A40) is paragraphs, one line each: half a second of silence between them, as a voice pauses.
+  const paragraphs = text.split(/\n\s*\n/).map((part) => part.trim().split(/\s+/).filter(Boolean).length).filter((words) => words > 0);
+  const spans = paragraphs.length > 1 ? paragraphs.map((words) => Math.max(0.4, Math.round((words / 2.5) * 10) / 10)) : [];
   const words = text.trim().split(/\s+/).filter(Boolean).length;
-  const durationSeconds = Math.max(1, Math.round((words / 2.5) * 10) / 10);
+  const durationSeconds = spans.length
+    ? Math.round((spans.reduce((sum, span) => sum + span, 0) + MOCK_READ_PAUSE * (spans.length - 1)) * 10) / 10
+    : Math.max(1, Math.round((words / 2.5) * 10) / 10);
+  const bursts = spans.length ? spans.map((span, index) => [spans.slice(0, index).reduce((sum, s) => sum + s + MOCK_READ_PAUSE, 0), span] as const) : [[0, durationSeconds] as const];
   const samples = Math.round(durationSeconds * MOCK_SAMPLE_RATE);
   const data = Buffer.alloc(samples * 2);
-  for (let index = 0; index < samples; index++) {
-    const t = index / MOCK_SAMPLE_RATE;
-    const envelope = Math.min(1, t * 8, (durationSeconds - t) * 8) * (0.6 + 0.4 * Math.sin(2 * Math.PI * 3 * t));
-    const tone = Math.sin(2 * Math.PI * 196 * t) * 0.6 + Math.sin(2 * Math.PI * 294 * t) * 0.3;
-    data.writeInt16LE(Math.round(tone * envelope * 0.35 * 32767), index * 2);
+  for (const [start, span] of bursts) {
+    const first = Math.round(start * MOCK_SAMPLE_RATE);
+    const last = Math.min(samples, Math.round((start + span) * MOCK_SAMPLE_RATE));
+    for (let index = first; index < last; index++) {
+      const t = index / MOCK_SAMPLE_RATE - start;
+      const envelope = Math.min(1, t * 8, (span - t) * 8) * (0.6 + 0.4 * Math.sin(2 * Math.PI * 3 * t));
+      const tone = Math.sin(2 * Math.PI * 196 * t) * 0.6 + Math.sin(2 * Math.PI * 294 * t) * 0.3;
+      data.writeInt16LE(Math.round(tone * envelope * 0.35 * 32767), index * 2);
+    }
   }
   const header = Buffer.alloc(44);
   header.write("RIFF", 0);

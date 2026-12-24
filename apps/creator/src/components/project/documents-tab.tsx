@@ -16,7 +16,9 @@ import { EmptyState, Notice } from "@/components/shell/page-header";
 import { Button } from "@creator-lab/ui/button";
 import { Input } from "@creator-lab/ui/input";
 import { Textarea } from "@creator-lab/ui/textarea";
+import { plain } from "@/lib/client/plain";
 import { callTool, errorMessage } from "@/lib/client/api";
+import { busyProps, focusedControl, keepFocus } from "@/lib/client/focus";
 import { bibleFields } from "@/lib/client/library";
 import type { CharacterItem } from "@/lib/client/types";
 import { useLoad } from "@/lib/client/use-load";
@@ -266,10 +268,17 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /** Every saved version of one document, newest first, with Restore on the older ones. Keyed by the record's revision, so it reloads after every save. */
-function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind, "script">; subjectId: string }) {
+/** A Restore button's id, the same after the history reloads, so focus can come back to it (D29). */
+export function restoreButtonId(kind: string, subjectId: string, version: number): string {
+  return `restore-${kind}-${subjectId}-v${version}`;
+}
+
+export function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind, "script">; subjectId: string }) {
   const { projectId, refresh, notify } = useProject();
   const [listing, setListing] = useState<{ current: number | null; versions: DocumentVersion[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** A refused restore: the server's sentence, by the Restore that was pressed. */
+  const [refused, setRefused] = useState<{ version: number; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -283,8 +292,14 @@ function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind, "scri
   useLoad(load);
 
   async function restore(version: number) {
+    if (busy) return;
     if (!window.confirm(`Restore version ${version}? It is saved as the newest version; nothing is deleted.`)) return;
+    // A refusal leaves the pressed Restore in place (it stays focusable while busy). A restore saves a
+    // new version, so the history reloads; focus then comes back to the same version's Restore.
+    const origin = focusedControl();
+    const id = restoreButtonId(kind, subjectId, version);
     setBusy(true);
+    setRefused(null);
     try {
       const result = await callTool<{ document: DocumentVersion; skippedAssetIds: string[] }>("restore_document_version", { kind, subjectId, version }, projectId);
       notify(
@@ -293,10 +308,11 @@ function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind, "scri
       );
       await refresh();
     } catch (cause) {
-      setError(errorMessage(cause));
+      setRefused({ version, text: plain(errorMessage(cause)) });
     } finally {
       setBusy(false);
     }
+    void keepFocus(origin, [() => document.getElementById(id)]);
   }
 
   return (
@@ -308,7 +324,7 @@ function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind, "scri
       {listing && listing.versions.length === 0 ? <p className="text-muted-foreground">Nothing saved yet.</p> : null}
       <ul className="space-y-1.5">
         {[...(listing?.versions ?? [])].reverse().map((version) => (
-          <li key={version.version} className={cn("flex items-start gap-2", version.version === listing?.current && "font-medium")}>
+          <li key={version.version} className={cn("flex flex-wrap items-start gap-2", version.version === listing?.current && "font-medium")}>
             <span className="shrink-0 tabular-nums">v{version.version}</span>
             <span className="min-w-0 flex-1">
               <span className="text-muted-foreground">
@@ -320,10 +336,22 @@ function VersionHistory({ kind, subjectId }: { kind: Exclude<DocumentKind, "scri
             {version.version === listing?.current ? (
               <span className="shrink-0 text-muted-foreground">current</span>
             ) : (
-              <Button size="xs" variant="ghost" disabled={busy} onClick={() => void restore(version.version)}>
-                <RotateCcw /> Restore
+              <Button
+                id={restoreButtonId(kind, subjectId, version.version)}
+                size="xs"
+                variant="ghost"
+                {...busyProps(busy)}
+                onClick={() => void restore(version.version)}
+                aria-describedby={refused?.version === version.version ? `restore-refused-${subjectId}-${version.version}` : undefined}
+              >
+                <RotateCcw /> Restore<span className="sr-only"> version {version.version}</span>
               </Button>
             )}
+            {refused?.version === version.version ? (
+              <p id={`restore-refused-${subjectId}-${version.version}`} className="basis-full text-destructive" role="alert">
+                {refused.text}
+              </p>
+            ) : null}
           </li>
         ))}
       </ul>

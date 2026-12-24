@@ -48,6 +48,8 @@ const NAMES = [
   "chatterbox-turbo-tts",
   "qwen3-tts-voice-clone",
   "wan-2.2-s2v",
+  "ltx-2.5-a2v",
+  "fish-audio-transcribe-2-pro",
 ];
 
 test("every starter sidecar parses and matches its workflow graph", () => {
@@ -122,6 +124,7 @@ test("starter recipes match the spike: verified defaults per MVP capability, unv
   assert.deepEqual(summary, {
     "chatterbox-turbo-tts": ["workflow", "text_to_speech", "2026-10-28"],
     "qwen3-tts-voice-clone": ["workflow", "text_to_speech", "2026-10-28"],
+    "fish-audio-transcribe-2-pro": ["workflow", "speech_to_text", "2026-12-20"],
     "flux-2-dev-edit-1ref": ["workflow", "image_edit", "2026-10-27"],
     "flux-2-dev-edit-2ref": ["workflow", "image_edit", null],
     "flux-2-dev-edit-3ref": ["workflow", "image_edit", "2026-10-27"],
@@ -141,6 +144,8 @@ test("starter recipes match the spike: verified defaults per MVP capability, unv
     "qwen-image-edit-2511-3ref": ["workflow", "image_edit", "2026-10-27"],
     "wan-2.2-flf2v": ["workflow", "first_last_to_video", "2026-10-27"],
     "wan-2.2-s2v": ["workflow", "speech_to_video", "2026-10-28"],
+    // The first run through the app, December 22, 2026 (docs/VERIFICATION.md, B41).
+    "ltx-2.5-a2v": ["workflow", "speech_to_video", "2026-12-22"],
     "wan-2.2-i2v": ["workflow", "image_to_video", "2026-10-27"],
     "wan-2.2-t2v": ["workflow", "text_to_video", "2026-10-27"],
     "z-image-turbo-t2i": ["workflow", "text_to_image", "2026-10-26"],
@@ -153,6 +158,15 @@ test("starter recipes match the spike: verified defaults per MVP capability, unv
     "router-wan-3-i2v": ["router", "image_to_video", null],
     "router-wan-3-flf2v": ["router", "first_last_to_video", null],
     "router-pruna-p-video-upscale": ["router", "video_upscale", "2026-12-10"],
+    // A40 lists B35's hosted voice; verified by the same run through the app, December 22, 2026.
+    "router-fish-s3-pro": ["router", "text_to_speech", "2026-12-22"],
+    "router-nano-banana-pro-3-t2i": ["router", "text_to_image", "2026-12-17"],
+    "router-nano-banana-pro-3-edit": ["router", "image_edit", "2026-12-17"],
+    "router-gpt-image-2.6-flare-t2i": ["router", "text_to_image", "2026-12-17"],
+    "router-gpt-image-2.6-flare-edit": ["router", "image_edit", "2026-12-17"],
+    "router-gpt-image-2.6-sunburst-t2i": ["router", "text_to_image", "2026-12-17"],
+    "router-gpt-image-2.6-sunburst-edit": ["router", "image_edit", "2026-12-17"],
+    "router-gpt-image-2-edit": ["router", "image_edit", "2026-12-17"],
   });
   for (const capability of MVP_CAPABILITIES) {
     const ranked = recipesFor(recipes, capability);

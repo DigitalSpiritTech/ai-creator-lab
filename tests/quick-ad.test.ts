@@ -1,6 +1,6 @@
 /**
- * The Quick Ad (v0.2 F11): the pure plan and state transitions, the price on Comfy Router from the
- * catalog's ceilings, and the whole path on the mock executor: a two-line brief, three approvals
+ * The Quick Ad (v0.2 F11): the pure plan and state transitions, the catalog's ceilings for its
+ * defaults (the live reservations are in quick-ad-price.test.ts), and the whole path on the mock executor: a two-line brief, three approvals
  * (frame, clip, export), and an exported MP4 with the caption burned in.
  */
 import assert from "node:assert/strict";
@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
+import { QUICK_AD_RECIPES } from "@creator-lab/content-ugc-ad";
 import { ContentPieceSchema, planShots } from "@creator-lab/core/domain/content";
 import {
   QUICK_AD,
@@ -24,7 +25,7 @@ import { wordCount } from "@creator-lab/core/domain/common";
 import type { RouterRecipe } from "@creator-lab/core/catalog";
 import { ceilingFor } from "@creator-lab/executors/router";
 import { probeVideo } from "@creator-lab/executors/media";
-import { DEFAULT_RECIPE_IDS, ROUTER_RECIPES } from "@creator-lab/recipes/defaults";
+import { ROUTER_RECIPES } from "@creator-lab/recipes/defaults";
 import { loadSnapshot, nextStage } from "@/server/agent/state";
 import { importImage } from "@/server/media/images";
 import { resolveMediaPath } from "@/server/media/paths";
@@ -84,7 +85,7 @@ describe("Quick Ad plan (pure)", () => {
     const cast = quickAdBeat({ brief: TWO_LINES, spokenLine: "Still cold at five.", onScreenText: "", setting: "a car interior" }, { character: true, product: true });
     assert.equal(cast.visual, "The creator holds the product up beside their face and talks straight to the camera.");
     assert.deepEqual([cast.spokenLine, cast.onScreenText, cast.setting], ["Still cold at five.", "", "a car interior"]);
-    assert.throws(() => quickAdBeat({ brief: TWO_LINES, spokenLine: "one two three four five six seven eight nine ten eleven twelve thirteen" }, { character: false, product: false }), /needs about/);
+    assert.throws(() => quickAdBeat({ brief: TWO_LINES, spokenLine: "one two three four five six seven eight nine ten eleven twelve thirteen" }, { character: false, product: false }), /spokenLine\) is at most 12 words/);
   });
 
   test("the frame composes from references when there are any, else comes from text; one candidate each", () => {
@@ -128,23 +129,29 @@ describe("Quick Ad price on Comfy Router", () => {
     assert.ok(recipe, `${id} is in the catalog`);
     return recipe;
   };
-  // The hosted recipe a credits-only user (no Cloud plan) runs for each step.
-  const composed = router(DEFAULT_RECIPE_IDS.image_edit!.hosted!);
-  const fromText = router("router-nano-banana-pro-t2i");
-  const clip = router(DEFAULT_RECIPE_IDS.image_to_video!.hosted!);
+  // The Quick Ad's own defaults; tests/quick-ad-router.test.ts checks that the tools really propose them.
+  const composed = router(QUICK_AD_RECIPES.image_edit);
+  const fromText = router(QUICK_AD_RECIPES.text_to_image);
+  const clip = router(QUICK_AD_RECIPES.image_to_video);
 
-  test("stays under one dollar from the catalog's ceilings, whether the frame is composed or made from text", () => {
+  test("each default is a Router recipe in the catalog for its capability, at the Quick Ad's shape and length", () => {
+    for (const [capability, id] of Object.entries(QUICK_AD_RECIPES)) {
+      const recipe = router(id);
+      assert.equal(recipe.capability, capability, id);
+      assert.ok(recipe.limits.aspectRatios?.includes(QUICK_AD.aspectRatio), `${id} makes 9:16`);
+    }
+    assert.ok(clip.limits.durations?.includes(QUICK_AD.durationSeconds), "the clip model makes four seconds");
+  });
+
+  test("by ceilings alone (Router quotes nothing) it is 0.75 from text and 1.04 composed, so not always under one dollar", () => {
     const plan = quickAdPlan({ creator: true, productPhoto: true });
     const clipUsd = ceilingFor(clip, { prompt: "p", images: [], durationSeconds: plan.clip.durationSeconds });
-    assert.ok(clipUsd !== null);
     assert.equal(clipUsd, 0.64, "Kling 3.0 Omni's 0.80 ceiling for 5 s, scaled to the 4 s clip");
-    const composedUsd = plan.frame.count * ceilingFor(composed, { prompt: "p", images: [] })! + plan.clip.count * clipUsd;
-    const textUsd = quickAdPlan({ creator: false, productPhoto: false }).frame.count * ceilingFor(fromText, { prompt: "p", images: [] })! + clipUsd;
-    assert.equal(Math.round(composedUsd * 100) / 100, 0.79, "Nano Banana 2.1 edit (0.15) plus the clip (0.64)");
-    assert.equal(Math.round(textUsd * 100) / 100, 0.89, "Nano Banana Pro from text (0.25) plus the clip (0.64)");
-    assert.ok(composedUsd < QUICK_AD.routerBudgetUsd && textUsd < QUICK_AD.routerBudgetUsd);
-    // A five-second clip from text would not fit: the reason the Quick Ad's clip is four seconds.
-    assert.ok(ceilingFor(fromText, { prompt: "p", images: [] })! + ceilingFor(clip, { prompt: "p", images: [], durationSeconds: 5 })! > QUICK_AD.routerBudgetUsd);
+    const total = (frame: RouterRecipe) => Math.round((plan.frame.count * ceilingFor(frame, { prompt: "p", images: [] })! + plan.clip.count * clipUsd!) * 100) / 100;
+    assert.equal(total(fromText), 0.75, "Sunburst from text (0.11) plus the clip (0.64)");
+    assert.equal(total(composed), 1.04, "Sunburst edit (0.40) plus the clip (0.64): over QUICK_AD.routerBudgetUsd");
+    assert.ok(total(composed) > QUICK_AD.routerBudgetUsd);
+    // Ceilings are not what the gate reserves when Router quotes: tests/quick-ad-price.test.ts.
   });
 });
 

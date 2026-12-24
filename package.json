@@ -22,6 +22,10 @@
     "spike:v02": "node --import tsx --conditions=react-server apps/creator/scripts/spike/v02.ts",
     "spike:f14": "node --import tsx --conditions=react-server apps/creator/scripts/spike/f14.ts",
     "spike:upscale": "node --import tsx --conditions=react-server apps/creator/scripts/spike/upscale.ts",
+    "spike:transcribe": "node --import tsx --conditions=react-server apps/creator/scripts/spike/transcribe.ts",
+    "spike:compare": "node --import tsx --conditions=react-server apps/creator/scripts/spike/compare.ts",
+    "spike:quotes": "node --import tsx --conditions=react-server apps/creator/scripts/spike/quotes.ts",
+    "spike:voice": "node --import tsx --conditions=react-server apps/creator/scripts/spike/voice.ts",
     "mcp": "node --import tsx apps/creator/scripts/mcp.ts",
     "live-check": "node --import tsx --conditions=react-server apps/creator/scripts/live-check.ts",
     "e2e-real": "node --import tsx --conditions=react-server apps/creator/scripts/e2e-real.ts",
@@ -34,10 +38,10 @@
     "gallery:build": "node --import tsx apps/creator/scripts/build-gallery.ts"
   },
   "devDependencies": {
-    "@types/node": "26.6.5",
+    "@types/node": "26.6.12",
     "eslint": "9.39.5",
-    "eslint-config-next": "16.4.2",
-    "tsx": "4.23.15",
+    "eslint-config-next": "16.5.1",
+    "tsx": "4.23.16",
     "typescript": "6.0.3"
   },
   "bin": {

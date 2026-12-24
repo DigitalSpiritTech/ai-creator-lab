@@ -27,7 +27,20 @@ export type JobMetrics = Record<string, number | null>;
 
 export type EstimateOutcome =
   | { kind: "free"; note: string }
-  | { kind: "quoted"; usd: number; credits: number; source: "live" | "hint"; note: string }
+  | {
+      kind: "quoted";
+      /** The most the run can cost (for a range, its top): reserved on the job and held against the operator ceiling. */
+      usd: number;
+      credits: number;
+      source: "live" | "hint";
+      note: string;
+      /** Router answered an estimated range from `minUsd` to `maxUsd` (`usd`). */
+      range?: { minUsd: number; maxUsd: number };
+      /** B34: the lower expected reservation the monthly budget counts, for a measured recipe at its size tier. Never persisted on the estimate. */
+      expectedUsd?: number;
+      /** B34: what a measured run of this recipe usually costs. */
+      typicalUsd?: number;
+    }
   | { kind: "unquoted"; ceilingUsd: number | null; note: string }
   | { kind: "rejected"; error: JobError };
 

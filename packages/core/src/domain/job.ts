@@ -29,10 +29,12 @@ export const GenerationTargetSchema = z.discriminatedUnion("kind", [
   /** A named slot of a plugin content piece (such as its 4:5 still). */
   z.object({ kind: z.literal("piece"), contentId: IdSchema, slot: SlotKeySchema }).strict(),
   /**
-   * An Ad's take-then-cutaways inputs: `clip` is a candidate for its full talking take, and
-   * `transcript` the approved take's words with their times, which the EDL is drafted from.
+   * An Ad's take-then-cutaways inputs: `clip` is a candidate for its full talking take,
+   * `transcript` the approved take's words with their times, which the EDL is drafted from, and
+   * `read` a candidate for the recording's read (every line in one voice, A40), which a recording
+   * made from it follows (A41).
    */
-  z.object({ kind: z.literal("take"), contentId: IdSchema, slot: z.enum(["clip", "transcript"]) }).strict(),
+  z.object({ kind: z.literal("take"), contentId: IdSchema, slot: z.enum(["clip", "transcript", "read"]) }).strict(),
   z.object({ kind: z.literal("loose") }).strict(),
 ]);
 export type GenerationTarget = z.infer<typeof GenerationTargetSchema>;

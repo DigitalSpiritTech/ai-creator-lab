@@ -16,6 +16,7 @@ import {
 } from "@creator-lab/core/domain/conversation";
 import { ServiceError } from "@creator-lab/core/domain/failure";
 import { type GenerationProposal, GenerationProposalSchema } from "@creator-lab/core/domain/job";
+import { readEstimateNote } from "@creator-lab/core/domain/spend";
 import { type LlmModel, type StreamParams, type Usage, addUsage, anthropicModel, emptyUsage } from "@/server/agent/model";
 import { STATE_CLOSE, STATE_OPEN, stagePrompt, systemPrompt } from "@/server/agent/prompts/creative-director";
 import { loadSnapshot, renderSnapshot } from "@/server/agent/state";
@@ -25,7 +26,7 @@ import { agentToolNames, agentTools } from "@/server/agent/tools";
 import { type ProjectAssistant, pluginState, projectAssistant } from "@/server/agent/plugin-stage";
 import { serverPlugins } from "@/plugins/server";
 import { conversationsOf } from "@/server/store/conversations";
-import { type ToolContext, callTool, getTool } from "@/server/tools";
+import { type ToolContext, callTool, getTool, transcriptionAvailability } from "@/server/tools";
 
 export interface AgentTurnInput {
   projectId: string;
@@ -101,13 +102,20 @@ export function describeModelError(error: unknown): string {
   return "The assistant stopped unexpectedly. Try again.";
 }
 
-function estimateText(proposal: GenerationProposal): string {
+export function estimateText(proposal: GenerationProposal): string {
   const { estimate } = proposal;
   switch (estimate.kind) {
     case "free":
       return "free";
-    case "quoted":
+    case "quoted": {
+      // B34: a range's top and an expected maximum are reservations, never "about" the price.
+      const reading = readEstimateNote(estimate.note);
+      if (reading?.kind === "expected") {
+        return `up to $${reading.expectedUsd.toFixed(2)} per candidate reserved against the budget (usually about $${reading.typicalUsd.toFixed(2)}; Router's worst case $${estimate.usd?.toFixed(2)} is held against the operator ceiling until the cost is reported)`;
+      }
+      if (reading?.kind === "range") return `up to $${estimate.usd?.toFixed(3)} per candidate (the top of Router's range; usually less)`;
       return `about $${estimate.usd?.toFixed(3)} per candidate${estimate.credits !== null ? ` (${estimate.credits} credits)` : ""}`;
+    }
     case "unquoted":
       return `up to $${estimate.usd?.toFixed(3)} per candidate (no live price; the user confirms a reservation)`;
     case "rejected":
@@ -116,7 +124,7 @@ function estimateText(proposal: GenerationProposal): string {
 }
 
 /** What the model reads back from a successful tool call. */
-function resultText(context: ToolContext, projectId: string, name: string, output: unknown): string {
+async function resultText(context: ToolContext, projectId: string, name: string, output: unknown): Promise<string> {
   const proposal = GenerationProposalSchema.safeParse(output);
   if (proposal.success) {
     const p = proposal.data;
@@ -125,6 +133,8 @@ function resultText(context: ToolContext, projectId: string, name: string, outpu
       `Proposal ${p.id} is waiting for the user's approval on its card. Nothing has been generated.`,
       `${p.count} candidate(s) with ${p.recipeTitle} (${p.capability}), ${p.references.length} reference image(s), estimate ${estimateText(p)}.`,
       `Target: ${JSON.stringify(p.target)}.`,
+      // A chained recording is made in segments and priced as a whole; the model says so on the card's behalf.
+      p.estimate.note.startsWith("Chained recording") ? `${p.durationSeconds ? `${p.durationSeconds} s in all. ` : ""}${p.estimate.note.split(". ")[0]}.` : "",
       p.promptStyle && p.promptStyle !== "standard" ? `The prompt is written in ${PROMPT_STYLE_LABELS[p.promptStyle]} style.` : "",
       backdrop ? `Background: ${BACKDROP_NAMES[backdrop]}, chosen to contrast with the outfit; tell the user.` : "",
     ]
@@ -133,7 +143,7 @@ function resultText(context: ToolContext, projectId: string, name: string, outpu
   }
   if (name === "get_project_state") {
     const plugin = projectAssistant(context.store, projectId);
-    if (plugin) return pluginState(context.store, projectId, plugin).lines.join("\n");
+    if (plugin) return (await pluginState(context, projectId, plugin)).lines.join("\n");
     const snapshot = loadSnapshot(context.store, projectId);
     if (snapshot) return renderSnapshot(snapshot);
   }
@@ -187,7 +197,7 @@ async function runTool(context: ToolContext, projectId: string, use: ToolUseBloc
   return {
     ok: true,
     output: result.output,
-    block: { type: "tool_result", tool_use_id: use.id, content: resultText(context, projectId, use.name, result.output) },
+    block: { type: "tool_result", tool_use_id: use.id, content: await resultText(context, projectId, use.name, result.output) },
     proposal: proposal.success ? proposal.data : undefined,
   };
 }
@@ -201,15 +211,38 @@ function cleanContent(content: ContentBlock[], keepToolUse: boolean): ContentBlo
  * The project state block for the conversation side. Within a turn the earlier blocks stay as they
  * were sent, so every round's request extends the previous one and reads it from the prompt cache.
  */
-function stateBlock(context: ToolContext, projectId: string, omittedTurns: number, plugin?: ProjectAssistant): ContentBlock {
+async function stateBlock(context: ToolContext, projectId: string, omittedTurns: number, plugin?: ProjectAssistant, view: TurnView = {}): Promise<ContentBlock> {
   if (plugin) {
-    const state = pluginState(context.store, projectId, plugin);
+    const state = await pluginState(context, projectId, plugin);
     const lines = [STATE_OPEN, "# Project state now", ...state.lines, "", `# Next step: ${state.heading}`, state.guidance];
     if (omittedTurns) lines.push("", `Earlier conversation: ${omittedTurns} older turn(s) are not shown. Rely on the project state above for what was decided.`);
     lines.push(STATE_CLOSE);
     return { type: "text", text: lines.join("\n") };
   }
-  return { type: "text", text: stagePrompt(loadSnapshot(context.store, projectId)!, { omittedTurns }) };
+  return { type: "text", text: stagePrompt({ ...loadSnapshot(context.store, projectId)!, ...view }, { omittedTurns }) };
+}
+
+/** What the state block needs that the store alone cannot say, read once per turn. */
+interface TurnView {
+  transcriptionRunnable?: boolean;
+  transcriptionReason?: string;
+}
+
+/**
+ * Whether a transcription of the project's Ad can run, as `transcribe_take` decides it
+ * (`transcriptionAvailability`: the same recipe choice, placement, and executor lookup), with its
+ * reason when it cannot. Unknown without a generation context, without an Ad, or on a failure.
+ */
+async function turnView(context: ToolContext, projectId: string): Promise<TurnView> {
+  if (!context.generation) return {};
+  const content = loadSnapshot(context.store, projectId)?.content;
+  if (!content) return {};
+  try {
+    const availability = await transcriptionAvailability(context, { projectId, contentId: content.id });
+    return availability.runnable ? { transcriptionRunnable: true } : { transcriptionRunnable: false, transcriptionReason: availability.reason };
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -266,7 +299,8 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
   const project = context.store.projects.getRequired(projectId);
   const contentTypeId = serverPlugins.contentTypeForApp(project.appId)?.id;
   // The state is sent, not stored: it goes ahead of the user's words in the last message.
-  let lastState = stateBlock(context, projectId, window.omittedTurns, plugin);
+  const view = plugin ? {} : await turnView(context, projectId);
+  let lastState = await stateBlock(context, projectId, window.omittedTurns, plugin, view);
   let messages: ApiMessage[] = toApiMessages(window.messages);
   const last = messages.at(-1)!;
   messages = [...messages.slice(0, -1), { role: last.role, content: [...last.content.slice(0, -1), lastState, last.content.at(-1)!] }];
@@ -393,7 +427,7 @@ export async function* runAgentTurn(context: ToolContext, input: AgentTurnInput,
     conversations.append(assistant, message("user", results));
     lastMessageId = assistant.id;
     // Tool results first, then the refreshed state when the tools changed it.
-    const state = stateBlock(context, projectId, window.omittedTurns, plugin);
+    const state = await stateBlock(context, projectId, window.omittedTurns, plugin, view);
     const changed = state.type === "text" && lastState.type === "text" && state.text !== lastState.text;
     if (changed) lastState = state;
     messages = [...messages, { role: "assistant", content: assistant.content }, { role: "user", content: changed ? [...results, state] : results }];

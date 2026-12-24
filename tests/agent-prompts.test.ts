@@ -6,6 +6,7 @@ import { AGENT_TOOL_DESCRIPTIONS } from "@/server/agent/tools";
 import { stagePrompt } from "@/server/agent/prompts/creative-director";
 import { AGENT_TOOLS, INTERNAL_TOOLS, TOOLS, type ToolContext, callTool, toolsToJsonSchema } from "@/server/tools";
 import { PROMPT_LIMIT, backdropFor, backdropOf, facePrompt, onlyDescribedObjects, withoutProductName } from "@creator-lab/recipes/prompts";
+import { FISH_STOCK_VOICES } from "@creator-lab/recipes/voices";
 import { averyBible, clock, seedProject, tempStore } from "./support/domain-fixtures";
 import { fixtureBible, promptCases } from "./support/prompt-cases";
 
@@ -39,6 +40,10 @@ const EXPECTED: Record<string, string> = {
     "Close detail shot. Hands pulling a warm plastic bottle from a hot car console. Setting: a car interior. The product in reference image 1 stays out of this shot. Only the objects described; no additional phones or props, and no bottles beyond those described. No faces in frame. Vertical 9:16 phone photo, natural light, candid UGC look. The photo itself, full frame, not a screenshot: no camera app interface, buttons, icons, or phone frame. No text, captions, logos, or watermarks in the image.",
   stillTextcardWithSet:
     "Simple uncluttered composition with calm empty space in the upper third for a caption added later. The bottle on the kitchen counter in soft window light. Setting: the location in reference image 2, bright kitchen counter by a window. The product in reference image 1 is a 32 oz insulated bottle, clearly visible, true to its shape, color, and materials, no text, lettering, or logo on the product. Only the objects described; no additional phones or props, and no bottles beyond those described. No faces in frame. Vertical 9:16 phone photo, natural light, candid UGC look. The photo itself, full frame, not a screenshot: no camera app interface, buttons, icons, or phone frame. No text, captions, logos, or watermarks in the image.",
+  stillTalkingDescribed:
+    "Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings. The only person in the frame, wearing olive utility jacket over a white tee. Mid-sentence, talking to a phone camera held at arm's length, relaxed natural expression, mouth slightly open as if speaking. Avery in the driver's seat holding the bottle, morning light. Setting: a car interior. The product is a 32 oz insulated bottle, clearly visible, true to its shape, color, and materials, no text, lettering, or logo on the product. Only the objects described; no additional phones or props, and no bottles beyond those described. Vertical 9:16 phone photo, natural light, candid UGC look. The photo itself, full frame, not a screenshot: no camera app interface, buttons, icons, or phone frame. No text, captions, logos, or watermarks in the image.",
+  stillTalkingDescribedProductPhoto:
+    "Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings. The only person in the frame. Mid-sentence, talking to a phone camera held at arm's length, relaxed natural expression, mouth slightly open as if speaking. Avery at a kitchen counter, bottle open, condensation. Setting: a bright kitchen counter by a window. The product in reference image 1 is a 32 oz insulated bottle, clearly visible, true to its shape, color, and materials, no text, lettering, or logo on the product. Only the objects described; no additional phones or props, and no bottles beyond those described. Vertical 9:16 phone photo, natural light, candid UGC look. The photo itself, full frame, not a screenshot: no camera app interface, buttons, icons, or phone frame. No text, captions, logos, or watermarks in the image.",
   clipTalking:
     "Use the provided start image as the first frame. The person in the start image looks into the phone camera, smiles easily, and says in a relaxed, natural voice, \"I stopped buying bottled water the day this fit my cup holder.\" A small nod follows the last word. The product keeps the shape and proportions it has in the start image, its front toward the camera. Handheld phone framing with a subtle natural sway, no cuts, natural real-time speed. Quiet ambient sound of a car interior, no music.",
   clipBroll:
@@ -182,14 +187,23 @@ describe("creative director prompt", () => {
       "what to look for",
       "12. Voice-overs",
       "14. Next piece",
+      "A recording with cutaways",
+      "do not retry, and offer the clip-per-beat build",
       "set_recipe_preference",
       "regenerate_with",
       "never needs a re-brief",
+      "the read comes first",
+      "Never offer the recording as a way around a read waiting for approval",
+      "carries the video model's own voice: say so plainly",
+      "never make up a voice id",
+      "do not offer cloning",
     ]) {
       assert.ok(CREATIVE_DIRECTOR_PROMPT.includes(phrase), phrase);
     }
-    // The model-override rules (F3) added about 650 characters to the cached prompt, the Quick Ad (F11) about 900.
-    assert.ok(CREATIVE_DIRECTOR_PROMPT.length < 14_500, `${CREATIVE_DIRECTOR_PROMPT.length} characters`);
+    // The model-override rules (F3) added about 650 characters to the cached prompt, the Quick Ad (F11) about 900,
+    // the recording with cutaways (C13) about 1,200, one voice (C18) about 620; their step-by-step guidance travels in
+    // the project state instead.
+    assert.ok(CREATIVE_DIRECTOR_PROMPT.length < 16_400, `${CREATIVE_DIRECTOR_PROMPT.length} characters`);
   });
 
   test("stage guidance follows project state and points the face lock at the tool that renders its prompt", async () => {
@@ -236,6 +250,21 @@ describe("tool descriptions", () => {
       assert.ok(tool.description!.length < 1000, tool.name);
       assert.deepEqual(tool.input_schema, registry.get(tool.name)!.input_schema, tool.name);
     }
+  });
+
+  test("one voice (C18): the stock voices with their ids, the read before the recording, and the model's own voice on purpose", () => {
+    const voice = AGENT_TOOL_DESCRIPTIONS.set_character_voice;
+    for (const stock of FISH_STOCK_VOICES) assert.ok(voice.includes(`${stock.label} (id ${stock.id})`), stock.label);
+    assert.match(voice, /Any other id must be a Fish Audio voice id the user gave you, copied exactly/);
+    assert.match(voice, /Never make up, guess, or alter an id\./);
+    assert.match(AGENT_TOOL_DESCRIPTIONS.generate_voice_over, /with read true \(and contentId\) the read: every line of the Ad in beat order as one recording/);
+    assert.match(AGENT_TOOL_DESCRIPTIONS.generate_voice_over, /an approved read drives generate_take/);
+    assert.match(AGENT_TOOL_DESCRIPTIONS.approve, /the read \(kind read, contentId, assetId; refused when a line changed since it was read/);
+    assert.match(AGENT_TOOL_DESCRIPTIONS.approve, /only for the candidate the user chose/);
+    const take = AGENT_TOOL_DESCRIPTIONS.generate_take;
+    assert.match(take, /With an approved read it follows the read: speech to video as long as the read, cut at its pauses, the read itself as its sound/);
+    assert.match(take, /Without one it carries the video model's own voice/);
+    assert.match(take, /A recipeId naming an image_to_video recipe makes it in the model's own voice even with a read approved: the card says the read is not used, and the read stays approved\./);
   });
 
   test("internal tools such as submit_proposal, and permanent deletion, are never offered to the assistant", () => {

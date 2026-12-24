@@ -75,6 +75,7 @@ function policy(input: { limit: number; ceiling: number; extension?: number; spe
     ceilingUsd: input.ceiling,
     extensionUsd: input.extension ?? 0,
     totals,
+    periodWorstTotals: totals,
     ceilingTotals: input.ceilingSpent === undefined ? totals : { spentUsd: input.ceilingSpent, reservedUsd: totals.reservedUsd },
   });
 }

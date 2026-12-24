@@ -152,6 +152,12 @@ export const H3PictureSchema = z
     role: H3PictureRoleSchema,
     /** The subject this image shows; required for identity. */
     subject: SubjectIdSchema.optional(),
+    /**
+     * Every subject a frame anchor shows when it shows more than one (a two-shot's first frame), so
+     * the base modes point at the image for each of them instead of restating who they are. Left
+     * out, the image shows `subject` only.
+     */
+    subjects: z.array(SubjectIdSchema).min(2).max(4).optional(),
     /** A character reference sheet (portrait, full-body front, full-body back panels). */
     sheet: z.boolean().default(false),
     /** The shot (1-based) a frame anchor belongs to. */
@@ -312,6 +318,8 @@ function checkSpec(spec: SpecShape, context: z.RefinementCtx): void {
     const path = ["pictures", i];
     if (picture.index !== i + 1) issue(context, [...path, "index"], `Pictures are listed in ref_images slot order: entry ${i + 1} is <Picture ${i + 1}>.`);
     if (picture.subject && !subjectIds.has(picture.subject)) issue(context, [...path, "subject"], `<Picture ${picture.index}> shows unknown subject "${picture.subject}".`);
+    for (const id of picture.subjects ?? []) if (!subjectIds.has(id)) issue(context, [...path, "subjects"], `<Picture ${picture.index}> shows unknown subject "${id}".`);
+    if (picture.subjects && picture.role === "identity") issue(context, [...path, "subjects"], `<Picture ${picture.index}> is an identity reference, which defines one subject.`);
     if (picture.role === "identity") {
       if (!picture.subject) issue(context, [...path, "subject"], `<Picture ${picture.index}> is an identity reference, so it names the subject it defines.`);
       if (picture.shot || picture.atSeconds !== undefined) issue(context, [...path, "role"], `<Picture ${picture.index}> is an identity reference; only frame anchors take a shot or time.`);
@@ -731,7 +739,7 @@ function renderBase(spec: H3ShotSpec, options: BaseOptions = {}): string {
   // The first frame carries identity, wardrobe, product, set, and light: point at it, never restate it.
   for (const id of shot.subjects) {
     const subject = spec.subjects.find((candidate) => candidate.id === id)!;
-    if (first.subject === id) {
+    if (first.subject === id || first.subjects?.includes(id)) {
       parts.push(`${subject.name} shown in <Picture 1> keeps the face, hair, clothing, and position exactly as in <Picture 1>.`);
     } else {
       parts.push(sentence(subject.description), `${subject.name} wears ${clause(subject.wardrobe)}.`);

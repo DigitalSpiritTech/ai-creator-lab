@@ -71,6 +71,12 @@ export const ChainSchema = z
     ownerId: OwnerIdSchema,
     recipe: RecipeSchema,
     drive: z.enum(["first_frame", "audio"]),
+    /**
+     * How segments are joined: absent is a short crossfade at every seam (`overlapSeconds`); `cut` is
+     * a recording made from an approved read (A41): segments cut in the read's pauses, each trimmed to
+     * its slice and joined with hard cuts, the leveled read as the sound. A `cut` chain may be one segment.
+     */
+    join: z.literal("cut").optional(),
     /** The recording as planned, and the crossfade at every seam. */
     totalSeconds: z.number().positive().max(60),
     overlapSeconds: z.number().nonnegative().max(1),
@@ -89,7 +95,7 @@ export const ChainSchema = z
     target: GenerationTargetSchema,
     /** The beat's clip spec the segments were split from. */
     spec: ShotSpecSchema,
-    segments: z.array(ChainSegmentSchema).min(2).max(13),
+    segments: z.array(ChainSegmentSchema).min(1).max(13),
     status: ChainStatusSchema,
     /** Why a chain is paused, or what the seam check found, in words a person can act on. */
     notice: z.string().max(600).nullable(),
@@ -103,7 +109,8 @@ export const ChainSchema = z
     updatedAt: TimestampSchema,
   })
   .strict()
-  .refine((chain) => chain.segments.every((segment, position) => segment.index === position + 1), "Segments are numbered from 1 in order.");
+  .refine((chain) => chain.segments.every((segment, position) => segment.index === position + 1), "Segments are numbered from 1 in order.")
+  .refine((chain) => chain.join === "cut" || chain.segments.length >= 2, "A crossfaded recording has at least two segments.");
 export type Chain = z.infer<typeof ChainSchema>;
 export type ChainInput = z.input<typeof ChainSchema>;
 

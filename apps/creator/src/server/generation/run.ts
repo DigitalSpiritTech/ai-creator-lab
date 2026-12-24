@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Recipe } from "@creator-lab/core/catalog";
+import { type Recipe, capabilityMedia, withAdmission, withoutAdmission } from "@creator-lab/core/catalog";
 import type { Asset } from "@creator-lab/core/domain/asset";
 import {
   type GenerationInput,
@@ -25,7 +25,7 @@ import { type AllowanceState, checkSpend } from "@creator-lab/executors/allowanc
 import type { ExecutorSet } from "@creator-lab/executors";
 import { COLLECTION_WINDOW_MS, type SpendDeps, currentSpendPolicy } from "@creator-lab/executors/spend";
 import { claimForSubmit, failJob, jobError, patchJob, toJobError } from "@creator-lab/executors/jobs";
-import { isEmptyOutput } from "@creator-lab/executors/media";
+import { retriesWithNewSeed } from "@creator-lab/executors/media";
 import type { Executor, PollOutcome, RetrieveDestination, RetrieveOutcome, SubmitOutcome } from "@creator-lab/executors/types";
 import { type StagedOutput, commitJobOutputs } from "@/server/media/commit";
 import { resolveMediaPath } from "@/server/media/paths";
@@ -71,7 +71,7 @@ export type StartOutcome =
 
 export type StepOutcome =
   | { kind: "completed"; job: Job; assets: Asset[] }
-  /** `retry` is the one automatic re-run started after a black or empty output, when there is one. */
+  /** `retry` is the one automatic re-run started after a black, empty, or silent output, when there is one. */
   | { kind: "failed"; job: Job; error: JobError; retry?: Job }
   | { kind: "waiting"; job: Job; retryAfterMs: number; queuePosition: number | null; uncertain: boolean };
 
@@ -126,8 +126,11 @@ export async function startGeneration(
     heldFor?: string;
   } = {},
 ): Promise<StartOutcome> {
+  // B34: an admission record is the gate's own, set below from the server's estimate. One arriving
+  // with a request (a client, or a retry copying an earlier job's snapshot) is dropped.
+  const recipe = withoutAdmission(request.recipe);
   const jobRequest = {
-    recipe: request.recipe,
+    recipe,
     input: request.input,
     inputs: request.inputs ?? [],
     target: request.target ?? { kind: "loose" as const },
@@ -135,17 +138,17 @@ export async function startGeneration(
   };
   const existing = deps.store.jobs.getByRequest(request.requestId);
   if (existing) {
-    if (existing.projectId !== request.projectId || !sameRequest(existing.request, jobRequest)) {
+    if (existing.projectId !== request.projectId || !sameRequest({ ...existing.request, recipe: withoutAdmission(existing.request.recipe) }, jobRequest)) {
       return { kind: "failed", job: null, error: jobError("conflict", "This request id was already used for a different generation.") };
     }
     return { kind: "existing", job: existing };
   }
-  const executor = deps.executors.forRecipe(request.recipe);
+  const executor = deps.executors.forRecipe(recipe);
   if (!executor) {
-    return { kind: "blocked", error: jobError("invalid", `${request.recipe.title} needs a Comfy API key in .env.local before it can run.`) };
+    return { kind: "blocked", error: jobError("invalid", `${recipe.title} needs a Comfy API key in .env.local before it can run.`) };
   }
-  const estimate = await executor.estimate({ requestId: request.requestId, projectId: request.projectId, recipe: request.recipe, input: request.input, spec: request.spec });
-  const decision = checkSpend(currentSpendPolicy(deps, { heldFor: options.heldFor }), estimate, request.recipe);
+  const estimate = await executor.estimate({ requestId: request.requestId, projectId: request.projectId, recipe, input: request.input, spec: request.spec });
+  const decision = checkSpend(currentSpendPolicy(deps, { heldFor: options.heldFor }), estimate, recipe);
   if (decision.kind === "blocked") return decision.budget ? { kind: "blocked", error: decision.error, budget: decision.budget } : { kind: "blocked", error: decision.error };
   if (decision.kind === "confirm" && !options.confirmUnquoted) {
     return { kind: "needs_confirmation", reserveUsd: decision.reserveUsd, reason: decision.reason };
@@ -158,7 +161,10 @@ export async function startGeneration(
         projectId: request.projectId,
         // A job belongs to its project's owner, and so do the assets it makes.
         ownerId: deps.store.projects.get(request.projectId)?.ownerId,
-        request: jobRequest,
+        // B34: when the monthly budget counts less than the job reserves, the gate records that figure on
+        // the job's recipe snapshot. reservedUsd stays the most the run can cost: the operator ceiling
+        // and every build before B34 count it.
+        request: decision.budgetReserveUsd !== undefined ? { ...jobRequest, recipe: withAdmission(recipe, decision.budgetReserveUsd) } : jobRequest,
         reservedUsd: decision.reserveUsd > 0 ? decision.reserveUsd : null,
       },
       clock(deps),
@@ -183,8 +189,9 @@ export function retryRequestId(requestId: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export function retryNotice(originalJobId: string): string {
-  return `Automatic retry with a new seed after job ${originalJobId} returned a black or empty output.`;
+export function retryNotice(originalJobId: string, media?: ReturnType<typeof capabilityMedia>): string {
+  const returned = media === "audio" ? "silence instead of speech" : "a black or empty output";
+  return `Automatic retry with a new seed after job ${originalJobId} returned ${returned}.`;
 }
 
 function hasSeedSlot(recipe: Recipe): boolean {
@@ -205,12 +212,13 @@ function retrySeed(requestId: string, previous: number | undefined): number {
 }
 
 /**
- * Starts the one automatic retry for a job that failed with a black or empty output, when the recipe
+ * Starts the one automatic retry for a job that failed with a black or empty output, or with silent
+ * audio (never audio too short to be speech, which is the node failing), when the recipe
  * takes a seed, the job is not itself a retry, and the allowance still permits the run. Idempotent:
  * the derived request id maps a repeat call to the same retry job.
  */
 export async function retryEmptyOutput(deps: RunDeps, failed: Job): Promise<Job | undefined> {
-  if (failed.status !== "failed" || !isEmptyOutput(failed.error)) return undefined;
+  if (failed.status !== "failed" || !retriesWithNewSeed(failed.error)) return undefined;
   const recipe = failed.request.recipe;
   if (!hasSeedSlot(recipe) || retriedFrom(deps, failed)) return undefined;
   const requestId = retryRequestId(failed.requestId);
@@ -231,12 +239,12 @@ export async function retryEmptyOutput(deps: RunDeps, failed: Job): Promise<Job 
   );
   if (outcome.kind !== "started" && outcome.kind !== "existing" && !(outcome.kind === "failed" && outcome.job)) return undefined;
   const job = outcome.kind === "failed" ? outcome.job! : outcome.job;
-  return patchJob(deps.store.jobs, job, { notice: retryNotice(failed.id) }, clock(deps));
+  return patchJob(deps.store.jobs, job, { notice: retryNotice(failed.id, capabilityMedia(failed.capability)) }, clock(deps));
 }
 
 async function commitRetrieved(deps: RunDeps, staged: Job): Promise<StepOutcome> {
   const original = staged.notice === null ? retriedFrom(deps, staged) : undefined;
-  const job = original ? patchJob(deps.store.jobs, staged, { notice: retryNotice(original.id) }, clock(deps)) : staged;
+  const job = original ? patchJob(deps.store.jobs, staged, { notice: retryNotice(original.id, capabilityMedia(original.capability)) }, clock(deps)) : staged;
   const outputs: StagedOutput[] = [];
   for (const file of job.retrieved) {
     let posterPath: string | undefined;
@@ -275,10 +283,10 @@ function waiting(outcome: Extract<PollOutcome, { kind: "pending" | "uncertain" }
   return { kind: "waiting", job: outcome.job, retryAfterMs, queuePosition, uncertain: outcome.kind === "uncertain" };
 }
 
-/** A failed step, starting (or finding) the automatic retry when the failure was a black or empty output. */
+/** A failed step, starting (or finding) the automatic retry when a new seed may fix the failure. */
 async function failedStep(deps: RunDeps, job: Job): Promise<StepOutcome> {
   if (job.status !== "failed") return { kind: "failed", job: deps.store.jobs.getRequired(job.id), error: jobError("provider", "This job failed.") };
-  const retry = isEmptyOutput(job.error) ? await retryEmptyOutput(deps, job) : undefined;
+  const retry = retriesWithNewSeed(job.error) ? await retryEmptyOutput(deps, job) : undefined;
   return retry ? { kind: "failed", job, error: job.error, retry } : { kind: "failed", job, error: job.error };
 }
 

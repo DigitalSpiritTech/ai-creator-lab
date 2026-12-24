@@ -36,5 +36,6 @@ export default defineConfig([
   { files: ["packages/executors/**/*.{ts,tsx}"], rules: restrict(["core", "recipes"]) },
   { files: ["packages/ui/**/*.{ts,tsx}"], rules: restrict(["core"]) },
   { files: ["packages/content-*/**/*.{ts,tsx}"], rules: restrict(["core", "ui"]) },
-  globalIgnores([".next/**", "**/.next/**", "next-env.d.ts", "**/next-env.d.ts", ".data/**"]),
+  // Other checkouts kept inside this one (.claude/worktrees/) are linted from their own roots, not from here (TASKS A37).
+  globalIgnores([".next/**", "**/.next/**", "next-env.d.ts", "**/next-env.d.ts", ".data/**", ".claude/worktrees/**"]),
 ]);

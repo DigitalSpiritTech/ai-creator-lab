@@ -124,14 +124,19 @@ export const SpendPolicySchema = z
     effectiveLimitUsd: Usd,
     spentUsd: Usd,
     reservedUsd: Usd,
-    /** What the next run may still reserve, under both this period's budget and the ceiling window. */
+    /** What the next run may still reserve, under both this period's budget and the ceiling's amount. */
     remainingUsd: Usd,
     ceilingPeriod: BudgetPeriodSchema,
     ceilingSpentUsd: Usd,
     ceilingReservedUsd: Usd,
     /**
+     * What the ceiling's amount still holds for a new run's worst case: the ceiling less the worst
+     * cases of the calendar month, or of this budget period when that leaves less (B36).
+     */
+    ceilingRoomUsd: Usd,
+    /**
      * The most an extension can usefully add this period: before the effective limit meets the
-     * ceiling, and before what remains meets what the ceiling's calendar month still allows.
+     * ceiling, and before what remains meets `ceilingRoomUsd`.
      */
     maxExtensionUsd: Usd,
     warning: SpendWarningSchema,
@@ -166,13 +171,19 @@ export function composeSpendPolicy(input: {
   extensionUsd: number;
   totals: SpendTotals;
   ceilingTotals: SpendTotals;
+  /** This budget period's spend at worst case, which the ceiling's amount also bounds (B36). */
+  periodWorstTotals: SpendTotals;
 }): SpendPolicy {
   const limitUsd = sanitizeUsd(input.limitUsd);
   const ceilingUsd = sanitizeUsd(input.ceilingUsd);
   const extensionUsd = sanitizeUsd(input.extensionUsd);
   const effectiveLimitUsd = roundUsd(Math.min(limitUsd + extensionUsd, ceilingUsd));
   const budgetLeft = effectiveLimitUsd - input.totals.spentUsd - input.totals.reservedUsd;
-  const ceilingLeft = ceilingUsd - input.ceilingTotals.spentUsd - input.ceilingTotals.reservedUsd;
+  // The budget counts expected costs, so the period's worst cases are bounded here too: a reset day
+  // other than the 1st makes a period span two calendar months.
+  const monthLeft = ceilingUsd - input.ceilingTotals.spentUsd - input.ceilingTotals.reservedUsd;
+  const periodLeft = ceilingUsd - input.periodWorstTotals.spentUsd - input.periodWorstTotals.reservedUsd;
+  const ceilingLeft = Math.min(monthLeft, periodLeft);
   return SpendPolicySchema.parse({
     period: input.period,
     limitUsd,
@@ -185,7 +196,8 @@ export function composeSpendPolicy(input: {
     ceilingPeriod: input.ceilingPeriod,
     ceilingSpentUsd: roundUsd(input.ceilingTotals.spentUsd),
     ceilingReservedUsd: roundUsd(input.ceilingTotals.reservedUsd),
-    // Room under the ceiling for this period's limit, and no more than the ceiling's calendar month
+    ceilingRoomUsd: roundUsd(Math.max(0, ceilingLeft)),
+    // Room under the ceiling for this period's limit, and no more than the ceiling's amount
     // still allows beyond what the budget already leaves: an extension past that would buy nothing.
     maxExtensionUsd: roundUsd(Math.max(0, Math.min(ceilingUsd - limitUsd - extensionUsd, ceilingLeft - budgetLeft))),
     warning: spendWarning(input.totals.spentUsd + input.totals.reservedUsd, effectiveLimitUsd),
@@ -219,7 +231,7 @@ export type BudgetCrossing = z.infer<typeof BudgetCrossingSchema>;
 export function budgetCrossing(policy: SpendPolicy, costUsd: number): BudgetCrossing | null {
   if (costUsd <= policy.remainingUsd + EPSILON_USD) return null;
   const neededUsd = roundUsd(costUsd - policy.remainingUsd);
-  const ceilingLeft = policy.ceilingUsd - policy.ceilingSpentUsd - policy.ceilingReservedUsd;
+  const ceilingLeft = ceilingLeftUsd(policy);
   return BudgetCrossingSchema.parse({
     periodKey: policy.period.key,
     periodEndsAt: policy.period.endsAt,
@@ -235,6 +247,67 @@ export function budgetCrossing(policy: SpendPolicy, costUsd: number): BudgetCros
     maxExtensionUsd: policy.maxExtensionUsd,
     extendable: neededUsd <= policy.maxExtensionUsd + EPSILON_USD && costUsd <= ceilingLeft + EPSILON_USD,
   });
+}
+
+/** What the operator ceiling still allows a new run's worst case (`ceilingRoomUsd`). */
+export function ceilingLeftUsd(policy: SpendPolicy): number {
+  return policy.ceilingRoomUsd;
+}
+
+/**
+ * B34: the crossing when the operator ceiling cannot hold an action's worst case (`worstUsd`, all of
+ * a proposal's new candidates), or null when it can. It has the shape every build reads: the cost is
+ * the worst case and it is not extendable, since no budget extension raises the ceiling. The reason
+ * in words is `describeWorstCaseCrossing`.
+ */
+export function ceilingCrossing(policy: SpendPolicy, worstUsd: number): BudgetCrossing | null {
+  const left = ceilingLeftUsd(policy);
+  if (worstUsd <= left + EPSILON_USD) return null;
+  return BudgetCrossingSchema.parse({
+    periodKey: policy.period.key,
+    periodEndsAt: policy.period.endsAt,
+    spentUsd: policy.spentUsd,
+    reservedUsd: policy.reservedUsd,
+    remainingUsd: Math.min(policy.remainingUsd, left),
+    costUsd: roundUsd(worstUsd),
+    limitUsd: policy.limitUsd,
+    extensionUsd: policy.extensionUsd,
+    effectiveLimitUsd: policy.effectiveLimitUsd,
+    ceilingUsd: policy.ceilingUsd,
+    neededUsd: roundUsd(worstUsd - left),
+    maxExtensionUsd: policy.maxExtensionUsd,
+    extendable: false,
+  });
+}
+
+/**
+ * B34: an estimate's note when a measured recipe's expected reservation applies. The estimate's
+ * `usd` stays Router's worst case (what every build, script, and the operator ceiling read as the
+ * most a run can cost); the lower figure the monthly budget counts travels in this sentence, which
+ * older builds simply show. `readEstimateNote` reads it back for the card and the assistant. Display
+ * only: the gate re-estimates on the server and never reads a note.
+ */
+export function expectedReservationNote(input: { minUsd: number; worstUsd: number; expectedUsd: number; typicalUsd: number }): string {
+  return `Router estimates $${input.minUsd} to $${input.worstUsd}. Expected reservation $${input.expectedUsd.toFixed(2)} against your budget (usually about $${input.typicalUsd.toFixed(2)}); the operator ceiling holds Router's worst case, $${input.worstUsd}, until the real cost is reported.`;
+}
+
+export type EstimateNoteReading = { kind: "expected"; expectedUsd: number; typicalUsd: number; worstUsd: number } | { kind: "range"; minUsd: number; topUsd: number } | null;
+
+/** What an estimate's note says beyond its `usd`: an expected reservation (B34), a Router range's top, or nothing. */
+export function readEstimateNote(note: string): EstimateNoteReading {
+  const expected = /Expected reservation \$(\d+(?:\.\d+)?) against your budget \(usually about \$(\d+(?:\.\d+)?)\); the operator ceiling holds Router's worst case, \$(\d+(?:\.\d+)?),/.exec(note);
+  if (expected) return { kind: "expected", expectedUsd: Number(expected[1]), typicalUsd: Number(expected[2]), worstUsd: Number(expected[3]) };
+  // Anywhere in the note: a proposal puts its placement and verification note in front (`withLead`).
+  const range = /Router estimates \$(\d+(?:\.\d+)?) to \$(\d+(?:\.\d+)?)/.exec(note);
+  if (range) return { kind: "range", minUsd: Number(range[1]), topUsd: Number(range[2]) };
+  return null;
+}
+
+/** B34: the gate's message when the operator ceiling refuses Router's worst case for a run expected to cost less. */
+export function describeWorstCaseCrossing(crossing: BudgetCrossing, expectedUsd: number): string {
+  const usd = (value: number) => `$${value.toFixed(2)}`;
+  const left = Math.max(0, crossing.costUsd - crossing.neededUsd);
+  return `Router's worst case for this run is ${usd(crossing.costUsd)} (it is expected to cost at most ${usd(expectedUsd)}), more than the ${usd(left)} left under the operator ceiling of ${usd(crossing.ceilingUsd)} a month. The ceiling holds every run at its worst case until its cost is reported, so it cannot start now.`;
 }
 
 /** The person-facing sentence for a crossing (the gate's blocked message). */

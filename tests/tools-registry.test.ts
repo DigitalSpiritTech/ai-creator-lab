@@ -47,6 +47,7 @@ const ROSTER = [
   "save_edl",
   "derive_short",
   "set_reframe",
+  "set_character_voice",
 ];
 
 const workflowsDir = fileURLToPath(new URL("../packages/recipes/workflows", import.meta.url));

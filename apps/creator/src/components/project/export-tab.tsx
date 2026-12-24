@@ -17,16 +17,33 @@ import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
 import { NativeSelect, NativeSelectOption } from "@creator-lab/ui/native-select";
 import { assetUrl, callTool, errorMessage } from "@/lib/client/api";
+import { formatEdlTime } from "@/lib/client/edl-times";
 import { formatDate } from "@/lib/client/format";
 import type { ExportRecord } from "@/lib/client/types";
 import { type AssemblyStrategy, type Chapter, PIECE_LABELS } from "@creator-lab/core/domain/content";
 import { exportSize } from "@creator-lab/core/domain/format";
 import { chapterLines, pieceTotals } from "@/lib/client/video";
+import { episodeLabel } from "@/lib/client/microdrama";
+import { clipProblem, outOfDateClips } from "@/lib/client/beat-voice";
+import { approvedVoiceOverProblem, outOfDateVoiceOvers, voiceOversOf } from "@/lib/client/voice-over";
+import { plain } from "@/lib/client/plain";
+import { busyProps } from "@/lib/client/focus";
+import { mixedVoiceSentence, mixedVoices } from "@/lib/client/heard-voices";
 import { cn } from "@creator-lab/ui/utils";
 
 /** A recording with cutaways is one recording of up to 60 s with up to 8 b-roll windows. */
 const CUTAWAYS_MAX_SECONDS = 60;
 const CUTAWAYS_MAX_BEATS = 8;
+
+/**
+ * "beat 1's approved clip is", "beat 3's voice-over is", "beat 1's approved clip and beat 3's
+ * voice-over are": what blocks an episode's export, for the sentence before the button.
+ */
+export function blockerList(blockers: readonly { beatIndex: number; what: string }[]): string {
+  const names = blockers.map((blocker) => `beat ${blocker.beatIndex}'s ${blocker.what}`);
+  const joined = names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+  return `${joined} ${names.length === 1 ? "is" : "are"}`;
+}
 
 export function ExportTab() {
   const { projectId, view, refresh, selectedContentId, selectContent } = useProject();
@@ -47,14 +64,29 @@ export function ExportTab() {
   // A Video or Short takes a recording with cutaways only within one recording's limits; the
   // server refuses a longer one (an Ad keeps its own checks).
   const cutawaysFit = content.type === "ad" || (content.shots.length <= CUTAWAYS_MAX_BEATS && totals.seconds <= CUTAWAYS_MAX_SECONDS);
+  // An episode is one clip per beat, each in its speaker's voice: it takes no recording with cutaways.
+  const oneBuild = content.type === "episode";
   // A drafted EDL means the person chose take then cutaways for this Ad, until they switch back.
-  const build: AssemblyStrategy = strategy ?? (content.edl ? "take_cutaways" : "component");
+  const build: AssemblyStrategy = oneBuild ? "component" : (strategy ?? (content.edl ? "take_cutaways" : "component"));
   const cutaways = build === "take_cutaways";
   const ready = cutaways ? cutawaysReady(content) : content.shots.every((shot) => shot.clip.state === "approved");
   const exports = view.exports.filter((record) => record.contentId === content.id);
   const finished = exports.find((record) => record.status === "completed");
   const muteValue = mute ?? content.cut.mute;
+  // An episode: the beats whose approved clip the server says is out of date (A53) block the export.
+  // Said before the click, from the state; the export is not held back, and the server's refusal
+  // lands by the button.
+  // With an episode's approved voice-overs out of date (A55), named the same way.
+  const blockers = oneBuild
+    ? [
+        ...outOfDateClips(view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices).map((beat) => ({ beatIndex: beat.beatIndex, what: "approved clip", problem: clipProblem(beat) ?? "" })),
+        ...outOfDateVoiceOvers(voiceOversOf(view, content.id)).map((entry) => ({ beatIndex: entry.beatIndex, what: "voice-over", problem: approvedVoiceOverProblem(entry) ?? "" })),
+      ].sort((a, b) => a.beatIndex - b.beatIndex)
+    : [];
   const captionsValue = captions ?? content.cut.captions;
+  // An episode: a character heard in more than one voice in its approved sound (D30, after A58). The
+  // server lets a stand-in clone and the hosted voice it stands in for both match; said, not blocked.
+  const mixed = oneBuild ? mixedVoices(view.summaries.find((entry) => entry.contentId === content.id)?.beatVoices, voiceOversOf(view, content.id)) : [];
 
   async function move(position: number, by: number) {
     if (!content) return;
@@ -74,7 +106,7 @@ export function ExportTab() {
   }
 
   async function exportAd() {
-    if (!content) return;
+    if (!content || busy) return;
     setBusy(true);
     setResult(null);
     try {
@@ -88,7 +120,7 @@ export function ExportTab() {
       );
       await refresh();
     } catch (cause) {
-      setResult({ tone: "error", text: errorMessage(cause) });
+      setResult({ tone: "error", text: oneBuild ? plain(errorMessage(cause)) : errorMessage(cause) });
     } finally {
       setBusy(false);
     }
@@ -101,19 +133,22 @@ export function ExportTab() {
           <NativeSelect value={content.id} onChange={(event) => choose(event.target.value)} aria-label="Content piece">
             {view.contents.map((entry) => <NativeSelectOption key={entry.id} value={entry.id}>{pieceOptionLabel(entry)}</NativeSelectOption>)}
           </NativeSelect>
-        ) : <h2 className="text-sm font-medium">{content.title}</h2>}
+        ) : <h2 className="text-sm font-medium">{episodeLabel(content)}</h2>}
         <Badge variant="outline" data-testid="export-format">{PIECE_LABELS[content.type]} · {formatLabel(content.format)} · {size.width} x {size.height}</Badge>
         <span className="text-xs text-muted-foreground">{totals.text}</span>
       </div>
-      <section className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="font-semibold">Build</span>
-        <NativeSelect value={build} onChange={(event) => setStrategy(event.target.value as AssemblyStrategy)} aria-label="Build">
-          <NativeSelectOption value="component">One clip per beat</NativeSelectOption>
-          <NativeSelectOption value="take_cutaways" disabled={!cutawaysFit && build !== "take_cutaways"}>
-            {cutawaysFit ? "Recording with cutaways" : "Recording with cutaways (up to 60 s and 8 beats)"}
-          </NativeSelectOption>
-        </NativeSelect>
-      </section>
+      {/* An episode has one build, so no choice is shown. */}
+      {oneBuild ? null : (
+        <section className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-semibold">Build</span>
+          <NativeSelect value={build} onChange={(event) => setStrategy(event.target.value as AssemblyStrategy)} aria-label="Build">
+            <NativeSelectOption value="component">One clip per beat</NativeSelectOption>
+            <NativeSelectOption value="take_cutaways" disabled={!cutawaysFit && build !== "take_cutaways"}>
+              {cutawaysFit ? "Recording with cutaways" : "Recording with cutaways (up to 60 s and 8 beats)"}
+            </NativeSelectOption>
+          </NativeSelect>
+        </section>
+      )}
       {cutaways && !cutawaysFit ? <Notice tone="warn">A recording with cutaways covers up to 60 s and 8 beats. Export this {PIECE_LABELS[content.type]} one clip per beat.</Notice> : null}
       {cutaways ? <CutawaysPanel content={content} /> : null}
       <section className={cutaways ? "hidden" : undefined}>
@@ -127,7 +162,15 @@ export function ExportTab() {
                 <span className="w-5 text-muted-foreground">{position + 1}</span>
                 <span className="font-medium">Beat {shot?.beatIndex}</span>
                 <span className="truncate text-muted-foreground">{beat?.onScreenText || beat?.visual}</span>
-                <span className="ml-auto">{shot?.clip.state === "approved" ? <Badge variant="secondary">Clip approved</Badge> : <Badge variant="outline">No clip</Badge>}</span>
+                <span className="ml-auto">{shot?.clip.state === "approved" ? (
+                    blockers.some((blocker) => blocker.beatIndex === shot.beatIndex && blocker.what === "approved clip") ? (
+                      <Badge variant="outline">Clip out of date</Badge>
+                    ) : blockers.some((blocker) => blocker.beatIndex === shot.beatIndex) ? (
+                      <Badge variant="outline">Voice-over out of date</Badge>
+                    ) : (
+                      <Badge variant="secondary">Clip approved</Badge>
+                    )
+                  ) : <Badge variant="outline">No clip</Badge>}</span>
                 <Button size="icon-xs" variant="ghost" disabled={busy || position === 0} onClick={() => void move(position, -1)} aria-label={`Move beat ${shot?.beatIndex} earlier`}><ArrowUp /></Button>
                 <Button size="icon-xs" variant="ghost" disabled={busy || position === content.cut.order.length - 1} onClick={() => void move(position, 1)} aria-label={`Move beat ${shot?.beatIndex} later`}><ArrowDown /></Button>
               </li>
@@ -135,6 +178,29 @@ export function ExportTab() {
           })}
         </ol>
       </section>
+      {blockers.length ? (
+        <div id="export-blockers" data-testid="episode-export-blockers">
+          <Notice tone="warn">
+            <p>
+              The episode cannot be exported yet: {blockerList(blockers)} out of date. {blockers.length === 1 ? "Make it again" : "Make them again"} on the Shots tab.
+            </p>
+            <ul className="mt-1 list-disc pl-5">
+              {blockers.map((blocker) => (
+                <li key={`${blocker.beatIndex}-${blocker.what}`}>{blocker.problem}</li>
+              ))}
+            </ul>
+          </Notice>
+        </div>
+      ) : null}
+      {mixed.length ? (
+        <div id="export-voices" data-testid="episode-export-voices">
+          <Notice tone="warn">
+            {mixed.map((entry) => (
+              <p key={entry.characterId}>{mixedVoiceSentence(entry)}</p>
+            ))}
+          </Notice>
+        </div>
+      ) : null}
       <section className="flex flex-wrap items-center gap-4 text-sm">
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={muteValue} onChange={(event) => setMute(event.target.checked)} /> Mute audio
@@ -142,16 +208,29 @@ export function ExportTab() {
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={captionsValue} onChange={(event) => setCaptions(event.target.checked)} /> Burn on-screen text
         </label>
-        <Button onClick={() => void exportAd()} disabled={busy || !ready} title={ready ? undefined : cutaways ? "Approve a talking recording and draft its edit decision list" : "Every beat needs an approved clip"}>
+        <Button
+          onClick={() => void exportAd()}
+          // Busy, it stays focusable (D29): the answer lands by the button and focus stays on it.
+          disabled={!ready}
+          {...busyProps(busy)}
+          title={ready ? undefined : cutaways ? "Approve a talking recording and draft its edit decision list" : "Every beat needs an approved clip"}
+          aria-describedby={[blockers.length ? "export-blockers" : "", mixed.length ? "export-voices" : "", oneBuild && result ? "export-result" : ""].filter(Boolean).join(" ") || undefined}
+        >
           <Film /> Export {size.width} x {size.height}
         </Button>
       </section>
+      {oneBuild && result ? (
+        // The server's answer by the button (an episode's refusal names the beat that blocks it).
+        <div id="export-result">
+          <Notice tone={result.tone}>{result.text}</Notice>
+        </div>
+      ) : null}
       {!ready ? (
         <Notice tone="muted">
           {cutaways ? "Approve a talking recording, transcribe it, and draft its edit decision list before export. Every b-roll beat with a window needs an approved clip." : "Every beat needs an approved clip before export."}
         </Notice>
       ) : null}
-      {result ? <Notice tone={result.tone}>{result.text}</Notice> : null}
+      {result && !oneBuild ? <Notice tone={result.tone}>{result.text}</Notice> : null}
       {finished && finished.status === "completed" ? (
         <section className="space-y-2">
           <h2 className="text-sm font-semibold">Latest export</h2>
@@ -226,7 +305,7 @@ function SourceRecord({ record }: { record: ExportRecord }) {
           <li key={source.shotId}>
             beat {source.beatIndex} · clip {source.assetId.slice(0, 8)} · sha256 {source.sha256.slice(0, 12)}
             {source.reframe ? ` · reframed at ${Math.round(source.reframe.focusX * 100)}%` : ""}
-            {source.window ? ` · ${source.window.start.toFixed(2)} to ${source.window.end.toFixed(2)} s` : ""}
+            {source.window ? ` · ${formatEdlTime(source.window.start)} to ${formatEdlTime(source.window.end)} s` : ""}
           </li>
         ))}
       </ul>

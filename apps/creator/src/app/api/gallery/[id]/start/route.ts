@@ -2,7 +2,8 @@
  * "Start from this example", first half: puts the example's characters, products, and sets into
  * this Library (reusing items of the same kind and name) and returns the inbound context, the App,
  * and the panel to open. The page then creates the project with `POST /api/projects` and that
- * `inbound`, which saves the brief as version 1 and links the items in one transaction.
+ * `inbound`, which saves the brief as version 1 and links the items in one transaction, with each
+ * example character's wardrobe on its new project link.
  * @packageDocumentation
  */
 import { ExampleIdSchema } from "@creator-lab/core/domain/gallery";

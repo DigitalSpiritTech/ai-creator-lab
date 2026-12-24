@@ -6,20 +6,28 @@
  * - Pieces: only the plugin's own piece types, in those projects, for that owner.
  * - Roster calls: only the tools the assistant is offered for the plugin's content types
  *   (`agentToolsFor`), never the spending gate or permanent deletion, and only on records in scope:
- *   every `projectId`, `contentId`, document `subjectId`, generation `target`, `assetId`,
- *   Library `itemId`, and `scriptId` in the input is checked before the call, and a proposal that
- *   comes back must be for a project in scope and land in one of the plugin's pieces (or nowhere).
+ *   every `projectId`, `contentId`, document `subjectId`, generation `target`, `assetId` (and
+ *   every other `…AssetId`), a saved set's or product's images, Library `itemId`, and `scriptId` in the input is
+ *   checked before the call, and a proposal that comes back must be for a project in scope, land in
+ *   one of the plugin's pieces (or nowhere), and read only references it may read there.
+ * - References (`referenceAssetIds`, and a proposal's references): only read, so besides the owner's
+ *   assets in scope they may be any image the tools layer treats as referenceable in the call's
+ *   project (`referenceableIn`): a Library image, or an image of a Library item linked to that
+ *   project, even when it was made in another App's project (a character's face locked in UGC
+ *   Creator, used in another App's project). An asset the call acts on stays under the strict rule.
  *
  * So a plugin tool can propose a generation for its own pieces and nothing more.
  * @packageDocumentation
  */
 import { ServiceError, fail } from "@creator-lab/core/domain/failure";
 import { GenerationProposalSchema } from "@creator-lab/core/domain/job";
+import type { Asset } from "@creator-lab/core/domain/asset";
 import { type PluginPiece, PluginPieceSchema } from "@creator-lab/core/domain/piece";
 import type { Project } from "@creator-lab/core/domain/project";
 import type { PluginManifest, PluginRegistry, PluginToolPort, RegisteredTool } from "@creator-lab/core/registry";
 import { insertPiece, savePiece } from "@/server/tools/pieces";
 import { type Tool, type ToolContext, ownerOf } from "@/server/tools/registry";
+import { libraryItemAssetIds, linkedReferenceIds, referenceableIn } from "@/server/tools/shared";
 import type { ToolResult } from "@/server/tools";
 
 /** Runs a roster tool by name; the tools index passes its own `callTool`. */
@@ -30,7 +38,7 @@ export const PORT_REFUSED_TOOLS: ReadonlySet<string> = new Set(["submit_proposal
 
 /** What one plugin's port may reach. */
 export interface PortScope {
-  /** The plugin's own piece types. */
+  /** The plugin's own piece types, and the document piece types its content types keep (the Microdrama series). */
   pieceTypes: ReadonlySet<string>;
   /** The Apps of the plugin's content types: only their projects are in scope. */
   appIds: ReadonlySet<string>;
@@ -42,7 +50,7 @@ export interface PortScope {
 export function scopeOf(manifest: Pick<PluginManifest, "contentTypes"> | undefined, toolsFor: (contentTypeId: string) => readonly string[]): PortScope {
   const types = manifest?.contentTypes ?? [];
   return {
-    pieceTypes: new Set(types.map((type) => type.pieceType)),
+    pieceTypes: new Set(types.flatMap((type) => [type.pieceType, ...(type.documentPieceTypes ?? [])])),
     appIds: new Set(types.map((type) => type.app.id)),
     tools: new Set(types.flatMap((type) => toolsFor(type.id)).filter((name) => !PORT_REFUSED_TOOLS.has(name))),
   };
@@ -68,11 +76,33 @@ export function pluginPort(context: ToolContext, scope: PortScope, dispatch: Too
     project(piece.projectId);
     return piece;
   };
-  const asset = (assetId: string) => {
+  /** An asset the call acts on (approves, archives, refines, redoes): the owner's, in a project in scope or in none. */
+  const asset = (assetId: string): Asset => {
     const found = store.assets.get(assetId);
     if (!found || found.ownerId !== ownerId) return missing("asset");
     if (found.projectId !== null) project(found.projectId);
     return found;
+  };
+  /**
+   * An asset a generation in `projectId` (a project in scope) reads as a reference: the owner's, and
+   * referenceable in that project by the tools layer's own rule (`referenceableIn`: a Library image
+   * outside any project, an image of the project, or an image of a Library item linked to it), so a
+   * linked character's face made in another App's project counts. Otherwise the stricter `asset` rule.
+   */
+  const reference = (assetId: string, projectId: string | undefined, linked: Set<string> | undefined): Asset => {
+    const found = store.assets.get(assetId);
+    if (!found || found.ownerId !== ownerId) return missing("asset");
+    if (projectId && referenceableIn(store, projectId, found, linked)) return found;
+    const home = found.projectId === null ? undefined : store.projects.get(found.projectId);
+    if (projectId && home && home.ownerId === ownerId && !scope.appIds.has(home.appId)) {
+      fail("invalid", "This image was made in another App's project and is not held by a Library item linked to this project. Link the item first.");
+    }
+    return asset(assetId);
+  };
+  /** Every reference in `ids` checked for `projectId` (undefined: the input names no project). */
+  const references = (ids: readonly unknown[], projectId: string | undefined): void => {
+    const linked = projectId ? linkedReferenceIds(store, projectId) : undefined;
+    for (const id of ids) if (text(id)) reference(text(id)!, projectId, linked);
   };
   const libraryItem = (itemId: string) => {
     const item = store.library.get(itemId);
@@ -85,9 +115,24 @@ export function pluginPort(context: ToolContext, scope: PortScope, dispatch: Too
     if (projectId) project(projectId);
     const contentId = text(input.contentId);
     if (contentId) ownPiece(contentId);
-    const assetId = text(input.assetId);
-    if (assetId) asset(assetId);
-    if (Array.isArray(input.referenceAssetIds)) for (const id of input.referenceAssetIds) if (text(id)) asset(text(id)!);
+    // Every single asset id names the asset the call acts on (approve, archive_asset, refine_still,
+    // regenerate_with, an ending frame, a clip or voice sample), so it keeps the strict rule.
+    for (const [key, value] of Object.entries(input)) {
+      if ((key === "assetId" || key.endsWith("AssetId")) && text(value)) asset(text(value)!);
+    }
+    // A Library set or product holds its images from then on, so they are written, not read: the
+    // strict rule too, except for images the saved product already holds.
+    const set = record(input.set);
+    if (set && Array.isArray(set.imageAssetIds)) for (const id of set.imageAssetIds) if (text(id)) asset(text(id)!);
+    const product = record(input.product);
+    if (product && Array.isArray(product.imageAssetIds)) {
+      const productId = text(input.productId);
+      const saved = productId ? store.library.get(productId) : undefined;
+      const held = new Set(saved && saved.ownerId === ownerId ? libraryItemAssetIds(saved) : []);
+      for (const id of product.imageAssetIds) if (text(id) && !held.has(text(id)!)) asset(text(id)!);
+    }
+    // References are only read, by a generation in the input's project.
+    if (Array.isArray(input.referenceAssetIds)) references(input.referenceAssetIds, projectId);
     for (const key of ["itemId", "characterId", "productId"]) {
       const id = text(input[key]);
       if (id) libraryItem(id);
@@ -147,11 +192,14 @@ export function pluginPort(context: ToolContext, scope: PortScope, dispatch: Too
       const result = await dispatch(context, name, input);
       if (!result.ok) throw new ServiceError(result.failure.code, result.failure.message);
       // A proposal built from an asset (regenerate_with, refine_still) takes that asset's
-      // destination, so the result is checked as well as the input.
+      // destination, so the result is checked as well as the input: a project in scope, a target in
+      // the plugin's pieces (or none), and references it may read there. A linked Library image as a
+      // reference never moves the destination: the proposal still lands where the input aimed it.
       const proposal = GenerationProposalSchema.safeParse(result.output);
       if (proposal.success) {
         project(proposal.data.projectId);
         checkTarget(proposal.data.target);
+        references(proposal.data.references.map((entry) => entry.assetId), proposal.data.projectId);
       }
       return result.output as T;
     },
@@ -170,6 +218,9 @@ export function pluginTool(definition: RegisteredTool, scope: () => PortScope, d
     input: definition.input,
     output: definition.output,
     run: (context, input) => definition.run(pluginPort(context, (cached ??= scope()), dispatch), input),
+    ...(definition.explainInvalid
+      ? { explainInvalid: (issues, input, context) => definition.explainInvalid!(issues, input, context ? pluginPort(context, (cached ??= scope()), dispatch) : undefined) }
+      : {}),
   };
 }
 

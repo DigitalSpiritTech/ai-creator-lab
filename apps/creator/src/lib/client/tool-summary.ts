@@ -3,6 +3,7 @@
  * user's terms, from its input and output. Falls back to the tool name when a shape is unknown.
  * @packageDocumentation
  */
+import { readEstimateNote } from "@creator-lab/core/domain/spend";
 
 type Dict = Record<string, unknown>;
 
@@ -33,8 +34,15 @@ function proposal(output: Dict): string {
   const credits = num(estimate.credits);
   const usd = num(estimate.usd);
   const count = num(output.count);
-  const about = estimate.source === "hint" || estimate.kind === "unquoted" ? "up to" : "about";
-  const cost = estimate.kind === "free" ? "free" : credits !== undefined ? `${about} ${Math.round(credits * (count ?? 1))} credits` : usd !== undefined ? `up to $${(usd * (count ?? 1)).toFixed(2)}` : undefined;
+  // B34: a range's top and an expected maximum are reservations, so "up to"; only an exact quote is "about".
+  const reading = typeof estimate.note === "string" ? readEstimateNote(estimate.note) : null;
+  const about = estimate.source === "hint" || estimate.kind === "unquoted" || reading ? "up to" : "about";
+  const times = count ?? 1;
+  let cost: string | undefined;
+  if (estimate.kind === "free") cost = "free";
+  else if (reading?.kind === "expected") cost = `up to $${(reading.expectedUsd * times).toFixed(2)} reserved (worst case $${((usd ?? reading.worstUsd) * times).toFixed(2)})`;
+  else if (credits !== undefined) cost = `${about} ${Math.round(credits * times)} credits`;
+  else if (usd !== undefined) cost = `up to $${(usd * times).toFixed(2)}`;
   return join([str(output.recipeTitle), count ? `${count} candidate${count === 1 ? "" : "s"}` : undefined, cost]);
 }
 
@@ -68,7 +76,7 @@ const TITLES: Record<string, (input: Dict, output: Dict) => string> = {
   refine_still: () => "Proposed a refined still",
   generate_clip: (input) => join([input.mode === "speech" ? "Proposed a lip-synced clip" : input.mode === "first_last" ? "Proposed a first-and-last clip" : "Proposed a clip", beat(input)]).replace(" · ", " for "),
   extract_voice_sample: () => "Took the voice sample from the clip",
-  generate_voice_over: (input) => join(["Proposed a voice recording", beat(input)]).replace(" · ", " for "),
+  generate_voice_over: (input) => (input.read === true ? "Proposed the read: every line in one voice" : join(["Proposed a voice recording", beat(input)]).replace(" · ", " for ")),
   approve: (input) => join([`Approved the ${str(input.kind) ?? "candidate"}`, beat(input)]).replace(" · ", " for "),
   archive_asset: () => "Archived an asset",
   delete_asset_everywhere: () => "Deleted an asset everywhere",
@@ -95,6 +103,12 @@ const TITLES: Record<string, (input: Dict, output: Dict) => string> = {
     return `Cut the Short${title ? ` ${title}` : ""} from the Video${beats ? `, ${beats} beat${beats === 1 ? "" : "s"}` : ""}${upscales ? `, ${upscales} upscale${upscales === 1 ? "" : "s"} to approve` : ""}`;
   },
   set_reframe: (input) => join(["Moved the vertical crop", beat(input)]).replace(" · ", " for "),
+  set_character_voice: (input, output) => {
+    const name = str(dict(dict(output.character).bible).name);
+    const whose = name ? `${name}'s voice` : "the character's voice";
+    const label = str(dict(input.voice).label);
+    return input.voice === null ? `Cleared ${whose}` : `Set ${whose}${label ? ` to ${label}` : ""}`;
+  },
   generate_take: () => "Proposed the full talking recording",
   transcribe_take: () => "Proposed a transcription of the recording",
   save_edl: (input, output) => {

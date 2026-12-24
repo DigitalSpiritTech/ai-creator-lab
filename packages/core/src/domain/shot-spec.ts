@@ -11,9 +11,9 @@
  * @packageDocumentation
  */
 import { z } from "zod";
-import { text } from "./common";
+import { IdSchema, text } from "./common";
 import { ContentFormatSchema, RecomposeSchema } from "./format";
-import { BeatSchema } from "./script";
+import { BeatSchema, MAX_IN_FRAME } from "./script";
 
 /** A reference image by its 1-based position in the proposal's references. */
 const ImageNumberSchema = z.number().int().min(1).max(16);
@@ -65,6 +65,21 @@ const StillCharacterSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("face"), face: ImageNumberSchema, body: ImageNumberSchema.optional(), photographed: z.boolean().default(false) }).strict(),
 ]);
 
+/**
+ * One character in frame on a beat that names its cast (Microdrama, A47): its name and identity
+ * from its bible, this project's wardrobe, its reference images in the proposal (this project's
+ * sheet, or its face and body), and whether it speaks the beat's line.
+ */
+const StillCastMemberSchema = z
+  .object({
+    name: text(80),
+    visualCore: text(600),
+    wardrobe: z.string().trim().max(300).nullable().default(null),
+    character: StillCharacterSchema.optional(),
+    speaks: z.boolean().default(false),
+  })
+  .strict();
+
 /** One beat's start frame: the beat, and the character, product, and set references it uses. */
 const StillSpecSchema = z
   .object({
@@ -74,12 +89,24 @@ const StillSpecSchema = z
     visualCore: text(600).optional(),
     wardrobe: z.string().trim().max(300).nullable().default(null),
     character: StillCharacterSchema.optional(),
+    /**
+     * Set only when the beat names its cast: every character in frame, in `inFrame` order, with its
+     * references. The first is also in `visualCore`, `wardrobe`, and `character`, so a renderer that
+     * reads only those still describes the first character in frame.
+     */
+    cast: z.array(StillCastMemberSchema).min(1).max(MAX_IN_FRAME).optional(),
     product: SpecProductSchema.extend({ image: ImageNumberSchema.optional() }).strict().optional(),
     set: z.object({ name: text(120), image: ImageNumberSchema.optional(), photo: z.boolean().default(false) }).strict().optional(),
     /** The frame's shape: the content piece's format. */
     format: ContentFormatSchema.default("9:16"),
     /** A Short's still remade from the source video's approved still (reference image 1). */
     recompose: RecomposeSchema.optional(),
+    /**
+     * `true` on a Microdrama episode's still (A51), set by `compose_still` for an episode and for
+     * nothing else, so a renderer frames an episode's shot as drama by this and not by a beat
+     * happening to name a cast. Absent on every other piece's spec.
+     */
+    episode: z.literal(true).optional(),
   })
   .strict();
 
@@ -99,6 +126,9 @@ const ClipCharacterSchema = z
   })
   .strict();
 
+/** One character in frame on a clip whose beat names its cast, and whether it speaks the line. */
+const ClipCastMemberSchema = ClipCharacterSchema.extend({ speaks: z.boolean().default(false) }).strict();
+
 /** One beat's clip from its approved still (reference 1), with an ending frame or a voice take. */
 const ClipSpecSchema = z
   .object({
@@ -106,15 +136,57 @@ const ClipSpecSchema = z
     beat: BeatSchema,
     mode: z.enum(["start", "first_last", "speech"]).default("start"),
     durationSeconds: z.number().positive().max(15),
+    /** The character who speaks (the beat's speaker, else the project's first character). */
     character: ClipCharacterSchema.optional(),
+    /** Set only when the beat names its cast: every character in frame, in `inFrame` order. */
+    cast: z.array(ClipCastMemberSchema).min(1).max(MAX_IN_FRAME).optional(),
     product: SpecProductSchema.optional(),
     /** The clip's shape: the content piece's format (its still already has it). */
     format: ContentFormatSchema.default("9:16"),
+    /**
+     * `true` on a Microdrama episode's clip (A51), set by `generate_clip` for an episode and for
+     * nothing else; carried into each segment of a chain. Absent on every other piece's spec.
+     */
+    episode: z.literal(true).optional(),
   })
   .strict();
 
-/** A line read in the creator's voice: every speech model reads the words as they are. */
-const SpeechSpecSchema = z.object({ kind: z.literal("speech"), line: text(300) }).strict();
+/**
+ * A line read in the creator's voice: every speech model reads the words as they are. In an episode
+ * (A48) a talking beat's read also names its speaker, so a read or a card made for another speaker
+ * is told apart from one for the beat as it is now; left out everywhere else.
+ */
+/**
+ * The voice a beat's read is made in (A53): the hosted voice by provider, id, and label, or a clone
+ * of a voice sample by its asset id. Set on an episode's reads only.
+ */
+export const ReadVoiceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("hosted"), provider: z.string().min(1).max(40), id: z.string().min(1).max(200), label: text(120) }).strict(),
+  z
+    .object({
+      kind: z.literal("sample"),
+      assetId: IdSchema,
+      /**
+       * The hosted voice this clone stands in for (A58): set when the speaker had a hosted voice and
+       * the read cloned the voice sample in its place (the hosted voice could not run here, or a
+       * cloning recipe was picked). Absent on a clone made while the speaker had no hosted voice.
+       */
+      standsInFor: z.object({ provider: z.string().min(1).max(40), id: z.string().min(1).max(200), label: text(120) }).strict().optional(),
+    })
+    .strict(),
+]);
+
+const SpeechSpecSchema = z.object({ kind: z.literal("speech"), line: text(300), speakerId: IdSchema.optional(), voice: ReadVoiceSchema.optional() }).strict();
+
+/** One line of a script as a recording speaks it: the beat it belongs to and its words. */
+const SpokenLineSchema = z.object({ beatIndex: z.number().int().positive(), text: text(300) }).strict();
+
+/**
+ * The recording's read (A40): every line of the content piece, in beat order, read once in one
+ * voice, each line its own paragraph so the voice pauses between them. A recording made from an
+ * approved read follows it (A41), so the lines are kept to tell a read made from older lines.
+ */
+const ReadSpecSchema = z.object({ kind: z.literal("read"), lines: z.array(SpokenLineSchema).min(1).max(8) }).strict();
 
 /**
  * The full talking take for a take-then-cutaways Ad: one continuous clip from the opening still
@@ -127,7 +199,7 @@ const TakeSpecSchema = z
     /** What the opening still shows (the first talking beat's visual). */
     visual: text(400),
     setting: z.string().trim().max(200).default(""),
-    lines: z.array(z.object({ beatIndex: z.number().int().positive(), text: text(300) }).strict()).min(1).max(8),
+    lines: z.array(SpokenLineSchema).min(1).max(8),
     durationSeconds: z.number().positive().max(60),
     character: ClipCharacterSchema.optional(),
     product: SpecProductSchema.optional(),
@@ -156,6 +228,7 @@ export const ShotSpecSchema = z.discriminatedUnion("kind", [
   RefineSpecSchema,
   ClipSpecSchema,
   SpeechSpecSchema,
+  ReadSpecSchema,
   TakeSpecSchema,
   TranscriptSpecSchema,
   FreeSpecSchema,
@@ -171,6 +244,8 @@ export type StillSpec = z.infer<typeof StillSpecSchema>;
 export type RefineSpec = z.infer<typeof RefineSpecSchema>;
 export type ClipSpec = z.infer<typeof ClipSpecSchema>;
 export type SpeechSpec = z.infer<typeof SpeechSpecSchema>;
+export type ReadSpec = z.infer<typeof ReadSpecSchema>;
+export type SpokenLine = z.infer<typeof SpokenLineSchema>;
 export type TakeSpec = z.infer<typeof TakeSpecSchema>;
 export type TranscriptSpec = z.infer<typeof TranscriptSpecSchema>;
 

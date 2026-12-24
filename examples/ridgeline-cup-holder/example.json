@@ -1,0 +1,241 @@
+{
+  "schemaVersion": 1,
+  "id": "ridgeline-cup-holder",
+  "status": "published",
+  "title": "Ridgeline bottle, left it in the car",
+  "summary": "Avery Lane says she used to leave her water in the car all day, the bottle goes into the cup holder, she says it was still cold a day later, and it ends on the dishwasher rack. Four beats, 17 seconds, made on open-weight models on Comfy Cloud from an empty Library. The creator and the product are invented.",
+  "appId": "ugc-creator",
+  "mode": "full",
+  "brief": {
+    "productSummary": "Ridgeline 32 oz insulated bottle: keeps drinks cold 24 hours, fits a car cup holder, dishwasher safe",
+    "audience": "Commuters who leave a drink in the car all day",
+    "platforms": [
+      "TikTok",
+      "Instagram Reels",
+      "YouTube Shorts"
+    ],
+    "tone": "Warm and direct, like a friend recommending it"
+  },
+  "recipes": [
+    {
+      "step": "face",
+      "capability": "text_to_image",
+      "recipeId": "z-image-turbo-t2i",
+      "backend": "Comfy Cloud",
+      "note": "Four candidates from the bible's visual core; one locked."
+    },
+    {
+      "step": "body",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-1ref",
+      "backend": "Comfy Cloud",
+      "note": "Two candidates from the locked face, in athleticwear."
+    },
+    {
+      "step": "reference sheet",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-2ref",
+      "backend": "Comfy Cloud",
+      "note": "One sheet from the face and body, in the project wardrobe."
+    },
+    {
+      "step": "product photo",
+      "capability": "text_to_image",
+      "recipeId": "z-image-turbo-t2i",
+      "backend": "Comfy Cloud",
+      "note": "Two candidates from the product's appearance line; one kept on the product card."
+    },
+    {
+      "step": "stills, talking beats",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-2ref",
+      "backend": "Comfy Cloud",
+      "note": "Beats 1 and 3: the reference sheet and the product photo, two candidates each."
+    },
+    {
+      "step": "stills, b-roll beats",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-1ref",
+      "backend": "Comfy Cloud",
+      "note": "Beats 2 and 4: the product photo, two candidates each. The same recipe made the text-guided edit that took a camera out of beat 3's still."
+    },
+    {
+      "step": "clips",
+      "capability": "image_to_video",
+      "recipeId": "ltx-2.5-i2v",
+      "backend": "Comfy Cloud",
+      "note": "One clip per beat from its approved still, with sound; the talking beats speak their lines. Beat 3 took two tries."
+    },
+    {
+      "step": "voice-overs",
+      "capability": "text_to_speech",
+      "recipeId": "chatterbox-turbo-tts",
+      "backend": "Comfy Cloud",
+      "note": "Beats 2 and 4, read in a voice cloned from beat 1's clip. The export after them is local ffmpeg assembly, so no recipe runs."
+    }
+  ],
+  "library": {
+    "characters": [
+      {
+        "key": "avery-lane",
+        "wardrobe": "Olive utility jacket over a white tee",
+        "bible": {
+          "name": "Avery Lane",
+          "ageRange": "early 30s",
+          "look": {
+            "face": "Warm oval face with light freckles across the nose",
+            "hair": "Dark shoulder-length hair, usually tied back",
+            "skin": "Light olive with natural texture",
+            "eyes": "Hazel",
+            "distinguishingDetails": "Small silver hoop earrings"
+          },
+          "build": "Average height, athletic and relaxed",
+          "wardrobeDefaults": [
+            "Olive utility jacket over a white tee",
+            "Oatmeal knit sweater and jeans"
+          ],
+          "voice": {
+            "style": "Speaks like a friend recommending something, never hype",
+            "pace": "Unhurried with natural pauses",
+            "phrasesUsed": [
+              "Honestly",
+              "I checked"
+            ],
+            "phrasesAvoided": [
+              "You won't believe"
+            ]
+          },
+          "vibe": [
+            "warm",
+            "direct",
+            "grounded"
+          ],
+          "backstory": "Commutes forty minutes each way and tries things before she talks about them.",
+          "boundaries": [
+            "No claims about health outcomes",
+            "No competitor names"
+          ],
+          "visualCore": "Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings."
+        }
+      }
+    ],
+    "products": [
+      {
+        "key": "ridgeline-32",
+        "product": {
+          "name": "Ridgeline 32 oz insulated bottle",
+          "appearance": "a matte dark green steel bottle with a black screw cap",
+          "link": "https://example.com/ridgeline",
+          "allowedClaims": [
+            "Keeps drinks cold 24 hours",
+            "Fits a car cup holder",
+            "Dishwasher safe"
+          ]
+        }
+      }
+    ],
+    "sets": [
+      {
+        "key": "kitchen-counter",
+        "set": {
+          "name": "Bright kitchen counter",
+          "notes": "A bright kitchen counter by a window, morning light, light wood and white tile."
+        }
+      }
+    ]
+  },
+  "cost": {
+    "balanceBeforeCredits": 3239,
+    "balanceAfterCredits": 3178,
+    "credits": 61,
+    "usd": 0.29,
+    "measuredOn": "2026-12-20",
+    "verificationRow": "2026-12-20 13:21, gallery example ridgeline-cup-holder"
+  },
+  "outputs": [
+    {
+      "kind": "export",
+      "file": "ridgeline-cup-holder.mp4",
+      "caption": "The finished ad: four beats, 17 seconds, captions burned in",
+      "sha256": "847be37a1c79fb02a14f1e977f359417e4a4eb002542f22c922363c6fd5f8f63",
+      "width": 1080,
+      "height": 1920,
+      "durationSeconds": 17.17
+    },
+    {
+      "kind": "face",
+      "file": "face.jpg",
+      "caption": "The locked face, chosen from four candidates",
+      "sha256": "f75cccd5484399551ac7d64a8eddcb93efafb6ee08169fa103abd23810d5bf41",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "kind": "body",
+      "file": "body.jpg",
+      "caption": "The body reference in athleticwear, from the locked face",
+      "sha256": "5267e4a4f34b42fae06ba409b23b4190deb8572e9e85f5c3a7704b02e790b8ae",
+      "width": 586,
+      "height": 1024
+    },
+    {
+      "kind": "sheet",
+      "file": "sheet.jpg",
+      "caption": "The reference sheet in the project wardrobe",
+      "sha256": "b5ca71e6bf6197ac307edeae2ac6623928917f8c5360f5ca03dcc2e1e0ebb33b",
+      "width": 1024,
+      "height": 586
+    },
+    {
+      "kind": "product",
+      "file": "product.jpg",
+      "caption": "The product photo made from the appearance line",
+      "sha256": "9a9a092727b63ecc62a3ba16a0359ef432b31a913f361c211546187d33a15092",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-1.jpg",
+      "caption": "Beat 1 start frame: in the car",
+      "sha256": "5d2b58d4326f4e8161d6832291a098f8e3f2c04c395c1088383721d9b4072f84",
+      "width": 586,
+      "height": 1024
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-2.jpg",
+      "caption": "Beat 2 start frame: the cup holder",
+      "sha256": "1eb1b633be17b6635ede6f778f1a9cb3be2cfd523eb1abd8a20a6cc49a459608",
+      "width": 586,
+      "height": 1024
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-3.jpg",
+      "caption": "Beat 3 start frame, after a text-guided edit removed a camera",
+      "sha256": "63c876f1c406aeb12a9978f5f22e6dc2d4f913db17d0efd4dd7a692e31d4215b",
+      "width": 586,
+      "height": 1024
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-4.jpg",
+      "caption": "Beat 4 start frame: the dishwasher rack",
+      "sha256": "7f4e2668eb4cc00b6ae2a8690d3c4ae91471e4430163197082ff85e2ab8fa111",
+      "width": 586,
+      "height": 1024
+    }
+  ],
+  "flaws": [
+    "Her bible says her hair is tied back; every shot shows a loose bob, set by the face candidate that was chosen.",
+    "Beats 1 and 3 each end with about two seconds of silent smiling after the line. In beat 3 the focus moves to the bottle and her face blurs.",
+    "The bottle changes between shots: a smooth cap in the car, a ribbed one in the kitchen, and it looks larger in the cup holder than in her hand. With no handle or logo it reads as a generic bottle.",
+    "The product photo is not the bottle alone: the corner of a dark phone sits at the bottom right and a brass-colored object at the right edge.",
+    "Clips are generated at 576 x 1024 and scaled up to 1080 x 1920 in the export, so faces are soft.",
+    "The two talking beats are separate clips, each with its own generated voice, and the voice-overs are cloned from beat 1. A transcription found all 35 scripted words in order; nobody has listened for whether the voices match.",
+    "Not everything worked the first time: both first stills for beat 3 showed a camera on a tripod, and the first clip for beat 3 aged her face within its five seconds. An edit and a second take fixed them.",
+    "The reference sheet gives her olive trousers that nobody asked for, and her hair differs between its close-up and its full-body panels."
+  ],
+  "madeBy": "An agent driving the studio's tools with the maintainer's approval; Comfy Cloud, credits only."
+}

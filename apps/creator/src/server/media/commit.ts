@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import { capabilityMedia } from "@creator-lab/core/catalog";
 import { type Asset, type AssetKind, type AssetMime, AssetSchema, type AudioMetadata, type VideoMetadata, extensionFor, isAudioMime } from "@creator-lab/core/domain/asset";
 import { MediaPathSchema } from "@creator-lab/core/domain/common";
-import { addCandidates, addTakeCandidates } from "@creator-lab/core/domain/content";
+import { addCandidates, addReadCandidates, addTakeCandidates } from "@creator-lab/core/domain/content";
 import { addPieceCandidates } from "@creator-lab/core/domain/piece";
 import { fail } from "@creator-lab/core/domain/failure";
 import { type GenerationTarget, type Job, type RetrievedFile, advanceJob, isTerminal } from "@creator-lab/core/domain/job";
@@ -50,9 +50,10 @@ export function attachToTarget(store: Store, target: GenerationTarget, assetIds:
     return;
   }
   if (target.kind === "take") {
-    // A transcript is found from the take it was made from (its provenance), so only takes attach.
+    // A transcript is found from the take it was made from (its provenance), so only takes and reads attach.
     const content = store.content.get(target.contentId);
     if (content && target.slot === "clip") store.content.update(addTakeCandidates(content, assetIds, now));
+    if (content && target.slot === "read") store.content.update(addReadCandidates(content, assetIds, now));
     return;
   }
   if (target.kind !== "shot") return;

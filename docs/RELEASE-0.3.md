@@ -22,7 +22,7 @@ A second assembly strategy on the Export tab, beside the per-beat export. The Ad
 
 ### Video Studio and Shorts (item 13, F14)
 
-- The Video Studio App (`packages/content-video`) makes a Video: 16:9, 1920 x 1080, up to 64 beats and 600 seconds. The Ad keeps its eight beats. Beats gain an optional section title (a chapter), and intro, point, and outro as purposes. With three or more chapters of at least 10 seconds each, the export record keeps YouTube chapter lines; otherwise none. The assistant works outline first, then the beats a chapter at a time.
+- The Video Studio App (`packages/content-video`) makes a Video: 16:9, 1920 x 1080, up to 64 beats and 600 seconds. The Ad keeps its eight beats. Beats gain an optional section title (a chapter), and intro, point, and outro as purposes. With three or more chapters of at least 10 seconds each, the export record keeps YouTube chapter lines; otherwise none. The assistant shows an outline, waits for an OK, then writes and saves the whole script in one turn; it goes chapter by chapter only when asked or past about 30 beats, and then `save_script` appends (`mode` `append`, or `replace_from` to revise the end), so a long script never resends earlier beats.
 - Long exports render in groups of eight beats with the existing filter graph, then the groups are joined with stream copy. The 9:16 filter graph is unchanged, byte for byte, and the render timeout is the longer of 600 seconds and four times the length.
 - A Short is a second content piece in the same project as its Video, marked with the Video, the script version, the beats, and each beat's path. It is vertical, up to 12 beats and 60 seconds. Two new roster tools, `derive_short` and `set_reframe` (39 roster tools in all); neither spends.
   - Reframe: the Video's approved clip is cropped to 9:16 at export, centered on the subject found in the approved still. Free; softer than the original (a 9:16 crop of an LTX clip is 324 x 576, enlarged about 3.3 times).
@@ -32,6 +32,11 @@ A second assembly strategy on the Export tab, beside the per-beat export. The Ad
 - The Shorts tab picks the Video, the beats, and a path for each beat, with a focus slider on each reframed beat after creation; the Shots tab groups a long piece by chapter; the Script tab shows the total against 600 s and 64 beats; and the Export tab shows the format, plays 16:9 in a 16:9 frame, and has a Copy chapters button. The chat's empty-state hint follows the content type (the Ad's is unchanged; Video and Social Post have their own).
 - No migration: pieces saved before this release parse unchanged as vertical Ads.
 - Offline acceptance in `tests/domain-video.test.ts`, `tests/tools-shorts.test.ts`, `tests/assembly-format.test.ts`, `tests/catalog-aspect.test.ts`, `tests/catalog-upscale.test.ts`, `tests/prompts-format.test.ts`, and the Video Studio evals; the acceptance smoke makes a Video and a Short with the mock executor and checks both files with ffprobe.
+
+### Notifications and the assistant
+
+- Toasts: a finished generation, a document or plan the assistant wrote (script, brief, bible, product card, shot plan, Short, edit list), and a proposal waiting for approval each get a toast that says what happened and links to where it landed. Following the link selects the piece and scrolls to the beat. Toasts sit top center below the workspace tabs, collapse to a small pill after 8 seconds, and stay until opened or dismissed; while the browser tab is hidden, the page title counts them.
+- The assistant no longer goes quiet on long replies: its output cap is 16,384 tokens (it was 4,096, and a long `save_script` could stop mid-call with no reply shown). A reply cut off mid tool call is retried once at twice the cap; if it is cut off again, the chat says so.
 
 ## Known limits
 

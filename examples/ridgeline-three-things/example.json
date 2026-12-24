@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 1,
+  "id": "ridgeline-three-things",
+  "status": "published",
+  "title": "Ridgeline bottle, three things",
+  "summary": "Avery Lane lists three things she likes about the bottle in one continuous 15-second recording, and b-roll of the ice and the cup holder covers the two middle lines while her voice carries on. Built as a recording with cutaways: a chained recording, a transcript with word times, and an edit list drafted from it. The creator and the product are invented.",
+  "appId": "ugc-creator",
+  "mode": "full",
+  "brief": {
+    "productSummary": "Ridgeline 32 oz insulated bottle: keeps drinks cold 24 hours, fits a car cup holder, dishwasher safe",
+    "audience": "People who carry one bottle all day",
+    "platforms": [
+      "TikTok",
+      "Instagram Reels",
+      "YouTube Shorts"
+    ],
+    "tone": "Quick and friendly, a list of three"
+  },
+  "recipes": [
+    {
+      "step": "reference sheet",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-2ref",
+      "backend": "Comfy Cloud",
+      "note": "One sheet from the Library face and body, in the project wardrobe."
+    },
+    {
+      "step": "stills, talking beats",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-2ref",
+      "backend": "Comfy Cloud",
+      "note": "Beats 1 and 4: the sheet and the product photo, two candidates each. Only beat 1's frame is used: the recording starts from it."
+    },
+    {
+      "step": "stills, b-roll beats",
+      "capability": "image_edit",
+      "recipeId": "qwen-image-edit-2511-1ref",
+      "backend": "Comfy Cloud",
+      "note": "Beats 2 and 3: the product photo, two candidates each. The same recipe made the two text-guided edits of beat 1's frame."
+    },
+    {
+      "step": "recording",
+      "capability": "image_to_video",
+      "recipeId": "ltx-2.5-i2v",
+      "backend": "Comfy Cloud",
+      "note": "The whole script as one clip from beat 1's frame: four chained segments of 4.19 s, each started from the end of the one before, joined with 0.25 s crossfades. Made twice."
+    },
+    {
+      "step": "transcript",
+      "capability": "speech_to_text",
+      "recipeId": "fish-audio-transcribe-2-pro",
+      "backend": "Comfy Cloud",
+      "note": "The recording's words with their times: all 28 heard. The edit list is drafted from it, and neither the draft nor the export runs a recipe."
+    },
+    {
+      "step": "b-roll clips",
+      "capability": "image_to_video",
+      "recipeId": "ltx-2.5-i2v",
+      "backend": "Comfy Cloud",
+      "note": "Beats 2 and 3 from their stills. Only their picture is used, in the windows where their lines are heard."
+    }
+  ],
+  "library": {
+    "characters": [
+      {
+        "key": "avery-lane",
+        "wardrobe": "Olive utility jacket over a white tee",
+        "bible": {
+          "name": "Avery Lane",
+          "ageRange": "early 30s",
+          "look": {
+            "face": "Warm oval face with light freckles across the nose",
+            "hair": "Dark shoulder-length hair, usually tied back",
+            "skin": "Light olive with natural texture",
+            "eyes": "Hazel",
+            "distinguishingDetails": "Small silver hoop earrings"
+          },
+          "build": "Average height, athletic and relaxed",
+          "wardrobeDefaults": [
+            "Olive utility jacket over a white tee",
+            "Oatmeal knit sweater and jeans"
+          ],
+          "voice": {
+            "style": "Speaks like a friend recommending something, never hype",
+            "pace": "Unhurried with natural pauses",
+            "phrasesUsed": [
+              "Honestly",
+              "I checked"
+            ],
+            "phrasesAvoided": [
+              "You won't believe"
+            ]
+          },
+          "vibe": [
+            "warm",
+            "direct",
+            "grounded"
+          ],
+          "backstory": "Commutes forty minutes each way and tries things before she talks about them.",
+          "boundaries": [
+            "No claims about health outcomes",
+            "No competitor names"
+          ],
+          "visualCore": "Avery Lane, a woman in her early 30s with a warm oval face, light freckles, hazel eyes, dark shoulder-length hair tied back, and small silver hoop earrings."
+        }
+      }
+    ],
+    "products": [
+      {
+        "key": "ridgeline-32",
+        "product": {
+          "name": "Ridgeline 32 oz insulated bottle",
+          "appearance": "a matte dark green steel bottle with a black screw cap",
+          "link": "https://example.com/ridgeline",
+          "allowedClaims": [
+            "Keeps drinks cold 24 hours",
+            "Fits a car cup holder",
+            "Dishwasher safe"
+          ]
+        }
+      }
+    ],
+    "sets": [
+      {
+        "key": "kitchen-counter",
+        "set": {
+          "name": "Bright kitchen counter",
+          "notes": "A bright kitchen counter by a window, morning light, light wood and white tile."
+        }
+      }
+    ]
+  },
+  "cost": {
+    "balanceBeforeCredits": 2939,
+    "balanceAfterCredits": 2848,
+    "credits": 91,
+    "usd": 0.43,
+    "measuredOn": "2026-12-21",
+    "verificationRow": "2026-12-21 10:14, item 12 acceptance and gallery example ridgeline-three-things"
+  },
+  "outputs": [
+    {
+      "kind": "export",
+      "file": "ridgeline-three-things.mp4",
+      "caption": "The finished ad: one 15-second recording, with b-roll over the two middle lines and captions at the times the transcript gave",
+      "sha256": "1b1415dd1f3ffde0a3d6ef99c25dacb7013643d97f67a0a9e249206ccb21bde5",
+      "width": 1080,
+      "height": 1920,
+      "durationSeconds": 15.42
+    },
+    {
+      "kind": "clip",
+      "file": "recording.mp4",
+      "caption": "The recording under the cutaways: four chained segments, 576x1024, as made. The export keeps its sound untouched",
+      "sha256": "23c53d5d6c9af60abbf156b3ced43f490a9aeeaebfe1e43033b7d3df114b158a",
+      "width": 576,
+      "height": 1024,
+      "durationSeconds": 15.42
+    },
+    {
+      "kind": "sheet",
+      "file": "sheet.jpg",
+      "caption": "The reference sheet for this project, from the Library face and body in the project wardrobe",
+      "sha256": "43a04c5355d713a65e8efd3e037548aeeca7b21506eeb9d0c38b196a03a99af5",
+      "width": 1024,
+      "height": 586
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-1-before.jpg",
+      "caption": "Beat 1 as first made: a phone in her hand and a phone on a tripod that nobody asked for",
+      "sha256": "51ce207b6629abd3feef30f37996fd3eba46aec03f4c1b3cde9647865f21f2ce",
+      "width": 586,
+      "height": 1024
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-1.jpg",
+      "caption": "Beat 1 start frame after two text-guided edits: the phone and tripod removed, the bottle stood on the counter",
+      "sha256": "ecd73e27a81317b66dce6e5c54acdbb9e5a5cc91ef0cca4b7e62fb047497b5d7",
+      "width": 586,
+      "height": 1024
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-2.jpg",
+      "caption": "Beat 2 start frame, b-roll: ice into the open bottle",
+      "sha256": "9cf832a778211c91b62903596df25dc4f62891f7b0bcb53b8ee21614f6ff701d",
+      "width": 586,
+      "height": 1024
+    },
+    {
+      "kind": "still",
+      "file": "still-beat-3.jpg",
+      "caption": "Beat 3 start frame, b-roll: the cup holder",
+      "sha256": "def4bc7912091c23cbda92da35028098041beb32238bf1e145a0b43144764feb",
+      "width": 586,
+      "height": 1024
+    }
+  ],
+  "flaws": [
+    "It is slow: each line takes about two seconds and about two seconds of silence follow it. The recording is four chained four-second segments and each one says a single short line.",
+    "The recording is four separate runs joined end to end, each with its own generated voice. Measured, her last line is about 7 dB quieter than her first and the pitch moves from line to line. Nobody has listened to it; expect the voice to change at the joins.",
+    "The stitcher reported a gap and a click in the sound at each of the three joins (3.9, 7.7, and 11.5 s). They fall in the pauses and measure very quiet, and the b-roll hides the joins in the picture.",
+    "The pauses have no room tone: between lines the sound drops to digital silence, which no real room does.",
+    "After the first line the focus stays on the bottle she holds out, so her face is soft for the rest of the recording, most of all in the last four seconds.",
+    "As she lifts the bottle, about one second in, a small red smear shows beside her thumb for a few frames.",
+    "The bottle is a lighter green in the recording than in the two cutaways, and both cutaways push in until the bottle fills the frame.",
+    "This is the second recording. In the first she held the bottle up from the first frame and the lines were shared out badly across the segments (one segment was asked to say \"One,\" and stop). The script and the opening frame were changed and it was made again; both are in the cost.",
+    "The opening frame first showed a phone in her hand and a second phone on a tripod. One text-guided edit removed them and another stood the bottle on the counter.",
+    "The recording is 576x1024, enlarged to 1080x1920 in the export, so it is soft at full size.",
+    "Sound not listened to by a person. A transcription heard all 28 words in order."
+  ],
+  "madeBy": "An agent driving the studio's tools with the maintainer's approval; Comfy Cloud, credits only."
+}

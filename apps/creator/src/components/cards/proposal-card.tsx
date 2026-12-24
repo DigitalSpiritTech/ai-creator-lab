@@ -23,11 +23,12 @@ import { Notice } from "@/components/shell/page-header";
 import { Badge } from "@creator-lab/ui/badge";
 import { Button } from "@creator-lab/ui/button";
 import { Textarea } from "@creator-lab/ui/textarea";
-import { callTool, errorMessage, rerenderProposal, submitProposal } from "@/lib/client/api";
-import { CAPABILITY_LABELS, budgetBlock, describeBudgetBlock, describeEstimate, describeSpendWarning, describeTarget, summarizeSubmit } from "@/lib/client/format";
+import { type RecipeOptionsQuery, callTool, errorMessage, rerenderProposal, submitProposal } from "@/lib/client/api";
+import { CAPABILITY_LABELS, budgetBlock, describeBudgetBlock, describeEstimate, describeProposalTarget, describeSpendWarning, summarizeSubmit } from "@/lib/client/format";
 import type { GenerationProposal, SubmitResult } from "@/lib/client/types";
 import { proposalCardId } from "@/lib/client/tool-toasts";
 import { ratioNote } from "@/lib/client/video";
+import { plain } from "@/lib/client/plain";
 import { EDITED_PROMPT_LIMIT } from "@creator-lab/core/domain/shot-spec";
 import type { BudgetCrossing, SpendWarning } from "@creator-lab/core/domain/spend";
 
@@ -77,6 +78,53 @@ export function imageReferences(proposal: Pick<GenerationProposal, "references" 
   return proposal.references.filter((reference) => reference.role !== "voice" && !isClip(reference, proposal.capability)).length;
 }
 
+/**
+ * What the card's recipe menu asks: the step, and for a voice-over the sample or the hosted voice
+ * (`slots.voiceId`) each recipe is checked against, so a cloning recipe is not listed as fitting a
+ * read in a hosted voice and then refused on selection.
+ */
+export function recipeOptionsQuery(proposal: Pick<GenerationProposal, "capability" | "references" | "aspectRatio" | "slots">): RecipeOptionsQuery {
+  // A voice-over's one reference is its sample, whatever role it was pinned with.
+  const sample = proposal.capability === "text_to_speech" ? (proposal.references.find((reference) => reference.role === "voice") ?? proposal.references[0]) : undefined;
+  const voiceId = proposal.capability === "text_to_speech" ? String(proposal.slots?.voiceId ?? "").trim() : "";
+  return {
+    capability: proposal.capability,
+    references: imageReferences(proposal),
+    ...(proposal.aspectRatio ? { aspectRatio: proposal.aspectRatio } : {}),
+    ...(sample ? { voiceAssetId: sample.assetId } : {}),
+    ...(sample && String(proposal.slots?.refText ?? "").trim() ? { refTextGiven: true } : {}),
+    ...(voiceId ? { voiceId } : {}),
+  };
+}
+
+/**
+ * Spec kinds sent unchanged to every model: a hand-written prompt, a line to speak, the read (the
+ * script's lines, each its own paragraph), and a transcription's vocabulary. No model's style can be
+ * claimed for them.
+ */
+const SENT_AS_WRITTEN = new Set(["free", "speech", "read", "transcript"]);
+
+/** The note beside the card's prompt: "Sent as written", or the model style it was written in. */
+export function promptNote(proposal: Pick<GenerationProposal, "spec" | "promptStyle">): string | null {
+  return proposal.spec && SENT_AS_WRITTEN.has(proposal.spec.kind) ? "Sent as written" : styleNote(proposal.promptStyle);
+}
+
+/**
+ * The beat an episode's read card says (D30, after A58): a read of a beat's line, or an off-screen
+ * voice-over, says the line as the script has it, and the server refuses a card whose words were
+ * edited. Null for every other card, and when the card's piece is not known to be an episode.
+ */
+export function episodeReadBeat(proposal: Pick<GenerationProposal, "spec" | "target">, contents: readonly { id: string; type: string }[] | undefined): number | null {
+  const { spec, target } = proposal;
+  if (spec?.kind !== "speech" || target?.kind !== "shot" || target.slot !== "voice") return null;
+  return contents?.find((content) => content.id === target.contentId)?.type === "episode" ? target.beatIndex : null;
+}
+
+/** What an episode's read card says under its words, in place of the editor. */
+export function scriptWordsNote(beatIndex: number): string {
+  return `These are beat ${beatIndex}'s words in the script. To change them, change the line on the Script tab, then make the read again.`;
+}
+
 export function ProposalCard({ proposal: initialProposal, autoApprove = false, onSubmitted, initial, onDecided }: ProposalCardProps) {
   const project = useContext(ProjectContext);
   const [proposal, setProposal] = useState(initialProposal);
@@ -98,13 +146,15 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
     reported.current = true;
     onDecided?.();
   }, [decided, onDecided]);
-  const edited = draft.trim() !== proposal.prompt.trim();
+  // An episode's read says its line as the script has it: its words are not edited on the card (A58).
+  const scriptBeat = episodeReadBeat(proposal, project?.view.contents);
+  const edited = scriptBeat === null && draft.trim() !== proposal.prompt.trim();
   const draftTooLong = draft.trim().length > EDITED_PROMPT_LIMIT;
   const draftEmpty = draft.trim().length === 0;
   const optionsWanted = !autoApprove && !initial && (pending || gate.state === "submitted");
   const { view: options, error: optionsError } = useRecipeOptions(
     project ? proposal.projectId : undefined,
-    { capability: proposal.capability, references: imageReferences(proposal), ...(proposal.aspectRatio ? { aspectRatio: proposal.aspectRatio } : {}) },
+    recipeOptionsQuery(proposal),
     optionsWanted,
   );
   const current = options?.options.find((option) => option.id === proposal.recipeId);
@@ -145,7 +195,9 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
       // or failed submission leaves no preference behind.
       if (scope === "project") await savePreference();
     } catch (cause) {
-      setGate({ state: "error", message: errorMessage(cause) });
+      // An episode card's refusal names the next tool call for the assistant; a person gets the words.
+      const episodeCard = proposal.target?.kind === "shot" && project?.view.contents.find((content) => content.id === (proposal.target as { contentId: string }).contentId)?.type === "episode";
+      setGate({ state: "error", message: episodeCard ? plain(errorMessage(cause)) : errorMessage(cause) });
     }
   }
 
@@ -205,7 +257,7 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
 
   const summary = gate.state === "submitted" ? summarizeSubmit(gate.results) : null;
   const budgetNotice = gate.state === "submitted" ? describeSpendWarning(warning, null) : null;
-  const written = styleNote(proposal.promptStyle);
+  const written = promptNote(proposal);
   const canPick = pending && !!project && optionsWanted;
 
   return (
@@ -213,7 +265,7 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 font-medium">
           <Sparkles className="size-4 text-primary" aria-hidden />
-          {describeTarget(proposal.target)}
+          {describeProposalTarget(proposal)}
         </div>
         <Badge variant="secondary">{CAPABILITY_LABELS[proposal.capability]}</Badge>
       </div>
@@ -272,7 +324,12 @@ export function ProposalCard({ proposal: initialProposal, autoApprove = false, o
           Prompt{written ? ` · ${written}` : ""}
           {edited ? " · edited" : ""}
         </summary>
-        {pending ? (
+        {pending && scriptBeat !== null ? (
+          <div className="mt-1 space-y-1" data-testid="script-words">
+            <p className="whitespace-pre-wrap">{proposal.prompt}</p>
+            <p className="text-muted-foreground">{scriptWordsNote(scriptBeat)}</p>
+          </div>
+        ) : pending ? (
           <div className="mt-1 space-y-1">
             <Textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={6} aria-label="Prompt" className="text-xs" aria-invalid={draftTooLong || draftEmpty} />
             <div className="flex items-center justify-between gap-2 text-muted-foreground">

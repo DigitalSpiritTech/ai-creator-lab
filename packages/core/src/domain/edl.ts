@@ -33,6 +33,28 @@ const EPSILON = 1e-6;
 const SecondsSchema = z.number().nonnegative().max(LONGEST_FILE_SECONDS);
 const ms = (seconds: number) => Math.round(seconds * 1000) / 1000;
 
+/**
+ * The latest time a list stores: the recording's length rounded down to the millisecond. A recording
+ * is a whole number of frames, so its length is rarely a whole number of milliseconds (370 frames
+ * at 24 fps is 15.416667 s, whose last millisecond is 15.416). Less than a millisecond short of the
+ * end is the same frame at any common frame rate, so a window or caption ending here ends with the file.
+ */
+export function recordingEnd(durationSeconds: number): number {
+  return Math.floor(durationSeconds * 1000 + 1e-6) / 1000;
+}
+
+/**
+ * A time on the recording as the list stores it, the one rule every path uses (the draft, an edit,
+ * moving a window): rounded to the millisecond, and never rounded past the recording. A time that
+ * names the recording's end to the millisecond (at most its length rounded to the nearest
+ * millisecond, 15.417 for 15.416667 s) is the recording's end, `recordingEnd` (15.416). A later
+ * time is kept as it is, so the list's check refuses it as outside the recording.
+ */
+export function timeOnRecording(seconds: number, durationSeconds: number): number {
+  const time = ms(seconds);
+  return time <= ms(durationSeconds) ? Math.min(time, recordingEnd(durationSeconds)) : time;
+}
+
 /** The approved take the EDL cuts, pinned by hash. */
 export const EdlTakeSchema = z
   .object({ assetId: IdSchema, sha256: Sha256Schema, durationSeconds: z.number().positive().max(LONGEST_FILE_SECONDS) })
@@ -43,14 +65,15 @@ export type EdlTake = z.infer<typeof EdlTakeSchema>;
 export const EdlWindowSchema = z
   .object({ beatIndex: z.number().int().positive(), start: SecondsSchema, end: SecondsSchema })
   .strict()
-  .refine((window) => window.end - window.start >= EDL_MIN_WINDOW_SECONDS - EPSILON, `A window lasts at least ${EDL_MIN_WINDOW_SECONDS} s.`);
+  // Measured at the millisecond the list keeps, so a time given finer passes or fails here as it is saved.
+  .refine((window) => ms(window.end) - ms(window.start) >= EDL_MIN_WINDOW_SECONDS - EPSILON, `A window lasts at least ${EDL_MIN_WINDOW_SECONDS} s.`);
 export type EdlWindow = z.infer<typeof EdlWindowSchema>;
 
 /** A caption burned in from `start` to `end` on the take; at most two lines. */
 export const EdlCueSchema = z
   .object({ start: SecondsSchema, end: SecondsSchema, text: z.string().trim().min(1).max(80) })
   .strict()
-  .refine((cue) => cue.end > cue.start, "A caption ends after it starts.")
+  .refine((cue) => ms(cue.end) > ms(cue.start), "A caption ends after it starts.")
   .refine((cue) => cue.text.split("\n").filter((line) => line.trim()).length <= 2, "A caption is at most two lines.");
 export type EdlCue = z.infer<typeof EdlCueSchema>;
 
@@ -74,7 +97,7 @@ export const EdlSchema = z
   .superRefine((edl, context) => {
     const length = edl.take.durationSeconds + EPSILON;
     if (edl.windows.some((window) => window.end > length) || edl.captions.some((cue) => cue.end > length)) {
-      context.addIssue({ code: "custom", message: `Every window and caption ends inside the recording (${edl.take.durationSeconds} s).` });
+      context.addIssue({ code: "custom", message: `Every window and caption ends inside the recording, at ${recordingEnd(edl.take.durationSeconds)} s at the latest (it is ${ms(edl.take.durationSeconds)} s long).` });
     }
     if (!inOrder(edl.windows)) context.addIssue({ code: "custom", path: ["windows"], message: "Windows are in time order and do not overlap." });
     if (new Set(edl.windows.map((window) => window.beatIndex)).size !== edl.windows.length) {
@@ -105,14 +128,16 @@ function checkBeats(edl: Edl, beats: readonly Pick<Beat, "index" | "type">[]): v
 }
 
 /**
- * Parses an EDL with every time rounded to the millisecond and windows and captions sorted. A list
- * that breaks a rule (overlap, outside the take, too short) is refused with the rule, as "invalid".
+ * Parses an EDL with every time placed by `timeOnRecording` (to the millisecond, never past the
+ * recording) and windows and captions sorted. A list that breaks a rule (overlap, outside the
+ * take, too short) is refused with the rule, as "invalid".
  */
 export function normalizeEdl(input: EdlInput): Edl {
+  const at = (seconds: number) => timeOnRecording(seconds, input.take.durationSeconds);
   const result = EdlSchema.safeParse({
     ...input,
-    windows: byStart(input.windows.map((window) => ({ ...window, start: ms(window.start), end: ms(window.end) }))),
-    captions: byStart(input.captions.map((cue) => ({ ...cue, start: ms(cue.start), end: ms(cue.end) }))),
+    windows: byStart(input.windows.map((window) => ({ ...window, start: at(window.start), end: at(window.end) }))),
+    captions: byStart(input.captions.map((cue) => ({ ...cue, start: at(cue.start), end: at(cue.end) }))),
   });
   if (!result.success) fail("invalid", `The edit decision list was not saved: ${result.error.issues[0]?.message ?? "it is not valid"}`);
   return result.data;
@@ -134,16 +159,19 @@ export interface DraftEdlInput {
  */
 export function draftEdl({ script, take, transcript, transcriptAssetId }: DraftEdlInput): { edl: Edl; unplaced: number[] } {
   const alignment = alignBeats(script.beats, transcript);
+  // Every time goes through the list's one rule first, so the checks below see the times as saved.
+  const at = (seconds: number) => timeOnRecording(Math.min(seconds, take.durationSeconds), take.durationSeconds);
   const spans = alignment.spans.filter((span) => span.start < take.durationSeconds);
-  const until = (position: number) => Math.min(take.durationSeconds, spans[position + 1]?.start ?? take.durationSeconds);
+  const until = (position: number) => at(spans[position + 1]?.start ?? take.durationSeconds);
   const windows: EdlWindow[] = [];
   const captions: EdlCue[] = [];
   spans.forEach((span, position) => {
     const beat = script.beats[span.beatIndex - 1];
+    const start = at(span.start);
     const end = until(position);
-    if (beat.type !== "talking" && end - span.start >= EDL_MIN_WINDOW_SECONDS) windows.push({ beatIndex: beat.index, start: span.start, end });
+    if (beat.type !== "talking" && end - start >= EDL_MIN_WINDOW_SECONDS - EPSILON) windows.push({ beatIndex: beat.index, start, end });
     const text = beat.onScreenText.trim();
-    if (text && end > span.start) captions.push({ start: span.start, end, text });
+    if (text && end > start) captions.push({ start, end, text });
   });
   const placed = new Set(windows.map((window) => window.beatIndex));
   const unplaced = script.beats.filter((beat) => beat.type !== "talking" && !placed.has(beat.index)).map((beat) => beat.index);
@@ -151,7 +179,7 @@ export function draftEdl({ script, take, transcript, transcriptAssetId }: DraftE
     take,
     transcriptAssetId,
     scriptVersion: script.version,
-    beats: spans.map((span: BeatSpan) => ({ ...span, end: Math.min(span.end, take.durationSeconds) })).filter((span) => span.end > span.start),
+    beats: spans.map((span: BeatSpan) => ({ ...span, start: at(span.start), end: at(span.end) })).filter((span) => span.end > span.start),
     windows,
     captions,
   });
@@ -165,13 +193,22 @@ export function reviseEdl(edl: Edl, patch: EdlPatch, script: Pick<Script, "beats
   return next;
 }
 
-/** Moves one window by `seconds` (later when positive), keeping its length; refused when it would leave the take or overlap another. */
+/**
+ * Moves one window by `seconds` (later when positive), keeping its length; refused when it would
+ * leave the take or overlap another. Its end is placed by `timeOnRecording`, so a move that lands
+ * it on the recording's end to the millisecond ends it there (a window already there stays).
+ */
 export function shiftWindow(edl: Edl, beatIndex: number, seconds: number): Edl {
   const window = edl.windows.find((entry) => entry.beatIndex === beatIndex) ?? fail("not_found", `No window shows beat ${beatIndex}.`);
-  const moved = { ...window, start: ms(window.start + seconds), end: ms(window.end + seconds) };
+  // The end is placed by the rule and the start follows it, so the window keeps its length to the millisecond.
+  const by = ms(timeOnRecording(window.end + seconds, edl.take.durationSeconds) - window.end);
+  const moved = { ...window, start: ms(window.start + by), end: ms(window.end + by) };
   if (moved.start < 0 || moved.end > edl.take.durationSeconds + EPSILON) fail("invalid", `Moved by ${seconds} s, the window for beat ${beatIndex} would leave the recording.`);
   const result = EdlSchema.safeParse({ ...edl, windows: byStart(edl.windows.map((entry) => (entry.beatIndex === beatIndex ? moved : entry))) });
-  if (!result.success) fail("invalid", `Moved by ${seconds} s, the window for beat ${beatIndex} would overlap another window.`);
+  if (!result.success) {
+    const overlap = result.error.issues.some((issue) => issue.path[0] === "windows" && issue.path.length === 1);
+    fail("invalid", `Moved by ${seconds} s, the window for beat ${beatIndex} ${overlap ? "would overlap another window" : `is refused: ${(result.error.issues[0]?.message ?? "it is not valid").replace(/\.$/, "")}`}.`);
+  }
   return result.data;
 }
 

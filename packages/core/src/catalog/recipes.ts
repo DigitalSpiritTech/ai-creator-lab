@@ -26,6 +26,10 @@ export const RecipeLimitsSchema = z
     maxReferences: z.number().int().nonnegative().optional(),
     durations: z.array(z.number().positive()).optional(),
     fps: z.number().positive().optional(),
+    /** The voice sample must be longer than this many seconds, not merely as long (see `./voice`). */
+    voiceSampleOverSeconds: z.number().positive().max(30).optional(),
+    /** The model needs the words spoken in the voice sample (the `refText` slot), not only its sound. */
+    voiceSampleNeedsTranscript: z.boolean().optional(),
   })
   .default({});
 
@@ -108,6 +112,7 @@ export const VideoFieldSchema = z
   .strict();
 export type VideoField = z.infer<typeof VideoFieldSchema>;
 
+/** `binary`: the response body is the output itself (audio bytes from ElevenLabs or Fish Audio), not a document. */
 export const RouterOutputFamilySchema = z.enum(["gemini", "flux", "minimax", "wan", "kling", "seedance", "ltx", "openai", "pruna", "binary"]);
 export type RouterOutputFamily = z.infer<typeof RouterOutputFamilySchema>;
 
@@ -122,6 +127,12 @@ export const RouterFieldMapSchema = z
     sizeTier: FieldTargetsSchema.optional(),
     duration: FieldTargetsSchema.optional(),
     seed: FieldTargetsSchema.optional(),
+    /**
+     * Where a hosted voice's id goes (Fish Audio's `reference_id`), from the generation input's
+     * `slots.voiceId` (`VOICE_ID_SLOT`). A recipe with this target reads in that voice, takes no
+     * voice sample, and refuses a run without an id before any request (see `recipeVoiceInput`).
+     */
+    voiceId: FieldTargetsSchema.optional(),
     output: RouterOutputFamilySchema.optional(),
   })
   .strict();
@@ -140,6 +151,15 @@ export const RouterRecipeSchema = z.object({
    * by polling (https://docs.comfy.org/development/comfy-router/queue).
    */
   delivery: z.enum(["sync", "queued"]).optional(),
+  /**
+   * B34: set only on a job's recipe snapshot, at admission, when the expected reservation applied to
+   * that run (a range at a measured size tier): what the monthly budget counts for it. The job's
+   * own `reservedUsd` stays Router's worst case, which the operator ceiling counts. Never in the
+   * catalog and never taken from a client: the gate strips any it receives and sets it from the
+   * server's own estimate. A build before B34 strips the key (this schema is not strict) and counts
+   * the worst case on both sides. Reading is safe, but resubmitting across builds conflicts (TASKS B37).
+   */
+  admission: z.object({ budgetReservedUsd: z.number().nonnegative() }).strict().optional(),
 }).refine((recipe) => recipe.fieldMap.video?.encoding !== "url" || recipe.delivery === "queued", {
   // A sync replay rebuilds the body, and a new upload is a new signed URL under the same idempotency
   // key, which Router refuses (409), so a lost response would never converge. Only the queued path
@@ -147,6 +167,19 @@ export const RouterRecipeSchema = z.object({
   message: 'A Router recipe that sends its clip by URL (fieldMap.video.encoding "url") must use delivery "queued", so a resend reuses the saved body and its signed URL.',
   path: ["delivery"],
 });
+
+/** B34: a recipe without an admission record (the gate sets its own at admission; see `admission`). */
+export function withoutAdmission<T extends { kind: string }>(recipe: T): T {
+  if (recipe.kind !== "router" || !("admission" in recipe)) return recipe;
+  const { admission: _admission, ...rest } = recipe as T & { admission?: unknown };
+  void _admission;
+  return rest as T;
+}
+
+/** B34: a Router recipe snapshot recording what the monthly budget counts for this run. */
+export function withAdmission<T extends { kind: string }>(recipe: T, budgetReservedUsd: number): T {
+  return recipe.kind === "router" ? { ...recipe, admission: { budgetReservedUsd } } : recipe;
+}
 
 export const WorkflowRecipeSchema = z.object({
   ...commonFields,

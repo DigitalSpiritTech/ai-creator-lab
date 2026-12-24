@@ -2,7 +2,8 @@
  * Content pieces (the Ad, the Video, and Shorts cut from a Video), their shots, the cut, and export
  * records. A shot is one beat's production: still candidates and approval, then clip candidates and
  * approval. An Ad assembled take-then-cutaways also has a take (one continuous talking clip of the
- * whole script, with candidates and an approval like a shot's slot) and its edit decision list.
+ * whole script, with candidates and an approval like a shot's slot) and its edit decision list, and
+ * can have a read (every line read once in one voice, A40) that the take is made from (A41).
  * @packageDocumentation
  */
 import { z } from "zod";
@@ -18,7 +19,7 @@ import {
 } from "./common";
 import { type Edl, EdlCueSchema, EdlSchema, MAX_TAKE_SECONDS, TAKE_ROUNDING_SECONDS, syncEdlToScript } from "./edl";
 import { fail } from "./failure";
-import type { Script, ScriptChange } from "./script";
+import type { BeatPurpose, Script, ScriptChange } from "./script";
 
 /** `voice` holds the beat's voice-over audio; it stays empty on beats without a line. */
 export const SlotKindSchema = z.enum(["still", "clip", "voice"]);
@@ -41,42 +42,71 @@ export type Slot = z.infer<typeof SlotSchema>;
 
 /**
  * The kinds of content piece: the vertical Ad (UGC Creator), the horizontal Video (Video Studio, up
- * to about ten minutes), and the vertical Short cut from a Video in the same project.
+ * to about ten minutes), the vertical Short cut from a Video in the same project, and the vertical
+ * episode of a Microdrama series (one project is one series).
  */
-export const ContentPieceTypeSchema = z.enum(["ad", "video", "short"]);
+export const ContentPieceTypeSchema = z.enum(["ad", "video", "short", "episode"]);
 export type ContentPieceType = z.infer<typeof ContentPieceTypeSchema>;
 
 /** The most beats (and so shots) each kind of piece holds. */
-export const MAX_BEATS = { ad: 8, video: 64, short: 12 } as const satisfies Record<ContentPieceType, number>;
+export const MAX_BEATS = { ad: 8, video: 64, short: 12, episode: 32 } as const satisfies Record<ContentPieceType, number>;
 /** A Video's longest total length in seconds (about ten minutes). */
 export const MAX_VIDEO_SECONDS = 600;
 /** A Short's longest total length in seconds. */
 export const MAX_SHORT_SECONDS = 60;
+/** An episode's longest total length in seconds (three minutes). */
+export const MAX_EPISODE_SECONDS = 180;
+/** The highest episode number in a series. */
+export const MAX_EPISODES = 99;
 /** The longest total length per kind of piece; an Ad is bounded by its eight beats of up to 15 s. */
-export const MAX_SECONDS: Record<ContentPieceType, number | null> = { ad: null, video: MAX_VIDEO_SECONDS, short: MAX_SHORT_SECONDS };
+export const MAX_SECONDS: Record<ContentPieceType, number | null> = { ad: null, video: MAX_VIDEO_SECONDS, short: MAX_SHORT_SECONDS, episode: MAX_EPISODE_SECONDS };
 
 /** What each kind of piece is called in messages. */
-export const PIECE_LABELS: Record<ContentPieceType, string> = { ad: "Ad", video: "Video", short: "Short" };
+export const PIECE_LABELS: Record<ContentPieceType, string> = { ad: "Ad", video: "Video", short: "Short", episode: "Episode" };
 
-/** The format a kind of piece is made in: a Video is horizontal, an Ad and a Short vertical. */
+/** "An Ad", "A Video", "An Episode". */
+/** "An Ad", "A Video", "A Short", "An episode": the product names keep their capital, an episode does not. */
+function withArticle(type: ContentPieceType): string {
+  const label = type === "episode" ? "episode" : PIECE_LABELS[type];
+  return `${/^[AEIOU]/i.test(label) ? "An" : "A"} ${label}`;
+}
+
+/**
+ * The beat purposes each kind of piece accepts. An Ad, a Video, and a Short accept the eight they
+ * accepted before episodes existed; an episode accepts the dramatic ones.
+ */
+export const PURPOSES: Record<ContentPieceType, readonly BeatPurpose[]> = {
+  ad: ["hook", "problem", "reveal", "proof", "cta", "intro", "point", "outro"],
+  video: ["hook", "problem", "reveal", "proof", "cta", "intro", "point", "outro"],
+  short: ["hook", "problem", "reveal", "proof", "cta", "intro", "point", "outro"],
+  episode: ["hook", "setup", "conflict", "reveal", "twist", "cliffhanger"],
+};
+
+/** The format a kind of piece is made in: a Video is horizontal, an Ad, a Short, and an episode vertical. */
 export function formatFor(type: ContentPieceType): ContentFormat {
   return type === "video" ? "16:9" : "9:16";
 }
 
 /**
  * Refuses a script that does not fit a kind of piece: more beats than it holds, or (a Video, a
- * Short) a longer total than it allows. Messages name the limit and the script's count.
+ * Short, an episode) a longer total than it allows, or a beat purpose the kind does not take (an
+ * episode's cliffhanger in an Ad, an Ad's call to action in an episode). Messages name the limit
+ * and the script's count, or the beat and the purposes it may use.
  */
-export function checkScriptFits(type: ContentPieceType, beats: readonly { durationSeconds: number }[]): void {
-  const label = PIECE_LABELS[type];
+export function checkScriptFits(type: ContentPieceType, beats: readonly { durationSeconds: number; purpose?: BeatPurpose }[]): void {
   const limit = MAX_BEATS[type];
   if (beats.length > limit) {
-    fail("invalid", `${type === "ad" ? "An" : "A"} ${label} holds at most ${limit} beats; this script has ${beats.length}.${type === "ad" ? " Cut it to eight beats, or make a Video in Video Studio for a longer piece." : ""}`);
+    fail("invalid", `${withArticle(type)} holds at most ${limit} beats; this script has ${beats.length}.${type === "ad" ? " Cut it to eight beats, or make a Video in Video Studio for a longer piece." : ""}`);
   }
   const seconds = MAX_SECONDS[type];
   const total = totalSeconds(beats);
   if (seconds !== null && total > seconds + 1e-9) {
-    fail("invalid", `A ${label} runs at most ${seconds} s; these beats add up to ${round(total)} s. Shorten or remove beats.`);
+    fail("invalid", `${withArticle(type)} runs at most ${seconds} s; these beats add up to ${round(total)} s. Shorten or remove beats.`);
+  }
+  const accepted = PURPOSES[type];
+  const wrong = beats.findIndex((beat) => beat.purpose !== undefined && !accepted.includes(beat.purpose));
+  if (wrong >= 0) {
+    fail("invalid", `Beat ${wrong + 1}'s purpose "${beats[wrong].purpose}" does not belong in ${withArticle(type).replace(/^A/, "a")}. Its beats use ${accepted.join(", ")}.`);
   }
 }
 
@@ -168,6 +198,13 @@ export type Cut = z.infer<typeof CutSchema>;
 export const AdModeSchema = z.enum(["full", "quick"]);
 export type AdMode = z.infer<typeof AdModeSchema>;
 
+/**
+ * An episode's place in its series: its number, unique among the project's episodes (the order
+ * they are listed and watched in). Its title is the piece's `title`.
+ */
+export const EpisodeRefSchema = z.object({ number: z.number().int().min(1).max(MAX_EPISODES) }).strict();
+export type EpisodeRef = z.infer<typeof EpisodeRefSchema>;
+
 export const ContentPieceSchema = z
   .object({
     id: IdSchema,
@@ -179,6 +216,11 @@ export const ContentPieceSchema = z
     format: ContentFormatSchema.default("9:16"),
     /** A Short's source Video; null on every other piece. */
     derivedFrom: DerivedFromSchema.nullable().default(null),
+    /**
+     * An episode's number in its series; absent on every other piece (and so absent from their
+     * records and tool results, which stay as they were).
+     */
+    episode: EpisodeRefSchema.optional(),
     title: text(120),
     scriptId: IdSchema,
     scriptVersion: z.number().int().positive(),
@@ -188,6 +230,12 @@ export const ContentPieceSchema = z
     take: SlotSchema.default({ state: "empty" }),
     /** The take's edit decision list (a document, kind `edl`); null until one is drafted. */
     edl: EdlSchema.nullable().default(null),
+    /**
+     * The recording's read (A40): every line in beat order read once in one voice, an audio asset
+     * with candidates and an approval like the take's. A take made from the approved read follows
+     * it (A41). Saved before reads existed means empty; the store leaves it out while it is empty.
+     */
+    read: SlotSchema.default({ state: "empty" }),
     revision: RevisionSchema,
     createdAt: TimestampSchema,
     updatedAt: TimestampSchema,
@@ -203,8 +251,9 @@ export const ContentPieceSchema = z
   }, "The cut orders every shot exactly once.")
   .refine((content) => content.format === formatFor(content.type), "A Video is horizontal (16:9); an Ad and a Short are vertical (9:16).")
   .refine((content) => (content.type === "short") === (content.derivedFrom !== null), "A Short names the Video it was derived from; no other piece does.")
+  .refine((content) => (content.type === "episode") === (content.episode !== undefined), "An episode carries its number in the series; no other piece does.")
   .refine((content) => content.shots.length <= MAX_BEATS[content.type], {
-    message: "This piece has more beats than its kind holds (an Ad 8, a Video 64, a Short 12).",
+    message: "This piece has more beats than its kind holds (an Ad 8, a Video 64, a Short 12, an episode 32).",
   })
   .refine((content) => content.type === "short" || content.shots.every((shot) => shot.reframe === null), "Only a Short's shots are reframed.")
   .refine((content) => !content.derivedFrom || content.derivedFrom.beats.length === content.shots.length, "A Short names one source beat per shot.");
@@ -227,6 +276,12 @@ export const ExportSourceSchema = z
     window: z.object({ start: z.number().nonnegative(), end: z.number().positive() }).strict().optional(),
     /** A Short's reframed beat: the horizontal clip is cropped to 9:16 around `focusX` before scaling. */
     reframe: z.object({ focusX: z.number().min(0).max(1) }).strict().optional(),
+    /**
+     * An episode's talking clip made from its read (A48): its sound is the read, already leveled to the
+     * export's voice level and encoded once, so the export keeps it as it is (no second leveling).
+     * Absent on every other source.
+     */
+    leveled: z.literal(true).optional(),
   })
   .strict();
 export type ExportSource = z.infer<typeof ExportSourceSchema>;
@@ -354,8 +409,9 @@ export function emptyShot(id: string, beatIndex: number): Shot {
 }
 
 /**
- * Creates an Ad (or, with `type` video, a Video) for a script version with one empty shot per beat,
- * in beat order. The format follows the type. A script with more beats than the type holds is refused.
+ * Creates an Ad (or, with `type` video, a Video; with `type` episode and its `episode` number, an
+ * episode) for a script version with one empty shot per beat, in beat order. The format follows the
+ * type. A script with more beats than the type holds is refused.
  */
 export function planShots(
   id: string,
@@ -365,8 +421,10 @@ export function planShots(
   newId: () => string,
   mode: AdMode = "full",
   type: Exclude<ContentPieceType, "short"> = "ad",
+  episode?: EpisodeRef,
 ): ContentPiece {
   checkScriptFits(type, script.beats);
+  if ((type === "episode") !== (episode !== undefined)) fail("invalid", type === "episode" ? "An episode needs its number in the series." : "Only an episode has an episode number.");
   const shots = script.beats.map((beat) => emptyShot(newId(), beat.index));
   return ContentPieceSchema.parse({
     id,
@@ -375,6 +433,7 @@ export function planShots(
     mode,
     format: formatFor(type),
     derivedFrom: null,
+    ...(episode ? { episode } : {}),
     title,
     scriptId: script.id,
     scriptVersion: script.version,
@@ -382,6 +441,7 @@ export function planShots(
     cut: { order: shots.map((shot) => shot.id), mute: false, captions: true },
     take: EMPTY_SLOT,
     edl: null,
+    read: EMPTY_SLOT,
     revision: 0,
     createdAt: now,
     updatedAt: now,
@@ -396,7 +456,8 @@ function withdrawApproval(slot: Slot): Slot {
  * Moves a content piece to a new script version. Only beats named in `change` lose approvals;
  * candidates are kept so the user can re-approve. Removed beats drop their shots; added beats get
  * empty shots. The cut keeps the user's order for surviving shots and appends new ones. The take
- * speaks every line, so a changed line, or an added or removed beat, withdraws its approval; the
+ * and the read speak every line, so a changed line, or an added or removed beat, withdraws their
+ * approvals (a read made from the old lines is never used for the new ones); the
  * EDL drops windows of beats that are gone or became talking beats and, given the previous script
  * version (`before`), carries on-screen text edits into its captions (see `syncEdlToScript`).
  */
@@ -429,6 +490,7 @@ export function syncShotsToScript(
     shots,
     cut: { ...content.cut, order: [...kept, ...appended] },
     take: takeStale ? withdrawApproval(content.take) : content.take,
+    read: takeStale ? withdrawApproval(content.read) : content.read,
     edl: content.edl ? syncEdlToScript(content.edl, script, before, change) : null,
   });
 }
@@ -562,6 +624,15 @@ export const CutPatchSchema = z
   .strict();
 export type CutPatch = z.infer<typeof CutPatchSchema>;
 
+/**
+ * A content piece under a new title (an episode follows its outline's title, A49); the same piece
+ * when the title is already that.
+ */
+export function renameContent(content: ContentPiece, title: string, now: number): ContentPiece {
+  if (content.title === title) return content;
+  return ContentPieceSchema.parse({ ...nextRevision(content, now), title });
+}
+
 export function updateCut(content: ContentPiece, patch: CutPatch, now: number): ContentPiece {
   const ids = content.shots.map((shot) => shot.id);
   const order = patch.order ?? content.cut.order;
@@ -578,6 +649,59 @@ export function updateCut(content: ContentPiece, patch: CutPatch, now: number): 
   });
 }
 
+/** A content piece's length as planned and as its approved clips and reads make it (A51). */
+export interface MadeLength {
+  /** The script's beats added up, in seconds. */
+  plannedSeconds: number;
+  /** Per beat: the approved clip's length as the export cuts it, else the approved read's, else the planned length. */
+  madeSeconds: number;
+  /** The piece type's limit in seconds (`MAX_SECONDS`), or null without one. */
+  limitSeconds: number | null;
+  /** `madeSeconds` past the limit; the export is not refused for it, it runs as long as its clips. */
+  overLimit: boolean;
+  /** How many beats each source decided. */
+  beats: { clip: number; read: number; planned: number };
+}
+
+/**
+ * A piece's length as planned and as made (A51), pure. A beat with an approved, active clip counts
+ * that clip's length as `beginExport` cuts it (whole frames at 24 fps); else a beat with an approved
+ * read that still matches it (`readSeconds`, the app's judgement) counts the read's, since the clip
+ * made from it runs as long; else the beat's planned seconds. Rounded to hundredths.
+ */
+export function madeLength(
+  content: Pick<ContentPiece, "type" | "shots">,
+  script: Pick<Script, "beats">,
+  findAsset: (assetId: string) => Asset | undefined,
+  readSeconds: (beatIndex: number) => number | undefined = () => undefined,
+): MadeLength {
+  const beats = { clip: 0, read: 0, planned: 0 };
+  let planned = 0;
+  let made = 0;
+  for (const beat of script.beats) {
+    planned += beat.durationSeconds;
+    const shot = content.shots.find((entry) => entry.beatIndex === beat.index);
+    const clip = shot?.clip.state === "approved" ? findAsset(shot.clip.assetId) : undefined;
+    if (clip && clip.state.state === "active") {
+      made += wholeFrames(clip.video?.durationSeconds ?? beat.durationSeconds) / EXPORT_FPS;
+      beats.clip += 1;
+      continue;
+    }
+    const read = readSeconds(beat.index);
+    if (read !== undefined) {
+      made += read;
+      beats.read += 1;
+      continue;
+    }
+    made += beat.durationSeconds;
+    beats.planned += 1;
+  }
+  const round = (value: number) => Math.round(value * 100) / 100;
+  const limitSeconds = MAX_SECONDS[content.type];
+  const madeSeconds = round(made);
+  return { plannedSeconds: round(planned), madeSeconds, limitSeconds, overLimit: limitSeconds !== null && madeSeconds > limitSeconds, beats };
+}
+
 /**
  * Freezes the approved clips, in cut order, into a rendering export record.
  * Every shot needs an approved, active clip; the first one without names its beat.
@@ -589,6 +713,8 @@ export function beginExport(
   script: Script,
   findAsset: (assetId: string) => Asset | undefined,
   now: number,
+  /** Whether an approved clip's sound is a leveled read (A48, an episode's talking clip made from its read). */
+  leveledSound?: (assetId: string) => boolean,
 ): ExportRecord {
   if (script.id !== content.scriptId || script.version !== content.scriptVersion) {
     fail("conflict", "The script changed. Review the shots before exporting.");
@@ -623,6 +749,7 @@ export function beginExport(
       speech: beat?.type === "talking",
       ...(voice ? { voice } : {}),
       ...(shot.reframe ? { reframe: { focusX: shot.reframe.focusX } } : {}),
+      ...(beat?.type === "talking" && leveledSound?.(asset.id) ? { leveled: true as const } : {}),
     };
   });
   const sections = sources.map((source) => ({ durationSeconds: source.durationSeconds, section: script.beats[source.beatIndex - 1]?.section ?? "" }));
@@ -643,11 +770,21 @@ export function beginExport(
 }
 
 /**
+ * Why an episode has no recording with cutaways (and no read of every line): those are one voice
+ * for the whole piece, and an episode has a speaker per beat. Two speakers in one clip are left out
+ * of Microdrama v1 (docs/PLAN.md, December 22).
+ */
+export const EPISODE_NO_RECORDING =
+  "An episode is made one clip per beat, each in its speaker's voice; a recording with cutaways (and its read of every line) is one voice for the whole piece, so an episode does not take one. Export it with the component export (assemble_ad with strategy component).";
+
+/**
  * Refuses a recording-with-cutaways export (or its recording) for a Video or Short longer than one
  * recording covers: 60 s and eight beats. A longer one is exported one clip per beat. An Ad always
- * fits (its eight beats; the recording is capped at 60 s as before).
+ * fits (its eight beats; the recording is capped at 60 s as before). An episode never takes one
+ * (`EPISODE_NO_RECORDING`).
  */
 export function assertFitsRecording(content: ContentPiece, script: Script): void {
+  if (content.type === "episode") fail("invalid", EPISODE_NO_RECORDING);
   const seconds = totalSeconds(script.beats);
   if (content.type === "ad" || (script.beats.length <= MAX_BEATS.ad && seconds <= MAX_TAKE_SECONDS)) return;
   fail(
@@ -700,6 +837,42 @@ export function approveTake(content: ContentPiece, assetId: string, now: number)
     content: ContentPieceSchema.parse({ ...nextRevision(content, now), take: { state: "approved", candidateIds: current.candidateIds, assetId, approvedAt: now } }),
     siblingIds,
   };
+}
+
+/** Adds generated reads to the piece's read slot. An approved read stays approved. */
+export function addReadCandidates(content: ContentPiece, assetIds: string[], now: number): ContentPiece {
+  const current = content.read;
+  const before = current.state === "empty" ? [] : current.candidateIds;
+  const added = assetIds.filter((id) => !before.includes(id));
+  if (added.length === 0) return content;
+  const candidateIds = [...before, ...added];
+  const read: Slot =
+    current.state === "approved" ? { ...current, candidateIds } : { state: "open", candidateIds, selectedId: current.state === "open" ? current.selectedId : null };
+  return ContentPieceSchema.parse({ ...nextRevision(content, now), read });
+}
+
+/**
+ * Approves one read and returns the other candidates so the caller can archive them. The caller
+ * checks first that the read says the script's lines as they are now (`staleReadMessage`); a take
+ * already made from another read keeps its approval: it is its own recording.
+ */
+export function approveRead(content: ContentPiece, assetId: string, now: number): { content: ContentPiece; siblingIds: string[] } {
+  const current = content.read;
+  if (current.state === "empty" || !current.candidateIds.includes(assetId)) fail("invalid", "Choose one of this piece's reads.");
+  const siblingIds = current.candidateIds.filter((id) => id !== assetId);
+  if (current.state === "approved" && current.assetId === assetId) return { content, siblingIds };
+  return {
+    content: ContentPieceSchema.parse({ ...nextRevision(content, now), read: { state: "approved", candidateIds: current.candidateIds, assetId, approvedAt: now } }),
+    siblingIds,
+  };
+}
+
+/** A content piece as the store writes it: without `read` while it is empty, so a piece with no read is saved as before. */
+export function contentForStorage(content: ContentPiece): Record<string, unknown> {
+  if (content.read.state !== "empty") return content;
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { read, ...rest } = content;
+  return rest;
 }
 
 /** Saves the Ad's EDL (already checked by the EDL functions). */

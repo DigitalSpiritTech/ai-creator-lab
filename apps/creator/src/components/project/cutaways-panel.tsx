@@ -3,17 +3,25 @@
  * approve one (`approve` kind take), transcribe it (`transcribe_take`), and draft the edit decision
  * list (`save_edl`). The list itself is edited in the Documents tab; exporting uses `assemble_ad`
  * with strategy take_cutaways. Spending steps land in the chat panel's gate like every proposal.
+ *
+ * One voice (D22): when the character has a hosted voice, the read (every line in that voice,
+ * `generate_voice_over` with read true, `approve` kind read) is its own step before the recording,
+ * and the recording is made from the approved read. A recording made without a read says it carries
+ * the video model's own voice; with a read approved, a secondary button still makes one that way.
  * @packageDocumentation
  */
 "use client";
 
-import { AudioLines, Clapperboard, ListVideo } from "lucide-react";
+import { AudioLines, ListVideo } from "lucide-react";
 import { useState } from "react";
 import { CandidateGrid } from "@/components/cards/candidate-grid";
 import { pendingTiles, useProject } from "@/components/project/project-context";
+import { ReadStep, RecordingStep } from "@/components/project/recording-steps";
 import { Notice } from "@/components/shell/page-header";
 import { Button } from "@creator-lab/ui/button";
 import { callTool, errorMessage } from "@/lib/client/api";
+import { formatEdlTime } from "@/lib/client/edl-times";
+import { approveRead, forPerson, proposeRead, proposeTake, readReady, readStepState, recordingStepCopy } from "@/lib/client/recording";
 import type { Asset, GenerationProposal } from "@/lib/client/types";
 import type { ContentPiece } from "@creator-lab/core/domain/content";
 
@@ -43,13 +51,52 @@ export function CutawaysPanel({ content }: { content: ContentPiece }) {
     );
   const edl = content.edl;
   const stale = !!edl && edl.take.assetId !== approved;
+  const recording = view.summaries.find((summary) => summary.contentId === content.id)?.recording ?? null;
+  const readState = readStepState(recording);
+  const reads = (recording?.read.candidateIds ?? []).map((id) => assets.get(id)).filter((asset): asset is Asset => !!asset);
+  const readPending = pendingTiles(jobs, (target) => target.kind === "take" && target.contentId === content.id && target.slot === "read", title);
+  const stepCopy = recordingStepCopy(recording, readState, takes.length > 0 || takePending.length > 0);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [takeError, setTakeError] = useState<string | null>(null);
 
-  async function ask(tool: "generate_take" | "transcribe_take") {
+  async function ask(tool: "transcribe_take") {
     setBusy(true);
     try {
       propose(await callTool<GenerationProposal>(tool, { contentId: content.id }, projectId), "workspace");
     } catch (cause) {
       notify("error", errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function makeRead() {
+    setBusy(true);
+    setReadError(null);
+    try {
+      propose(await proposeRead(projectId, content.id), "workspace");
+    } catch (cause) {
+      setReadError(forPerson(errorMessage(cause)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveOne(asset: Asset) {
+    setReadError(null);
+    const result = await approveRead(projectId, content.id, asset.id);
+    // A conflict names the beats that changed; the refreshed view then shows the read as stale.
+    if (!result.ok) setReadError(result.message);
+    await refresh();
+  }
+
+  async function makeTake(ownVoice: boolean) {
+    setBusy(true);
+    setTakeError(null);
+    try {
+      propose(await proposeTake(projectId, content, { ownVoice, readApproved: readReady(readState) }), "workspace");
+    } catch (cause) {
+      setTakeError(forPerson(errorMessage(cause)));
     } finally {
       setBusy(false);
     }
@@ -76,10 +123,41 @@ export function CutawaysPanel({ content }: { content: ContentPiece }) {
       <p className="text-xs text-muted-foreground">
         The creator says the whole script in one continuous talking recording. B-roll replaces the picture in the edit decision list&apos;s windows, the recording&apos;s sound is kept as it is, and captions follow the words&apos; times.
       </p>
+      {readState.kind !== "none" ? (
+        <ReadStep
+          state={readState}
+          reads={reads}
+          pending={readPending}
+          approvedId={recording?.read.assetId ?? null}
+          busy={busy}
+          error={readError}
+          onMake={() => void makeRead()}
+          onApprove={approveOne}
+        />
+      ) : null}
+      <RecordingStep
+        copy={stepCopy}
+        numbered={readState.kind !== "none"}
+        busy={busy}
+        error={takeError}
+        // With a read approved, or no read step at all, the main button is the server's choice; the secondary one is the model's own voice.
+        onPrimary={() => void makeTake(false)}
+        onSecondary={() => void makeTake(true)}
+      >
+        {takes.length || takePending.length ? (
+          <CandidateGrid
+            assets={takes}
+            pending={takePending}
+            approvedId={approved}
+            onApprove={async (asset) => {
+              await callTool("approve", { kind: "take", contentId: content.id, assetId: asset.id }, projectId);
+              await refresh();
+            }}
+            className="lg:grid-cols-3"
+          />
+        ) : null}
+      </RecordingStep>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant={!takes.length && !takePending.length ? "default" : "outline"} disabled={busy} onClick={() => void ask("generate_take")}>
-          <Clapperboard /> {takes.length || takePending.length ? "Another recording" : "Make the talking recording"}
-        </Button>
         <Button size="sm" variant={approved && !transcribed && !transcribing.length ? "default" : "outline"} disabled={busy || !approved} onClick={() => void ask("transcribe_take")} title={approved ? undefined : "Approve a recording first"}>
           <AudioLines /> Transcribe the recording
         </Button>
@@ -87,18 +165,6 @@ export function CutawaysPanel({ content }: { content: ContentPiece }) {
           <ListVideo /> {edl && !stale ? "Draft the list again" : "Draft the edit decision list"}
         </Button>
       </div>
-      {takes.length || takePending.length ? (
-        <CandidateGrid
-          assets={takes}
-          pending={takePending}
-          approvedId={approved}
-          onApprove={async (asset) => {
-            await callTool("approve", { kind: "take", contentId: content.id, assetId: asset.id }, projectId);
-            await refresh();
-          }}
-          className="lg:grid-cols-3"
-        />
-      ) : null}
       {transcribing.length ? <Notice tone="muted">Transcribing the recording…</Notice> : null}
       {stale ? <Notice tone="warn">The edit decision list was drafted for another recording. Transcribe the approved recording and draft it again.</Notice> : null}
       {edl && !stale ? (
@@ -106,7 +172,7 @@ export function CutawaysPanel({ content }: { content: ContentPiece }) {
           {edl.windows.length ? (
             edl.windows.map((window) => (
               <li key={window.beatIndex}>
-                Beat {window.beatIndex}: {window.start.toFixed(2)} to {window.end.toFixed(2)} s
+                Beat {window.beatIndex}: {formatEdlTime(window.start)} to {formatEdlTime(window.end)} s
               </li>
             ))
           ) : (
